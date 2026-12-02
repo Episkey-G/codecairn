@@ -27,10 +27,15 @@ def freshness_note(status):
     return "；%s 巡检：%s" % (when, s)
 
 
-def hint(items, reason, statuses=None, limit=DEFAULT_LIMIT):
+def dev_footer(target):
+    """Agent 要修改锚定的代码时，提示可以主动看全部相关的坑；不改代码时不加，省字数。"""
+    return "要改这块代码：`codecairn brief %s` 列出全部相关的坑、不变量和改动配方；提交前 `codecairn review` 出检查清单。" % target
+
+
+def hint(items, reason, statuses=None, limit=DEFAULT_LIMIT, extra=""):
     """items: [(路由表里的条目, 匹配依据)]。按顺序放，放不下的整条剔除。"""
     statuses = statuses or {}
-    head, foot = HEADER % reason, FOOTER
+    head, foot = HEADER % reason, FOOTER + ("\n" + extra if extra else "")
     budget = limit - len(head) - len(foot) - 2
     lines = []
     for e, note in items:

@@ -1,0 +1,52 @@
+# 条目格式
+
+一个条目是 `packs/<包>/references/<id>.md`：YAML frontmatter 加 Markdown 正文。条目是地图，不是代码：写路径、函数名、命令，不大段贴代码；单条 150 行以内。
+
+## frontmatter
+
+```yaml
+title: 一句话说清这条讲什么（会出现在提示、brief、review 里）
+type: sop | ref
+kind: op | troubleshoot | change | pitfall | flow | service | data | fact
+status: draft | verified | stale | superseded | retired
+verified_at: 2026-12-02
+triggers: [短语, 报错原文片段, 命令名]      # 原样出现在提问里就命中；越具体越好
+symptoms:                                  # 排障类写现象，按字二元组覆盖率和数字码匹配
+  - 返回 RetCode 170
+anchors:                                   # 这条知识讲的是哪段代码
+  - repo: 仓库登记里的名字
+    paths: [src/auth/**]                   # Agent 读写这些文件时提示；brief/review 按它找条目
+    watch: [src/auth/chain.go]             # 这些文件变了要复核；省略时等于 paths
+    verified: 1a2b3c4d5e6f                 # 核实时远端主分支的提交（codecairn stamp 自动写）
+unverifiable: [本机验证不到、要提醒用户的前提]
+supersedes: [被这条取代的旧条目 id]
+```
+
+旧写法 `code_paths` / `watch_paths` / `verified_commits`（按仓库分组的映射）同样支持。
+
+## 各类条目的正文
+
+| kind | 用途 | 正文结构 |
+|---|---|---|
+| op | 照着做的操作 | 速览 → 前提 → 步骤 → 验证 → 回滚 |
+| troubleshoot | 按现象排查 | 速览 → 现象 → 按断点排查 → 怎么查证 |
+| **change** | 改动配方：做某类常见改动要动哪些地方 | 速览 → 要改的地方（按顺序，每处写文件和函数）→ 容易漏的 → 怎么验证 |
+| **pitfall** | 坑和不变量：改这块代码前必须知道的约束 | 速览 → `## 不变量`（每条一行，可直接当检查项）→ 为什么（来历、事故）→ 怎么查证 |
+| flow | 跨服务的链路 | 速览 → 每一跳（写入方、入口函数）→ 不变量和坑 → 常见断点 |
+| service | 一个服务 | 速览 → 职责 → 入口文件和关键函数 → 配置、部署、日志 |
+| data | 表、集合、字段 | 速览 → 字段含义和取值 → 坑 |
+| fact | 现状事实 | 速览 → 事实 → 怎么查证 → 什么时候会变 |
+
+约定：
+
+- 开头一行 `> **速览**：…`，一两句话给结论。hook 提示、`brief`、`review` 都会引用它。
+- “坑”和“不变量”写在标题含 **不变量 / 坑 / 已知问题** 的小节里，每条一个顶层列表项；以 `**加粗结论**：说明` 开头时，`brief` 和 `review` 只显示加粗部分。
+- 不变量写成能检查的句子：“签名校验必须在 IAM 之前”，而不是“注意签名校验”。
+- 每个结论都要能查证：给出文件和函数、命令、日志入口或提交。推断要写明是推断。
+- 不写凭据、token、生产数据样本，只写去哪里取。
+
+## 入包前
+
+1. 对照远端主分支的代码核实每一条（`git show origin/<主分支>:<路径>`，不用本地工作区）。
+2. 填好 `anchors`，运行 `codecairn stamp <id>` 记下核实时的提交。
+3. `codecairn index` 重建索引，用 `codecairn find` 试一下触发词能不能命中。

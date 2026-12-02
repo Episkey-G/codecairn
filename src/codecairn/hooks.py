@@ -11,6 +11,8 @@ from . import ledger, match, render
 from .freshness import load_status
 from .index import load_route
 
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+
 
 def _settings(ws):
     return ws.settings["route"]
@@ -47,13 +49,20 @@ def on_tool(ws, ev):
         hits = match.find_paths_in_text(route, ev.text, ev.cwd)
     if not hits:
         return None
-    new_ids = ledger.seen_filter(ws, ev.session_id, [e["id"] for e, _ in hits])
-    items = [(e, "命令里涉及 " + p) for e, p in hits if e["id"] in new_ids][:3]
+    editing = ev.tool in EDIT_TOOLS and bool(ev.files)
+    # 读和改分开去重：先读后改是常态，改的时候还要再提示一次（带上 brief/review 的用法）
+    key = (lambda i: i + "@edit") if editing else (lambda i: i)
+    new_keys = set(ledger.seen_filter(ws, ev.session_id, [key(e["id"]) for e, _ in hits]))
+    fresh = [(e, p) for e, p in hits if key(e["id"]) in new_keys][:3]
+    label = "要改的文件 " if editing else ("涉及文件 " if ev.files else "命令里涉及 ")
+    items = [(e, label + p) for e, p in fresh]
     ledger.log_route(ws, "tool", ev.session_id, ev.cwd, [e["id"] for e, _ in items],
                      {"tool": ev.tool, "skipped_seen": len(hits) - len(items)})
     if not items:
         return None
-    return render.hint(items, "你刚查看的代码", load_status(ws).get("entries"), _settings(ws)["hint_limit"])
+    extra = render.dev_footer(fresh[0][1]) if editing else ""
+    reason = "你要改的代码" if editing else "你刚查看的代码"
+    return render.hint(items, reason, load_status(ws).get("entries"), _settings(ws)["hint_limit"], extra)
 
 
 def on_stop(ws, ev):

@@ -136,3 +136,14 @@ def test_install_repoints_links_after_kb_moved(tmp_path):
     assert os.readlink(str(skills / "demo")) == os.path.join(ws.packs_dir, "demo")
     assert any(m.startswith("更新") for m in msgs)
     assert os.readlink(str(skills / "other")) == "/somewhere/else/demo"
+
+
+def test_edit_hint_after_read_mentions_brief(tmp_path):
+    ws, _, gw = _ws(tmp_path)
+    f = gw + "/internal/auth/chain.go"
+    first = _hook("tool", {"session_id": "e", "tool_name": "Read", "tool_input": {"file_path": f}}, ws.root)
+    assert "references/sig.md" in first and "codecairn brief" not in first
+    edit = _hook("tool", {"session_id": "e", "tool_name": "Edit", "tool_input": {"file_path": f}}, ws.root)
+    ctx = json.loads(edit)["hookSpecificOutput"]["additionalContext"]
+    assert "你要改的代码" in ctx and "codecairn brief gw:internal/auth/chain.go" in ctx and "codecairn review" in ctx
+    assert _hook("tool", {"session_id": "e", "tool_name": "Edit", "tool_input": {"file_path": f}}, ws.root) == ""

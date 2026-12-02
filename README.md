@@ -22,6 +22,8 @@ Use both: memory for the journey, codecairn for the verified conclusions. See [d
 
 ## What an entry looks like
 
+Full format: [spec/ENTRY-FORMAT.md](spec/ENTRY-FORMAT.md).
+
 ```yaml
 ---
 title: Signature check must run before IAM
@@ -45,6 +47,9 @@ One-line conclusion, entry points, invariants, how to verify.
 codecairn check --all            FRESH / CHANGED / GONE / UNKNOWN per entry, with the exact diff to read
 codecairn stamp <id>             re-verified: move `verified` to the current origin/main
 codecairn find "<symptom>"       model-free, explainable routing
+codecairn brief <path…>          before changing code: change recipes, pitfalls and invariants for that area, with freshness
+codecairn review [--base REF]    before committing: entries your diff touches, invariants as a checklist,
+                                 entries to re-verify, and changed files no knowledge covers yet
 codecairn install                link packs into agent skill dirs; generate fallback path rules
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
 codecairn hooks --print          print the Claude Code hooks snippet

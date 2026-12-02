@@ -59,12 +59,12 @@ def short_head(repo, ref, length=12):
 
 
 def changed_files(repo, base, head="HEAD"):
-    """base...head 的改动文件（相对仓库根目录）；工作区未提交的改动也算。"""
+    """base...head 的改动文件（相对仓库根目录）；工作区未提交的改动和未跟踪的新文件也算。"""
     files = set()
-    r = git(repo, "diff", "--name-only", base + "..." + head)
-    files.update(line for line in r.stdout.splitlines() if line.strip())
-    r = git(repo, "diff", "--name-only", "HEAD")
-    files.update(line for line in r.stdout.splitlines() if line.strip())
+    for args in (["diff", "--name-only", base + "..." + head], ["diff", "--name-only", "HEAD"],
+                 ["ls-files", "--others", "--exclude-standard"]):
+        r = git(repo, *args)
+        files.update(line for line in r.stdout.splitlines() if line.strip())
     return sorted(files)
 
 

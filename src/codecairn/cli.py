@@ -7,6 +7,9 @@
   index                              从条目 frontmatter 重新生成各包 SKILL.md 的索引和路由表
   install                            index + 把包链接进各 Agent 的 skill 目录 + 生成按路径触发的兜底规则
   find "<问题或现象>"                 不调模型，匹配可能相关的条目（前 3 条，附打分依据）
+  brief <路径…>                      动手改这块代码前：相关的改动配方、坑和不变量、链路，以及新鲜度
+                                     （路径可以是文件、目录、多仓库的项目根，或 仓库名:相对路径）
+  review [--repo 名] [--base 引用]   提交前：当前改动碰到的条目，不变量列成检查清单；哪些条目改完要复核
   inbox [done <文件…>]               列出待处理的候选卡；done 归档处理完的卡
   distill [--since D] [--limit N] [--dry-run] [--notify]
                                      从新会话和自动记忆里抽候选事实（便宜模型），生成候选卡
@@ -135,6 +138,22 @@ def cmd_report(args):
     return 0
 
 
+def cmd_brief(args):
+    from . import brief
+
+    ws, store = _open(args)
+    print(brief.brief(ws, store, args.paths))
+    return 0
+
+
+def cmd_review(args):
+    from . import brief
+
+    ws, store = _open(args)
+    print(brief.review(ws, store, repo_name=args.repo, base=args.base))
+    return 0
+
+
 def cmd_hook(args):
     from . import hooks
 
@@ -210,6 +229,15 @@ def build_parser():
     s = sub.add_parser("find")
     s.add_argument("text", nargs="+")
     s.set_defaults(func=cmd_find)
+
+    s = sub.add_parser("brief")
+    s.add_argument("paths", nargs="+")
+    s.set_defaults(func=cmd_brief)
+
+    s = sub.add_parser("review")
+    s.add_argument("--repo", help="登记的仓库名（默认：当前目录所在的仓库，或当前目录下所有登记的仓库）")
+    s.add_argument("--base", help="对比的基准（默认：远端主分支）")
+    s.set_defaults(func=cmd_review)
 
     s = sub.add_parser("inbox")
     s.add_argument("rest", nargs="*")
