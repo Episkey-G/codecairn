@@ -1,0 +1,68 @@
+# codecairn
+
+**Verified, code-anchored engineering knowledge for AI coding agents.**
+
+Every entry says which code it is about and which commit it was verified against. It shows up when the agent touches that code, and when the code moves, `codecairn check` tells you exactly what to re-check. Plain Markdown in git: no server, no database, no embeddings, no model on the hot path.
+
+> Status: pre-alpha. The engine is being extracted from a private prototype that has run daily on two internal systems for two months (~430 agent sessions). Interfaces will change. 中文设计文档见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## Why not a memory tool?
+
+Memory tools (claude-mem, PowerContext, built-in auto memory) remember *what happened* in conversations and recall it by similarity. codecairn keeps *what is true about the code*: troubleshooting SOPs, flow maps, pitfalls and invariants, change recipes. These are things an agent cannot re-derive by reading code, and they silently rot when the code changes.
+
+| | Memory tools | codecairn |
+|---|---|---|
+| A unit of knowledge is about | a conversation | anchors: repo, paths, (soon) symbols and line fingerprints |
+| Staleness | time decay or model reconciliation | `git log <verified>..origin/main -- <watched paths>`, per repo |
+| Delivery | similarity recall per prompt | prompt routing **and** file context when the agent reads, edits or greps anchored code |
+| Who can write | the model, auto-accepted | the agent *proposes*; a human or a PR confirms |
+| Infrastructure | daemon or server, DB, often embeddings | git and Python |
+
+Use both: memory for the journey, codecairn for the verified conclusions. See [docs/PRIOR-ART.md](docs/PRIOR-ART.md) for a source-level comparison with 13 related projects.
+
+## What an entry looks like
+
+```yaml
+---
+title: Signature check must run before IAM
+type: ref
+kind: pitfall            # op | troubleshoot | change | pitfall | flow | service | data | fact
+status: verified
+triggers: [signature check]
+symptoms: ["returns 170 signature error"]
+anchors:
+  - repo: auth-service
+    paths: [internal/auth/**]   # agent touches these → entry surfaces
+    verified: 1a2b3c4d5e6f      # origin/main when last verified
+verified_at: 2026-12-02
+---
+One-line conclusion, entry points, invariants, how to verify.
+```
+
+## Commands
+
+```
+codecairn check --all            FRESH / CHANGED / GONE / UNKNOWN per entry, with the exact diff to read
+codecairn stamp <id>             re-verified: move `verified` to the current origin/main
+codecairn find "<symptom>"       model-free, explainable routing
+codecairn install                link packs into agent skill dirs; generate fallback path rules
+codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
+codecairn hooks --print          print the Claude Code hooks snippet
+codecairn distill                cheap-model extraction of candidate facts into an inbox (never edits packs)
+codecairn inbox                  review candidates
+codecairn report                 how sessions used the knowledge
+```
+
+## Install (development)
+
+```bash
+git clone https://github.com/Episkey-G/codecairn && cd codecairn
+pip install -e ".[dev]"
+pytest -q
+```
+
+Requires Python 3.9+, git and PyYAML. Hook handlers use the standard library only.
+
+## License
+
+MIT

@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+.DS_Store
+# 本地禁用词清单：只在本机或 CI secret 里，不入库
+.denylist
