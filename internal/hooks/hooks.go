@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -56,11 +57,61 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 	return render.Hint(items, "按你这句话匹配到", fresh.LoadStatus(ws).Entries, cfg.HintLimit, "")
 }
 
+// recordOpens 记下 Agent 打开了哪些条目（Read/Edit 条目文件，或命令里出现条目路径），
+// report 用它算“提示之后有没有真的去读”，以及“没提示、自己读了”（路由漏掉的）。
+func recordOpens(ws *core.Workspace, ev *agent.Event, entries []*match.Entry) {
+	known := map[string]bool{}
+	for _, e := range entries {
+		known[e.Pack+"/"+e.ID] = true
+	}
+	found := map[string]bool{}
+	var ids []string
+	add := func(pack, id string) {
+		if known[pack+"/"+id] && !found[id] {
+			found[id] = true
+			ids = append(ids, id)
+		}
+	}
+	packs := core.RealPath(ws.PacksDir()) + string(filepath.Separator)
+	for _, f := range ev.Files {
+		if ev.Cwd != "" && !filepath.IsAbs(f) {
+			f = filepath.Join(ev.Cwd, f)
+		}
+		if p := core.RealPath(f); strings.HasPrefix(p, packs) {
+			parts := strings.Split(strings.TrimPrefix(p, packs), string(filepath.Separator))
+			if len(parts) == 3 && parts[1] == ws.Settings.EntriesDir && strings.HasSuffix(parts[2], ".md") {
+				add(parts[0], strings.TrimSuffix(parts[2], ".md"))
+			}
+		}
+	}
+	if ev.Text != "" {
+		for _, m := range entryPathRe(ws).FindAllStringSubmatch(ev.Text, -1) {
+			add(m[1], m[2])
+		}
+	}
+	if len(ids) > 0 {
+		ledger.LogRoute(ws, "open", ev.SessionID, ev.Cwd, ids, map[string]any{"tool": ev.Tool})
+	}
+}
+
+var entryPathCache = map[string]*regexp.Regexp{}
+
+func entryPathRe(ws *core.Workspace) *regexp.Regexp {
+	d := ws.Settings.EntriesDir
+	if rx, ok := entryPathCache[d]; ok {
+		return rx
+	}
+	rx := regexp.MustCompile(`(?:packs|skills)/([A-Za-z0-9_.-]+)/` + regexp.QuoteMeta(d) + `/([A-Za-z0-9_.-]+)\.md`)
+	entryPathCache[d] = rx
+	return rx
+}
+
 func onTool(ws *core.Workspace, ev *agent.Event) string {
 	if ev.Text == "" && len(ev.Files) == 0 {
 		return ""
 	}
 	entries := index.LoadRoute(ws).Entries
+	recordOpens(ws, ev, entries)
 	var hits []match.PathHit
 	if len(ev.Files) > 0 {
 		files := make([]string, len(ev.Files))

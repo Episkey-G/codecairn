@@ -232,3 +232,29 @@ func TestHooksConfigSnippet(t *testing.T) {
 		t.Errorf("stop: %v", stop)
 	}
 }
+
+func TestRecordsEntryOpens(t *testing.T) {
+	ws, _, _, base := setup(t)
+	entryFile := filepath.Join(ws.PacksDir(), "demo", "references", "sig.md")
+	skills := filepath.Join(base, "skills")
+	_ = os.MkdirAll(skills, 0o755)
+	_ = os.Symlink(filepath.Join(ws.PacksDir(), "demo"), filepath.Join(skills, "demo"))
+	hook(t, "tool", map[string]any{"session_id": "o", "tool_name": "Read", "tool_input": map[string]any{"file_path": entryFile}}, ws.Root)
+	hook(t, "tool", map[string]any{"session_id": "o2", "tool_name": "Read",
+		"tool_input": map[string]any{"file_path": filepath.Join(skills, "demo", "references", "sig.md")}}, ws.Root) // 经 skill 目录的软链读
+	hook(t, "tool", map[string]any{"session_id": "o3", "tool_name": "Bash",
+		"tool_input": map[string]any{"command": "sed -n 1,40p ~/.claude/skills/demo/references/sig.md"}}, ws.Root)
+	hook(t, "tool", map[string]any{"session_id": "o4", "tool_name": "Bash",
+		"tool_input": map[string]any{"command": "cat packs/demo/references/unknown.md"}}, ws.Root) // 不存在的条目不记
+	var opens []string
+	for _, line := range strings.Split(strings.TrimSpace(tk.ReadFile(t, ws.State("route-log.jsonl"))), "\n") {
+		var ev map[string]any
+		_ = json.Unmarshal([]byte(line), &ev)
+		if ev["event"] == "open" {
+			opens = append(opens, ev["session_id"].(string))
+		}
+	}
+	if !reflect.DeepEqual(opens, []string{"o", "o2", "o3"}) {
+		t.Fatalf("opens: %v", opens)
+	}
+}

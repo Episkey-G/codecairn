@@ -473,13 +473,14 @@ func Run(ws *core.Workspace, store *core.Store, since string, out func(string)) 
 		SessionID string   `json:"session_id"`
 		IDs       []string `json:"ids"`
 	}
-	var inj []hit
+	var inj, all []hit
 	eachLine(ws.State("route-log.jsonl"), func(line []byte) {
 		var h hit
 		if json.Unmarshal(line, &h) != nil || core.Head(h.Time, 10) < since {
 			return
 		}
-		if len(h.IDs) > 0 && bySID[h.SessionID] != nil {
+		all = append(all, h)
+		if len(h.IDs) > 0 && bySID[h.SessionID] != nil && (h.Event == "prompt" || h.Event == "tool") {
 			inj = append(inj, h)
 		}
 	})
@@ -505,5 +506,12 @@ func Run(ws *core.Workspace, store *core.Store, since string, out func(string)) 
 		}
 	}
 	out(fmt.Sprintf("  路由 hook 提示 %d 次（提问 %d，工具 %d），之后读了被点名条目的 %d 次", len(inj), prompts, tools, used))
+	evs := make([]Event, 0, len(all))
+	for _, h := range all {
+		evs = append(evs, Event{h.Time, h.Event, h.SessionID, h.IDs})
+	}
+	for _, line := range Efficacy(evs, 5) {
+		out(line)
+	}
 	return nil
 }

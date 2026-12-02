@@ -134,6 +134,11 @@ func TestWorkspaceSettingsAndRootDiscovery(t *testing.T) {
 	if ws.Repos["svc"] != "/src/svc" || !reflect.DeepEqual(ws.ProjectRoots(), []string{"/src"}) {
 		t.Errorf("repos: %v %v", ws.Repos, ws.ProjectRoots())
 	}
+	tk.WriteFile(t, filepath.Join(root, "codecairn.yml"), "repos:\n  rel: ../code/rel\n")
+	ws2, _ := tk.Open(t, root)
+	if got := ws2.Repos["rel"]; got != filepath.Join(filepath.Dir(root), "code", "rel") {
+		t.Errorf("relative repo path: %s", got)
+	}
 	sub := filepath.Join(root, "packs", "demo")
 	t.Setenv(core.EnvRoot, "")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

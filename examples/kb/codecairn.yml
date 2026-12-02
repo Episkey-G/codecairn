@@ -1,0 +1,8 @@
+# 示例知识库：codecairn 自己的工程知识，锚定在这个仓库的代码上。在仓库根目录试一下：
+#   codecairn --root examples/kb check --all --no-fetch
+#   codecairn --root examples/kb find "想加一个新的 hook 事件"
+#   codecairn --root examples/kb brief codecairn:internal/match
+#   codecairn --root examples/kb eval
+repos:
+  codecairn: ../..        # 相对路径按知识库根目录解析
+skill_dirs: []            # 示例不往你的 ~/.claude/skills 里装

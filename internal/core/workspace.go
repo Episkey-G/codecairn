@@ -223,6 +223,12 @@ func NewWorkspace(root string, settings *Settings) (*Workspace, error) {
 		if err != nil {
 			return nil, err
 		}
+		for k, v := range r {
+			r[k] = ws.resolve(v)
+		}
+		for k, v := range p {
+			p[k] = ws.resolve(v)
+		}
 		ws.Repos, ws.Projects, ws.ProjectOrder = r, p, order
 	}
 	for _, name := range sortedKeys(ws.Settings.Repos) {
@@ -232,12 +238,21 @@ func NewWorkspace(root string, settings *Settings) (*Workspace, error) {
 			if _, dup := ws.Projects[n]; !dup {
 				ws.ProjectOrder = append(ws.ProjectOrder, n)
 			}
-			ws.Projects[n] = ExpandUser(p)
+			ws.Projects[n] = ws.resolve(p)
 		} else {
-			ws.Repos[name] = ExpandUser(p)
+			ws.Repos[name] = ws.resolve(p)
 		}
 	}
 	return ws, nil
+}
+
+// resolve 展开 ~，相对路径按知识库根目录解析（示例知识库可以写 `codecairn = ../..`）。
+func (ws *Workspace) resolve(p string) string {
+	p = ExpandUser(p)
+	if p != "" && !filepath.IsAbs(p) {
+		p = filepath.Clean(filepath.Join(ws.Root, p))
+	}
+	return p
 }
 
 // OpenWorkspace 先找根目录再打开。

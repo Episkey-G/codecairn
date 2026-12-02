@@ -20,6 +20,19 @@ Memory tools (claude-mem, PowerContext, built-in auto memory) remember *what hap
 
 Use both: memory for the journey, codecairn for the verified conclusions. See [docs/PRIOR-ART.md](docs/PRIOR-ART.md) for a source-level comparison with 13 related projects.
 
+## Try it on this repo
+
+`examples/kb` is a real knowledge base about codecairn itself, anchored to this repository's code (it is also what we use while developing codecairn):
+
+```bash
+make install
+codecairn --root examples/kb check --all --no-fetch      # 5 entries, freshness per anchored claim
+codecairn --root examples/kb find "想加一个新的 hook 事件"   # model-free routing, with the reasons
+codecairn --root examples/kb brief codecairn:internal/match
+codecairn --root examples/kb review --repo codecairn     # your uncommitted changes → invariants checklist
+codecairn --root examples/kb eval                        # offline routing replay
+```
+
 ## What an entry looks like
 
 Full format: [spec/ENTRY-FORMAT.md](spec/ENTRY-FORMAT.md).
@@ -62,7 +75,8 @@ codecairn hook <kind>            hook entry point (prompt / tool / stop / instru
 codecairn hooks --print          print the Claude Code hooks snippet
 codecairn distill                cheap-model extraction of candidate facts into an inbox (never edits packs)
 codecairn inbox                  review candidates
-codecairn report                 how sessions used the knowledge
+codecairn report                 how sessions used the knowledge, and hint efficacy: hinted → opened,
+                                 hinted but never opened (noisy triggers), opened without a hint (routing gaps)
 ```
 
 ## Install
