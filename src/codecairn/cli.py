@@ -13,7 +13,8 @@
   report [起始日期]                   各会话对知识包的使用和沉淀统计
   hook <prompt|tool|stop|instructions> [--agent claude]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
-  hooks --print [--command CMD]      打印 Claude Code settings.json 的 hooks 片段
+  hooks --print [--command CMD]      打印 Claude Code settings.json 的 hooks 片段（命令默认用绝对路径）
+  root [路径]                         显示当前用哪个知识库；带路径时设为默认（hook 在项目目录里运行，靠它找到知识库）
 
 全局：--root <知识库目录>（也可用环境变量 CODECAIRN_ROOT）。
 退出码：0 正常（不论新鲜度结果），2 用法或数据错误。
@@ -141,10 +142,47 @@ def cmd_hook(args):
     return 0
 
 
+def default_command():
+    """hook、定时任务里调用 codecairn 的命令：优先用绝对路径。
+
+    Agent 桌面端、launchd 启动的进程 PATH 往往不含 ~/.local/bin，写裸命令名会让 hook 静默失效。
+    """
+    import shutil
+
+    found = shutil.which("codecairn")
+    return found or "codecairn"
+
+
 def cmd_hooks(args):
     from .adapters import claude_code
 
-    print(json.dumps(claude_code.hooks_config(args.command), ensure_ascii=False, indent=2))
+    print(json.dumps(claude_code.hooks_config(args.command or default_command()), ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_root(args):
+    """不带参数：显示当前会用哪个知识库；带路径：把它设为默认（写进用户配置）。"""
+    import yaml
+
+    from .workspace import CONFIG_NAME, discover_root, user_config_path
+
+    if not args.path:
+        print(discover_root(args.root))
+        return 0
+    path = os.path.realpath(os.path.expanduser(args.path))
+    if not os.path.isfile(os.path.join(path, CONFIG_NAME)):
+        raise CairnError("%s 里没有 %s，不像一个知识库" % (path, CONFIG_NAME))
+    cfg_path = user_config_path()
+    data = {}
+    if os.path.isfile(cfg_path):
+        with open(cfg_path, encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    home = os.path.expanduser("~")
+    data["root"] = "~" + path[len(home):] if path.startswith(home + os.sep) else path
+    os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
+    print("默认知识库：%s（写入 %s）" % (data["root"], cfg_path))
     return 0
 
 
@@ -195,8 +233,12 @@ def build_parser():
 
     s = sub.add_parser("hooks")
     s.add_argument("--print", action="store_true", required=True)
-    s.add_argument("--command", default="codecairn")
+    s.add_argument("--command", help="调用 codecairn 的命令（默认：当前安装位置的绝对路径）")
     s.set_defaults(func=cmd_hooks)
+
+    s = sub.add_parser("root")
+    s.add_argument("path", nargs="?")
+    s.set_defaults(func=cmd_root)
     return p
 
 

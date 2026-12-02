@@ -123,3 +123,16 @@ def test_hooks_config_snippet():
     cfg = claude_code.hooks_config("codecairn")["hooks"]
     assert cfg["PostToolUse"][0]["matcher"].startswith("Bash|Grep")
     assert cfg["Stop"][0]["hooks"][0]["async"] is True
+
+
+def test_install_repoints_links_after_kb_moved(tmp_path):
+    ws, store, _ = _ws(tmp_path)
+    skills = tmp_path / "skills"
+    os.makedirs(skills)
+    ws.settings["skill_dirs"] = [str(skills)]
+    os.symlink("/old/place/kb/packs/demo", str(skills / "demo"))   # 知识库搬家前留下的链接
+    os.symlink("/somewhere/else/demo", str(skills / "other"))      # 别人的链接，不动
+    msgs = install.install(ws, store)
+    assert os.readlink(str(skills / "demo")) == os.path.join(ws.packs_dir, "demo")
+    assert any(m.startswith("更新") for m in msgs)
+    assert os.readlink(str(skills / "other")) == "/somewhere/else/demo"

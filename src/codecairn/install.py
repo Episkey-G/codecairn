@@ -20,7 +20,13 @@ def link_skills(ws, packs):
     for d in ws.skill_dirs():
         for pack in packs:
             link, target = os.path.join(d, pack), os.path.join(ws.packs_dir, pack)
-            if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(target):
+            if os.path.islink(link) and os.readlink(link) == target:
+                continue
+            if os.path.islink(link) and _is_pack_link(os.readlink(link), pack):
+                # 以前装的、指向某个知识库 packs/<包> 的链接（知识库搬过家，或经过软链）：改指到当前位置
+                os.remove(link)
+                os.symlink(target, link)
+                msgs.append("更新 %s → %s" % (link, target))
                 continue
             if os.path.lexists(link):
                 msgs.append("跳过 %s：已存在且不是指向知识包的链接" % link)
@@ -29,6 +35,11 @@ def link_skills(ws, packs):
             os.symlink(target, link)
             msgs.append("链接 %s → %s" % (link, target))
     return msgs
+
+
+def _is_pack_link(dest, pack):
+    parts = os.path.normpath(dest).split(os.sep)
+    return len(parts) >= 2 and parts[-1] == pack and parts[-2] == "packs"
 
 
 def _owned(path, prefix):

@@ -57,6 +57,8 @@ class Scanner:
         if name == "Skill" and isinstance(inp, dict) and inp.get("skill") in self.packs:
             s["skill"].add(inp["skill"])
         fp = inp.get("file_path", "") if isinstance(inp, dict) else ""
+        if fp and os.path.isabs(fp):
+            fp = os.path.realpath(fp)  # 知识库搬过家、旧路径留了软链时，历史记录也能对上
         if name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
             in_kb = fp.startswith(self.ws.root + os.sep) or any(fp.startswith(d + p + "/") for d in self.skill_dirs
                                                                  for p in self.packs)
