@@ -54,6 +54,9 @@ codecairn find "<symptom>"       model-free, explainable routing
 codecairn brief <path…>          before changing code: change recipes, pitfalls and invariants for that area, with freshness
 codecairn review [--base REF]    before committing: entries your diff touches, invariants as a checklist,
                                  entries to re-verify, and changed files no knowledge covers yet
+                                 (--strict: exit 3 if your diff changed what an entry relies on; for pre-push/CI)
+codecairn eval [pack…]           offline routing replay: run each pack's evals.md questions through the
+                                 model-free router; exit 1 on any miss. Run it before and after tuning
 codecairn install                link packs into agent skill dirs; generate fallback path rules
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
 codecairn hooks --print          print the Claude Code hooks snippet

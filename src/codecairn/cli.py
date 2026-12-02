@@ -12,7 +12,10 @@
   find "<问题或现象>"                 不调模型，匹配可能相关的条目（前 3 条，附打分依据）
   brief <路径…>                      动手改这块代码前：相关的改动配方、坑和不变量、链路，以及新鲜度
                                      （路径可以是文件、目录、多仓库的项目根，或 仓库名:相对路径）
-  review [--repo 名] [--base 引用]   提交前：当前改动碰到的条目，不变量列成检查清单；哪些条目改完要复核
+  review [--repo 名] [--base 引用] [--strict]
+                                     提交前：当前改动碰到的条目，不变量列成检查清单；哪些条目改完要复核；
+                                     --strict 时有条目的依据被改到就以退出码 3 结束
+  eval [包…]                         离线路由回放：用各包 evals.md 的题检查不调模型的匹配；有失败时退出码 1
   inbox [done <文件…>]               列出待处理的候选卡；done 归档处理完的卡
   distill [--since D] [--limit N] [--dry-run] [--notify]
                                      从新会话和自动记忆里抽候选事实（便宜模型），生成候选卡
@@ -194,8 +197,20 @@ def cmd_review(args):
     from . import brief
 
     ws, store = _open(args)
-    print(brief.review(ws, store, repo_name=args.repo, base=args.base))
+    text, must = brief.review_result(ws, store, repo_name=args.repo, base=args.base)
+    print(text)
+    if args.strict and must:
+        print("\nreview --strict：%d 条知识的依据被这次改动改到了，复核并提议核实后再提交。" % must, file=sys.stderr)
+        return 3
     return 0
+
+
+def cmd_eval(args):
+    from . import evals
+
+    ws, store = _open(args)
+    failed = evals.run(ws, store, packs=args.packs or None)
+    return 1 if failed else 0
 
 
 def cmd_hook(args):
@@ -292,7 +307,12 @@ def build_parser():
     s = sub.add_parser("review")
     s.add_argument("--repo", help="登记的仓库名（默认：当前目录所在的仓库，或当前目录下所有登记的仓库）")
     s.add_argument("--base", help="对比的基准（默认：远端主分支）")
+    s.add_argument("--strict", action="store_true", help="有条目的依据被改到时退出码 3（接 pre-push 或 CI）")
     s.set_defaults(func=cmd_review)
+
+    s = sub.add_parser("eval")
+    s.add_argument("packs", nargs="*")
+    s.set_defaults(func=cmd_eval)
 
     s = sub.add_parser("inbox")
     s.add_argument("rest", nargs="*")

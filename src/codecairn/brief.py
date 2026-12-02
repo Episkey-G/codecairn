@@ -181,7 +181,12 @@ def review_targets(ws, cwd=None, repo_name=None):
 
 
 def review(ws, store, cwd=None, repo_name=None, base=None, max_uncovered=10):
-    out, total_found = [], 0
+    return review_result(ws, store, cwd, repo_name, base, max_uncovered)[0]
+
+
+def review_result(ws, store, cwd=None, repo_name=None, base=None, max_uncovered=10):
+    """返回 (文本, 必须复核的条目数)。--strict 按后者决定退出码。"""
+    out, total_found, must_total = [], 0, 0
     for name, local in review_targets(ws, cwd, repo_name):
         b = base or vcs.default_branch(local) or "HEAD"
         files = vcs.changed_files(local, b)
@@ -211,6 +216,7 @@ def review(ws, store, cwd=None, repo_name=None, base=None, max_uncovered=10):
         if found:
             out.append("对照下面的不变量逐条检查这次改动；带 ⚠ 的条目核实后代码又变过，以代码为准。")
             out += render_entries(ws, found, max_points=12, checklist=True)
+        must_total += len(must)
         if must:
             out += ["", "## 改完后要复核的条目（这次改动改到了它们依据的代码）"]
             for e, reasons in must:
@@ -226,5 +232,5 @@ def review(ws, store, cwd=None, repo_name=None, base=None, max_uncovered=10):
                 out.append("- …另有 %d 个" % (len(rest) - max_uncovered))
         out.append("")
     if not out:
-        return "review：相对远端主分支没有改动。"
-    return "\n".join(out).rstrip()
+        return "review：相对远端主分支没有改动。", 0
+    return "\n".join(out).rstrip(), must_total

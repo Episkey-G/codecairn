@@ -160,3 +160,15 @@ def test_review_uses_claims_and_identifiers(tmp_path, upstream):
         f.write(HANDLER.replace("VerifySignature", "Verify"))
     out = brief.review(ws, store, cwd=upstream.local)
     assert "改到了它们依据的代码" in out and "签名校验函数存在" in out
+
+
+def test_review_strict_exit_code(tmp_path, upstream, capsys):
+    ws, store = _setup(tmp_path, upstream, CLAIM_ENTRY)
+    p = os.path.join(upstream.local, "app/handler.go")
+    with open(p, "w") as f:
+        f.write(HANDLER.replace("return nil", "return check()"))  # 依据还在
+    assert cli.main(["--root", ws.root, "review", "--repo", "svc", "--strict"]) == 0
+    with open(p, "w") as f:
+        f.write(HANDLER.replace("VerifySignature", "Verify"))      # 依据被改掉
+    assert cli.main(["--root", ws.root, "review", "--repo", "svc", "--strict"]) == 3
+    assert "--strict" in capsys.readouterr().err

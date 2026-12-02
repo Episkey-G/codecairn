@@ -47,9 +47,31 @@ def numbers(text):
     return set(re.findall(r"(?<![\d.])\d{3,}(?![\d.])", text or ""))
 
 
+SPLIT_WINDOW = 16  # 拆开的触发词，两半之间最多隔多少字符
+
+
+def _eff_len(s):
+    """中文一个字按 2 算：7 个汉字的短语比 7 个字母具体得多。"""
+    return sum(2 if CJK.match(ch) else 1 for ch in s)
+
+
+def _split_hit(tn, text):
+    """中文触发词被拆开写：前一半和后一半按顺序出现，中间隔得不远（“产品 Foo Bar 改名”≈“产品改名”）。"""
+    if len(tn) < 4 or not CJK.match(tn[0]) or " " in tn:
+        return False
+    a, b = tn[: len(tn) // 2], tn[len(tn) // 2:]
+    i = text.find(a)
+    while i != -1:
+        j = text.find(b, i + len(a))
+        if j != -1 and j - (i + len(a)) <= SPLIT_WINDOW:
+            return True
+        i = text.find(a, i + 1)
+    return False
+
+
 def score_entry(e, text, text_bi, text_nums):
     """e 是路由表里的一条（dict）。返回 (分数, 依据列表)。text 需已 norm。"""
-    score, why, tw = 0.0, [], []
+    score, why, tw, covered = 0.0, [], [], set()
     for t in e.get("triggers") or []:
         tn = norm(t).strip()
         if len(tn) < 2:
@@ -58,16 +80,28 @@ def score_entry(e, text, text_bi, text_nums):
             hit = re.search(r"(?<![a-z0-9_])" + re.escape(tn) + r"(?![a-z0-9_])", text) is not None
         else:
             hit = tn in text
-        w = 1.5 + min(len(tn), 12) / 4.0
+        w = 1.5 + min(_eff_len(tn), 12) / 4.0
+        tb = bigrams(tn)
         if hit:
             tw.append(w)
             why.append("触发词:" + t)
-        else:  # 片段都在也算（“新增一个 internal backend” 命中 “新增 backend”），打八折
-            tb = bigrams(tn)
-            if len(tb) >= 2 and tb <= text_bi:
-                tw.append(w * 0.8)
-                why.append("触发词~" + t)
+        elif len(tb) >= 2 and tb <= text_bi:  # 片段都在也算（“新增一个 internal backend” 命中 “新增 backend”），打八折
+            tw.append(w * 0.8)
+            why.append("触发词~" + t)
+        elif _split_hit(tn, text):  # 前后两半按顺序出现，打七折
+            tw.append(w * 0.7)
+            why.append("触发词≈" + t)
+            tb = bigrams(tn[: len(tn) // 2]) | bigrams(tn[len(tn) // 2:])
+        else:
+            continue
+        covered |= tb & text_bi
     score += sum(w * 0.6 ** i for i, w in enumerate(sorted(tw, reverse=True)))
+    # 短提问：命中的触发词覆盖了提问的一大半，说明问的就是这件事（“网关日志怎么查”）
+    if covered and text_bi:
+        qcov = len(covered) / len(text_bi)
+        if qcov >= 0.5:
+            score += 3.0 * qcov
+            why.append("覆盖提问%.0f%%" % (qcov * 100))
     best_sym, sym_why = 0.0, ""
     for s in e.get("symptoms") or []:
         sb = bigrams(s)
