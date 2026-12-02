@@ -15,17 +15,18 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        python: ["3.9", "3.12"]
+        # go.mod 声明的最低版本，以及最新稳定版
+        go: ["1.22", "stable"]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - run: pip install -e ".[dev]"
-      - run: ruff check src tests
-      - run: pytest -q
+          go-version: ${{ matrix.go }}
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: go build ./cmd/codecairn
 
   hygiene:
     runs-on: ubuntu-latest
@@ -39,7 +40,11 @@ jobs:
         run: |
           printf '%s\n' "$DENYLIST" > "$RUNNER_TEMP/denylist"
           CODECAIRN_DENYLIST="$RUNNER_TEMP/denylist" sh scripts/denylist-check.sh
-      - name: gitleaks
-        uses: gitleaks/gitleaks-action@v2
+      - name: gitleaks（扫描全部历史）
+        # 不用 gitleaks-action：它把 git 输出到 stderr 的提示当成扫描失败。直接用固定版本的二进制
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: "8.30.1"
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --exit-code 1 .

@@ -1,0 +1,310 @@
+package core
+
+import (
+	"bufio"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ConfigName 是知识库根目录的配置文件名，也是从当前目录往上找知识库的标志。
+const (
+	ConfigName = "codecairn.yml"
+	EnvRoot    = "CODECAIRN_ROOT"
+)
+
+// Settings 是 codecairn.yml 的内容；没写的项取 DefaultSettings 的值。
+type Settings struct {
+	PacksDir   string            `yaml:"packs_dir"`
+	EntriesDir string            `yaml:"entries_dir"`
+	ReposFile  string            `yaml:"repos_file"`
+	Repos      map[string]string `yaml:"repos"`
+	StateDir   string            `yaml:"state_dir"`
+	InboxDir   string            `yaml:"inbox_dir"`
+	// 各 Agent 读取 skill 的目录；install 把每个包链接进去
+	SkillDirs []string `yaml:"skill_dirs"`
+	Rules     struct {
+		Prefix string `yaml:"prefix"`
+	} `yaml:"rules"`
+	// 直接 stamp 和 confirm 要求在终端里由人执行；Agent 只能 stamp --propose
+	Stamp struct {
+		RequireTTY bool `yaml:"require_tty"`
+	} `yaml:"stamp"`
+	Route struct {
+		MinScore  float64 `yaml:"min_score"`
+		RelToTop  float64 `yaml:"rel_to_top"`
+		TopK      int     `yaml:"top_k"`
+		HintLimit int     `yaml:"hint_limit"`
+	} `yaml:"route"`
+	Distill struct {
+		// 只处理 cwd 含这些片段的会话；空表示全部捕获到的会话
+		ProjectMarkers []string `yaml:"project_markers"`
+		// 抽取时告诉模型“这个知识库收什么”；空则用各包 SKILL.md 的 description 拼出来
+		Scope          string `yaml:"scope"`
+		Model          string `yaml:"model"`
+		BudgetPerCall  string `yaml:"budget_per_call"`
+		SinceDays      int    `yaml:"since_days"`
+		Limit          int    `yaml:"limit"`
+		MaxSourceChars int    `yaml:"max_source_chars"`
+	} `yaml:"distill"`
+	Report struct {
+		// 判断“会话和知识库相关”的项目路径片段；空则沿用 distill.project_markers
+		Projects []string `yaml:"projects"`
+		// 判断“提问和知识库相关”的正则；空则用全部条目的 triggers 拼出来
+		Relevance string   `yaml:"relevance"`
+		SkipDirs  []string `yaml:"skip_dirs"`
+	} `yaml:"report"`
+}
+
+// DefaultSettings 返回默认配置。
+func DefaultSettings() Settings {
+	var s Settings
+	s.PacksDir, s.EntriesDir, s.ReposFile = "packs", "references", "repos.conf"
+	s.Repos = map[string]string{}
+	s.StateDir, s.InboxDir = ".state", "_inbox"
+	s.SkillDirs = []string{"~/.claude/skills", "~/.agents/skills"}
+	s.Rules.Prefix = "cairn-"
+	s.Stamp.RequireTTY = true
+	s.Route.MinScore, s.Route.RelToTop, s.Route.TopK, s.Route.HintLimit = 4.0, 0.5, 3, 900
+	s.Distill.Model, s.Distill.BudgetPerCall = "haiku", "0.2"
+	s.Distill.SinceDays, s.Distill.Limit, s.Distill.MaxSourceChars = 3, 30, 9000
+	s.Report.SkipDirs = []string{"private-var", "private-tmp"}
+	return s
+}
+
+// ExpandUser 展开开头的 ~。
+func ExpandUser(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+		}
+	}
+	return p
+}
+
+// RealPath 等价于 Python 的 os.path.realpath：路径不存在也能用，存在的部分解析软链。
+func RealPath(p string) string {
+	p = ExpandUser(p)
+	if !filepath.IsAbs(p) {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+	}
+	p = filepath.Clean(p)
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	dir, rest := p, ""
+	for {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+		dir = parent
+		if r, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(r, rest)
+		}
+	}
+}
+
+// UserConfigPath 是用户配置文件的位置（里面的 root 指向默认知识库）。
+func UserConfigPath() string {
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		base = ExpandUser("~/.config")
+	}
+	return filepath.Join(base, "codecairn", "config.yml")
+}
+
+// DiscoverRoot 找知识库根目录：显式传入 → 环境变量 → 从 cwd 往上找 codecairn.yml → 用户配置里的 root。
+// hook 运行时的当前目录是用户的项目，所以 hook 一般靠环境变量或用户配置定位知识库。
+func DiscoverRoot(explicit, cwd string) (string, error) {
+	if explicit != "" {
+		return RealPath(explicit), nil
+	}
+	if env := os.Getenv(EnvRoot); env != "" {
+		return RealPath(env), nil
+	}
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	d := RealPath(cwd)
+	for {
+		if fi, err := os.Stat(filepath.Join(d, ConfigName)); err == nil && !fi.IsDir() {
+			return d, nil
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			break
+		}
+		d = parent
+	}
+	ucfg := UserConfigPath()
+	if data, err := os.ReadFile(ucfg); err == nil {
+		m, err := ParseYAMLMap(string(data))
+		if err == nil {
+			if root, ok := Str(m.Get("root")); ok && root != "" {
+				return RealPath(root), nil
+			}
+		}
+	}
+	return "", Errorf("找不到知识库：设置 %s、在知识库目录里运行，或在 %s 里写 root", EnvRoot, ucfg)
+}
+
+// ParseReposFile 读 `名字 = 路径`，# 后是注释；名字以 @ 开头的是项目根目录（install 在那里生成路径规则）。
+// order 是项目根目录的登记顺序。
+func ParseReposFile(path string) (repos, projects map[string]string, order []string, err error) {
+	repos, projects = map[string]string{}, map[string]string{}
+	f, err := os.Open(path)
+	if err != nil {
+		return repos, projects, nil, err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Text()
+		if i := strings.Index(line, "#"); i >= 0 {
+			line = line[:i]
+		}
+		line = strings.TrimSpace(line)
+		name, p, ok := strings.Cut(line, "=")
+		if line == "" || !ok {
+			continue
+		}
+		name, p = strings.TrimSpace(name), ExpandUser(strings.TrimSpace(p))
+		if strings.HasPrefix(name, "@") {
+			if _, dup := projects[name[1:]]; !dup {
+				order = append(order, name[1:])
+			}
+			projects[name[1:]] = p
+		} else {
+			repos[name] = p
+		}
+	}
+	return repos, projects, order, sc.Err()
+}
+
+// Workspace 是一个知识库：根目录、配置、仓库登记。
+type Workspace struct {
+	Root     string
+	Settings Settings
+	Repos    map[string]string // 仓库名 → 本地路径
+	Projects map[string]string // 项目根目录（@ 开头的登记）
+	// ProjectOrder 是项目根目录的登记顺序：install 按它找“仓库落在哪个项目根下”、按它输出
+	ProjectOrder []string
+}
+
+// ProjectRoots 按登记顺序返回项目根目录。
+func (ws *Workspace) ProjectRoots() []string {
+	out := make([]string, 0, len(ws.ProjectOrder))
+	for _, name := range ws.ProjectOrder {
+		out = append(out, ws.Projects[name])
+	}
+	return out
+}
+
+// NewWorkspace 打开 root 下的知识库；settings 为 nil 时读 codecairn.yml。
+func NewWorkspace(root string, settings *Settings) (*Workspace, error) {
+	ws := &Workspace{Root: root, Settings: DefaultSettings()}
+	if settings != nil {
+		ws.Settings = *settings
+	} else if data, err := os.ReadFile(filepath.Join(root, ConfigName)); err == nil {
+		if err := yaml.Unmarshal(data, &ws.Settings); err != nil {
+			return nil, Errorf("%s 写得不对：%v", filepath.Join(root, ConfigName), err)
+		}
+	}
+	ws.Repos, ws.Projects = map[string]string{}, map[string]string{}
+	if rf := filepath.Join(root, ws.Settings.ReposFile); fileExists(rf) {
+		r, p, order, err := ParseReposFile(rf)
+		if err != nil {
+			return nil, err
+		}
+		ws.Repos, ws.Projects, ws.ProjectOrder = r, p, order
+	}
+	for _, name := range sortedKeys(ws.Settings.Repos) {
+		p := ws.Settings.Repos[name]
+		if strings.HasPrefix(name, "@") {
+			n := strings.TrimPrefix(name, "@")
+			if _, dup := ws.Projects[n]; !dup {
+				ws.ProjectOrder = append(ws.ProjectOrder, n)
+			}
+			ws.Projects[n] = ExpandUser(p)
+		} else {
+			ws.Repos[name] = ExpandUser(p)
+		}
+	}
+	return ws, nil
+}
+
+// OpenWorkspace 先找根目录再打开。
+func OpenWorkspace(explicit, cwd string) (*Workspace, error) {
+	root, err := DiscoverRoot(explicit, cwd)
+	if err != nil {
+		return nil, err
+	}
+	return NewWorkspace(root, nil)
+}
+
+// Path 拼接知识库内的路径。
+func (ws *Workspace) Path(parts ...string) string {
+	return filepath.Join(append([]string{ws.Root}, parts...)...)
+}
+
+// PacksDir 是知识包目录。
+func (ws *Workspace) PacksDir() string { return ws.Path(ws.Settings.PacksDir) }
+
+// StateDir 是本地状态目录（不进 git）。
+func (ws *Workspace) StateDir() string { return ws.Path(ws.Settings.StateDir) }
+
+// State 拼接状态目录内的路径。
+func (ws *Workspace) State(parts ...string) string {
+	return filepath.Join(append([]string{ws.StateDir()}, parts...)...)
+}
+
+// InboxDir 是草稿和候选卡目录。
+func (ws *Workspace) InboxDir() string { return ws.Path(ws.Settings.InboxDir) }
+
+// SkillDirs 返回展开后的 skill 目录。
+func (ws *Workspace) SkillDirs() []string {
+	out := make([]string, 0, len(ws.Settings.SkillDirs))
+	for _, d := range ws.Settings.SkillDirs {
+		out = append(out, ExpandUser(d))
+	}
+	return out
+}
+
+// Display 给人看的路径：家目录下的写成 ~/…
+func Display(p string) string {
+	home, err := os.UserHomeDir()
+	if err == nil && strings.HasPrefix(p, home+string(os.PathSeparator)) {
+		return "~" + p[len(home):]
+	}
+	return p
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func fileExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && !fi.IsDir()
+}
+
+// IsFile 判断是不是存在的普通文件。
+func IsFile(p string) bool { return fileExists(p) }
+
+// IsDir 判断是不是存在的目录。
+func IsDir(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
+}

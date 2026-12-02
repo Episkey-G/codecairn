@@ -1,0 +1,592 @@
+// Package cli 是 codecairn 的命令行：只做参数解析和输出。
+package cli
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/Episkey-G/codecairn/internal/agent"
+	"github.com/Episkey-G/codecairn/internal/brief"
+	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/distill"
+	"github.com/Episkey-G/codecairn/internal/evals"
+	"github.com/Episkey-G/codecairn/internal/fresh"
+	"github.com/Episkey-G/codecairn/internal/gitx"
+	"github.com/Episkey-G/codecairn/internal/hooks"
+	"github.com/Episkey-G/codecairn/internal/inbox"
+	"github.com/Episkey-G/codecairn/internal/index"
+	"github.com/Episkey-G/codecairn/internal/install"
+	"github.com/Episkey-G/codecairn/internal/match"
+	"github.com/Episkey-G/codecairn/internal/proposal"
+	"github.com/Episkey-G/codecairn/internal/report"
+	"gopkg.in/yaml.v3"
+)
+
+// Version 在构建时可用 -ldflags "-X github.com/Episkey-G/codecairn/internal/cli.Version=…" 覆盖。
+var Version = "0.1.0-dev"
+
+const usage = `codecairn 命令行。
+
+  check <id> [--no-fetch]            这条知识锚定的代码核实后有没有变：FRESH / TOUCHED / CHANGED / GONE / UNKNOWN
+  check --all [--no-fetch] [--notify]
+                                     检查全部条目（每个仓库只 fetch 一次），结果写到 state/last-check.txt 和 freshness.json
+  stamp <id> --propose --note "…"    复核完条目后提议核实（Agent 用这个）：记下要刷到的提交和复核结论
+  confirm [id…]                      人在终端里逐条看提议后确认，才写进条目（verified_by 记为 agent-proposed+human）
+  stamp <id>                         人直接核实：把 verified 刷新到各仓库远端主分支的当前提交（要求在终端里执行）
+  fingerprint 仓库:路径 "<原文>"       检查一段原文能不能当说法指纹（在远端主分支的文件里是否唯一），并给出写法
+  index                              从条目 frontmatter 重新生成各包 SKILL.md 的索引和路由表
+  install                            index + 把包链接进各 Agent 的 skill 目录 + 生成按路径触发的兜底规则
+  find "<问题或现象>"                 不调模型，匹配可能相关的条目（前 3 条，附打分依据）
+  brief <路径…>                      动手改这块代码前：相关的改动配方、坑和不变量、链路，以及新鲜度
+                                     （路径可以是文件、目录、多仓库的项目根，或 仓库名:相对路径）
+  review [--repo 名] [--base 引用] [--strict]
+                                     提交前：当前改动碰到的条目，不变量列成检查清单；哪些条目改完要复核；
+                                     --strict 时有条目的依据被改到就以退出码 3 结束
+  eval [包…]                         离线路由回放：用各包 evals.md 的题检查不调模型的匹配；有失败时退出码 1
+  inbox [done <文件…>]               列出待处理的候选卡和待确认的核实提议；done 归档处理完的卡
+  distill [--since D] [--limit N] [--dry-run] [--notify]
+                                     从新会话和自动记忆里抽候选事实（便宜模型），生成候选卡
+  report [起始日期]                   各会话对知识包的使用和沉淀统计
+  hook <prompt|tool|stop|instructions> [--agent claude]
+                                     给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
+  hooks --print [--command CMD]      打印 Claude Code settings.json 的 hooks 片段（命令默认用绝对路径）
+  root [路径]                         显示当前用哪个知识库；带路径时设为默认（hook 在项目目录里运行，靠它找到知识库）
+
+全局：--root <知识库目录>（也可用环境变量 CODECAIRN_ROOT）。
+退出码：0 正常（不论新鲜度结果），2 用法或数据错误。
+`
+
+// args 是解析后的参数：标志可以写在位置参数前后（和 argparse 一样）。
+type args struct {
+	pos   []string
+	bools map[string]bool
+	vals  map[string]string
+}
+
+func parse(in []string, boolFlags, valFlags []string) (*args, error) {
+	a := &args{bools: map[string]bool{}, vals: map[string]string{}}
+	isBool, isVal := map[string]bool{}, map[string]bool{}
+	for _, f := range boolFlags {
+		isBool[f] = true
+	}
+	for _, f := range valFlags {
+		isVal[f] = true
+	}
+	for i := 0; i < len(in); i++ {
+		s := in[i]
+		if !strings.HasPrefix(s, "--") || s == "--" {
+			a.pos = append(a.pos, s)
+			continue
+		}
+		name, val, hasVal := strings.Cut(s[2:], "=")
+		switch {
+		case isBool[name]:
+			a.bools[name] = true
+		case isVal[name]:
+			if !hasVal {
+				if i+1 >= len(in) {
+					return nil, core.Errorf("--%s 需要一个值", name)
+				}
+				i++
+				val = in[i]
+			}
+			a.vals[name] = val
+		default:
+			return nil, core.Errorf("不认识的参数 --%s", name)
+		}
+	}
+	return a, nil
+}
+
+// Env 是命令运行的环境（测试里替换输入输出）。
+type Env struct {
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
+	Prog           string
+	Cwd            string
+	TTY            func() bool
+	Ask            func(prompt string) string
+}
+
+func (env *Env) out(s string) { fmt.Fprintln(env.Stdout, s) }
+
+func open(root string) (*core.Workspace, *core.Store, error) {
+	ws, err := core.OpenWorkspace(root, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	return ws, &core.Store{WS: ws}, nil
+}
+
+// Main 是入口，返回退出码。
+func Main(argv []string) int {
+	prog := os.Getenv("CODECAIRN_PROG")
+	if prog == "" {
+		prog = filepath.Base(os.Args[0])
+	}
+	env := &Env{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Prog: prog, TTY: proposal.IsTTY}
+	reader := bufio.NewReader(os.Stdin)
+	env.Ask = func(p string) string {
+		fmt.Fprint(os.Stdout, p)
+		line, _ := reader.ReadString('\n')
+		return line
+	}
+	return Run(argv, env)
+}
+
+// Run 执行一条命令。
+func Run(argv []string, env *Env) int {
+	root := ""
+	for len(argv) > 0 && strings.HasPrefix(argv[0], "-") {
+		switch {
+		case argv[0] == "-h" || argv[0] == "--help":
+			fmt.Fprint(env.Stdout, usage)
+			return 0
+		case argv[0] == "--version":
+			env.out("codecairn " + Version)
+			return 0
+		case argv[0] == "--root" && len(argv) > 1:
+			root, argv = argv[1], argv[2:]
+		case strings.HasPrefix(argv[0], "--root="):
+			root, argv = strings.TrimPrefix(argv[0], "--root="), argv[1:]
+		default:
+			fmt.Fprintf(env.Stderr, "%s: 不认识的参数 %s\n", env.Prog, argv[0])
+			return 2
+		}
+	}
+	if len(argv) == 0 {
+		fmt.Fprint(env.Stdout, usage)
+		return 0
+	}
+	code, err := dispatch(argv[0], argv[1:], root, env)
+	if err != nil {
+		var ce *core.Error
+		if errors.As(err, &ce) {
+			fmt.Fprintf(env.Stderr, "%s: %s\n", env.Prog, ce.Msg)
+			return 2
+		}
+		fmt.Fprintf(env.Stderr, "%s: %v\n", env.Prog, err)
+		return 2
+	}
+	return code
+}
+
+func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
+	switch cmd {
+	case "check":
+		a, err := parse(rest, []string{"all", "no-fetch", "notify"}, nil)
+		if err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		if a.bools["all"] {
+			report, _, err := fresh.CheckAll(ws, store, !a.bools["no-fetch"], a.bools["notify"], env.Prog)
+			if err != nil {
+				return 0, err
+			}
+			env.out(report)
+			return 0, nil
+		}
+		if len(a.pos) == 0 {
+			fmt.Fprint(env.Stdout, usage)
+			return 0, nil
+		}
+		e, err := store.Find(a.pos[0])
+		if err != nil {
+			return 0, err
+		}
+		res := fresh.CheckEntry(ws, e, !a.bools["no-fetch"], nil)
+		_ = fresh.SaveStatus(ws, []*fresh.Result{res}, false)
+		env.out(fresh.FormatOne(res))
+		return 0, nil
+
+	case "stamp":
+		a, err := parse(rest, []string{"propose"}, []string{"note"})
+		if err != nil {
+			return 0, err
+		}
+		if len(a.pos) != 1 {
+			return 0, core.Errorf("用法：stamp <id> [--propose --note \"…\"]")
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		if a.bools["propose"] {
+			msg, err := proposal.Propose(ws, store, a.pos[0], a.vals["note"])
+			if err != nil {
+				return 0, err
+			}
+			env.out(msg)
+			return 0, nil
+		}
+		if err := proposal.RequireHuman(ws, "直接 stamp", env.TTY()); err != nil {
+			return 0, err
+		}
+		e, err := store.Find(a.pos[0])
+		if err != nil {
+			return 0, err
+		}
+		msgs, err := fresh.Stamp(ws, e, "", nil, "human")
+		if err != nil {
+			return 0, err
+		}
+		for _, m := range msgs {
+			env.out(m)
+		}
+		return 0, nil
+
+	case "confirm":
+		a, err := parse(rest, nil, nil)
+		if err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		_, err = proposal.Confirm(ws, store, a.pos, env.Ask, env.TTY(), "", env.out)
+		return 0, err
+
+	case "fingerprint":
+		a, err := parse(rest, nil, nil)
+		if err != nil {
+			return 0, err
+		}
+		if len(a.pos) != 2 {
+			return 0, core.Errorf("用法：fingerprint 仓库名:相对路径 \"原文\"")
+		}
+		return fingerprint(root, a.pos[0], a.pos[1], env)
+
+	case "index":
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		done, err := index.WriteIndexes(store)
+		if err != nil {
+			return 0, err
+		}
+		for _, d := range done {
+			env.out(fmt.Sprintf("index %s：%d 条", d.Pack, d.N))
+		}
+		_, err = index.WriteRoute(store)
+		_ = ws
+		return 0, err
+
+	case "install":
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		msgs, err := install.Install(ws, store)
+		for _, m := range msgs {
+			env.out(m)
+		}
+		return 0, err
+
+	case "find":
+		a, err := parse(rest, nil, nil)
+		if err != nil {
+			return 0, err
+		}
+		if len(a.pos) == 0 {
+			return 0, core.Errorf("用法：find \"<问题或现象>\"")
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		if !core.IsFile(ws.State("route.json")) {
+			if _, err := index.WriteRoute(store); err != nil {
+				return 0, err
+			}
+		}
+		cfg := ws.Settings.Route
+		hits := match.FindText(index.LoadRoute(ws).Entries, strings.Join(a.pos, " "), cfg.TopK, cfg.MinScore, cfg.RelToTop)
+		if len(hits) == 0 {
+			env.out(fmt.Sprintf("没有匹配的条目（零模型匹配，阈值 %.0f）。可以直接读 SKILL.md 的目录。", cfg.MinScore))
+			return 0, nil
+		}
+		for _, h := range hits {
+			p := filepath.Join(store.EntriesDir(h.Entry.Pack), h.Entry.ID+".md")
+			env.out(fmt.Sprintf("%.1f  %s/%s  %s\n     %s\n     依据：%s", h.Score, h.Entry.Pack, h.Entry.ID, h.Entry.Title, core.Display(p), strings.Join(h.Why, "；")))
+		}
+		return 0, nil
+
+	case "brief":
+		a, err := parse(rest, nil, nil)
+		if err != nil {
+			return 0, err
+		}
+		if len(a.pos) == 0 {
+			return 0, core.Errorf("用法：brief <路径…>")
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		text, err := brief.Brief(ws, store, a.pos, env.Cwd)
+		if err != nil {
+			return 0, err
+		}
+		env.out(text)
+		return 0, nil
+
+	case "review":
+		a, err := parse(rest, []string{"strict"}, []string{"repo", "base"})
+		if err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		text, must, err := brief.Review(ws, store, env.Cwd, a.vals["repo"], a.vals["base"], 10)
+		if err != nil {
+			return 0, err
+		}
+		env.out(text)
+		if a.bools["strict"] && must > 0 {
+			fmt.Fprintf(env.Stderr, "\nreview --strict：%d 条知识的依据被这次改动改到了，复核并提议核实后再提交。\n", must)
+			return 3, nil
+		}
+		return 0, nil
+
+	case "eval":
+		a, err := parse(rest, nil, nil)
+		if err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		failed, err := evals.Run(ws, store, a.pos, env.out)
+		if err != nil {
+			return 0, err
+		}
+		if failed > 0 {
+			return 1, nil
+		}
+		return 0, nil
+
+	case "inbox":
+		a, err := parse(rest, nil, nil)
+		if err != nil {
+			return 0, err
+		}
+		ws, _, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		if len(a.pos) > 0 && a.pos[0] == "done" {
+			for _, m := range inbox.Archive(ws, a.pos[1:]) {
+				env.out(m)
+			}
+			return 0, nil
+		}
+		env.out(inbox.FormatPending(ws, env.Prog))
+		if props := proposal.Pending(ws); len(props) > 0 {
+			ids := make([]string, len(props))
+			for i, p := range props {
+				ids[i] = p.ID
+			}
+			env.out(fmt.Sprintf("\n待确认的核实提议 %d 条（`%s confirm` 逐条确认）：%s", len(props), env.Prog, strings.Join(ids, "、")))
+		}
+		return 0, nil
+
+	case "distill":
+		a, err := parse(rest, []string{"dry-run", "notify"}, []string{"since", "limit"})
+		if err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		if !a.bools["dry-run"] && distill.ClaudeBin() == "" {
+			return 0, core.Errorf("distill：找不到 claude 命令")
+		}
+		limit := 0
+		if v := a.vals["limit"]; v != "" {
+			if _, err := fmt.Sscanf(v, "%d", &limit); err != nil {
+				return 0, core.Errorf("--limit 要是整数")
+			}
+		}
+		_, err = distill.New(ws, store, nil).Run(a.vals["since"], limit, a.bools["dry-run"], a.bools["notify"], env.out, env.Prog)
+		return 0, err
+
+	case "report":
+		a, err := parse(rest, nil, nil)
+		if err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		since := ""
+		if len(a.pos) > 0 {
+			since = a.pos[0]
+		}
+		return 0, report.Run(ws, store, since, env.out)
+
+	case "hook":
+		a, err := parse(rest, nil, []string{"agent"})
+		if err != nil || len(a.pos) != 1 {
+			return 0, nil // hook 永远不报错
+		}
+		ag := a.vals["agent"]
+		if ag == "" {
+			ag = "claude"
+		}
+		hooks.Run(a.pos[0], env.Stdin, env.Stdout, ag, root)
+		return 0, nil
+
+	case "hooks":
+		a, err := parse(rest, []string{"print"}, []string{"command"})
+		if err != nil {
+			return 0, err
+		}
+		if !a.bools["print"] {
+			return 0, core.Errorf("用法：hooks --print [--command CMD]")
+		}
+		command := a.vals["command"]
+		if command == "" {
+			command = DefaultCommand()
+		}
+		b, err := index.MarshalJSON(agent.HooksConfig(command), "  ")
+		if err != nil {
+			return 0, err
+		}
+		env.out(string(b))
+		return 0, nil
+
+	case "root":
+		a, err := parse(rest, nil, nil)
+		if err != nil {
+			return 0, err
+		}
+		return 0, rootCmd(root, a.pos, env)
+	}
+	fmt.Fprintf(env.Stderr, "%s: 不认识的命令 %s\n", env.Prog, cmd)
+	fmt.Fprint(env.Stderr, usage)
+	return 2, nil
+}
+
+// DefaultCommand 是 hook、定时任务里调用 codecairn 的命令：优先用绝对路径。
+// Agent 桌面端、launchd 启动的进程 PATH 往往不含 ~/.local/bin，写裸命令名会让 hook 静默失效。
+func DefaultCommand() string {
+	if p, err := exec.LookPath("codecairn"); err == nil {
+		if abs, err := filepath.Abs(p); err == nil {
+			return abs
+		}
+		return p
+	}
+	if exe, err := os.Executable(); err == nil && filepath.Base(exe) == "codecairn" {
+		return exe
+	}
+	return "codecairn"
+}
+
+func fingerprint(root, target, text string, env *Env) (int, error) {
+	ws, _, err := open(root)
+	if err != nil {
+		return 0, err
+	}
+	repo, p, _ := strings.Cut(target, ":")
+	local, ok := ws.Repos[repo]
+	if p == "" || !ok {
+		return 0, core.Errorf("写成 仓库名:相对路径（仓库名要在仓库登记里）")
+	}
+	ref := gitx.DefaultBranch(local)
+	if ref == "" {
+		ref = "HEAD"
+	}
+	content := gitx.FileAt(local, ref, p)
+	if content == nil {
+		return 0, core.Errorf("%s 上没有 %s", ref, p)
+	}
+	fp := strings.TrimSpace(text)
+	type hit struct {
+		n    int
+		line string
+	}
+	var hits []hit
+	for i, line := range strings.Split(*content, "\n") {
+		if strings.Contains(line, fp) {
+			hits = append(hits, hit{i + 1, line})
+		}
+	}
+	env.out(fmt.Sprintf("%s:%s @ %s：`%s` 出现在 %d 行", repo, p, ref, fp, len(hits)))
+	for i, h := range hits {
+		if i >= 10 {
+			break
+		}
+		env.out(fmt.Sprintf("  %d: %s", h.n, core.Head(strings.TrimSpace(h.line), 160)))
+	}
+	if len(hits) == 1 {
+		q, _ := json.Marshal(fp)
+		env.out(fmt.Sprintf("\n可以写进条目（anchors 里 repo: %s 那一项）：\n    claims:\n      - text: <这行代码支撑的说法>\n"+
+			"        file: %s\n        fingerprint: %s", repo, p, string(q)))
+		return 0, nil
+	}
+	if len(hits) > 0 {
+		env.out("\n指纹要在文件里唯一：换一段更长、更特别的原文")
+	} else {
+		env.out("\n指纹要在文件里唯一：原文对不上，从文件里复制一段")
+	}
+	return 2, nil
+}
+
+func rootCmd(root string, pos []string, env *Env) error {
+	if len(pos) == 0 {
+		r, err := core.DiscoverRoot(root, env.Cwd)
+		if err != nil {
+			return err
+		}
+		env.out(r)
+		return nil
+	}
+	p := core.RealPath(pos[0])
+	if !core.IsFile(filepath.Join(p, core.ConfigName)) {
+		return core.Errorf("%s 里没有 %s，不像一个知识库", p, core.ConfigName)
+	}
+	cfg := core.UserConfigPath()
+	data := map[string]any{}
+	if b, err := os.ReadFile(cfg); err == nil {
+		_ = yaml.Unmarshal(b, &data)
+		if data == nil {
+			data = map[string]any{}
+		}
+	}
+	home, _ := os.UserHomeDir()
+	val := p
+	if strings.HasPrefix(p, home+string(os.PathSeparator)) {
+		val = "~" + p[len(home):]
+	}
+	data["root"] = val
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
+		return err
+	}
+	b, err := yaml.Marshal(data)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(cfg, b, 0o644); err != nil {
+		return err
+	}
+	env.out(fmt.Sprintf("默认知识库：%s（写入 %s）", val, cfg))
+	return nil
+}

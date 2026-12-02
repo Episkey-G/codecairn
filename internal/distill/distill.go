@@ -1,0 +1,583 @@
+// Package distill 是沉淀：把新会话和新的自动记忆里“该进知识包的事实”抽成候选卡，交给人核实。从不改知识包本身。
+//
+// 两步，都用便宜模型（默认 `claude -p --model haiku`，精简系统提示、不给工具、不留会话记录）：
+//  1. 抽取：每个来源（一条自动记忆，或一个会话的文字部分）→ 至多 5 条候选事实，带证据和目标条目；
+//  2. 对照：每条候选和目标条目全文比对 → 已覆盖（丢弃）/ 新信息 / 与条目冲突。
+//
+// 结果写到 <inbox>/candidates/<日期>-<来源>.md（不进 git），成本记到 state/distill-log.jsonl。
+package distill
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/fresh"
+	"github.com/Episkey-G/codecairn/internal/inbox"
+	"github.com/Episkey-G/codecairn/internal/index"
+	"github.com/Episkey-G/codecairn/internal/ledger"
+	"github.com/Episkey-G/codecairn/internal/match"
+)
+
+var (
+	secretAssign = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|口令|密码)(\s*[:=：]\s*|"\s*:\s*")([^\s"',;]+)`)
+	jwtRe        = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
+	alnumRun     = regexp.MustCompile(`[A-Za-z0-9]+`)
+	privateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`)
+	frontTypeRe  = regexp.MustCompile(`(?m)^\s*type:\s*(\w+)`)
+	claimLineRe  = regexp.MustCompile(`(?m)^- \*\*结论\*\*：(.+)$`)
+	slugRe       = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+)
+
+// Redact 把疑似口令、JWT、密钥、私钥打码。
+func Redact(text string) string {
+	text = secretAssign.ReplaceAllString(text, "${1}${2}<已打码>")
+	text = jwtRe.ReplaceAllString(text, "<jwt已打码>")
+	// 24 位以上、同时含大小写字母和数字的连续字母数字串当成疑似密钥
+	text = alnumRun.ReplaceAllStringFunc(text, func(s string) string {
+		if len(s) < 24 {
+			return s
+		}
+		var up, low, dig bool
+		for _, c := range s {
+			switch {
+			case c >= 'A' && c <= 'Z':
+				up = true
+			case c >= 'a' && c <= 'z':
+				low = true
+			case c >= '0' && c <= '9':
+				dig = true
+			}
+		}
+		if up && low && dig {
+			return "<疑似密钥已打码>"
+		}
+		return s
+	})
+	return privateKeyRe.ReplaceAllString(text, "<私钥已打码>")
+}
+
+const extractRules = `只抽“以后排障、开发或操作还会用到、能被代码/配置/命令验证”的事实：机制、配置位置、字段含义、命令用法、坑和不变量、改动步骤、现状数据。
+不要抽：一次性的任务进度、个人偏好、对话礼节、人名和联系方式、任何口令/密钥/token、纯猜测。
+每条事实一句话（≤120 字），写清主体；evidence 填能核实它的依据（仓库:路径、commit、命令、表名、页面），原文没有就留空；target 从给定条目清单里选最相关的 id，都不合适就填 new。最多 5 条，没有就返回空数组。只输出 JSON。`
+
+const judgeSys = `你在比对一条候选事实和知识库里的一篇条目。判断：
+- covered：条目已经写了同样的意思（措辞不同也算）；
+- new：条目没写，是补充；
+- conflict：条目里有与它矛盾的说法（在 note 里引用条目原句，≤80 字）。
+只输出 JSON。`
+
+var extractSchema = map[string]any{"type": "object", "properties": map[string]any{"items": map[string]any{"type": "array", "items": map[string]any{
+	"type": "object", "properties": map[string]any{
+		"claim": map[string]any{"type": "string"}, "evidence": map[string]any{"type": "string"}, "target": map[string]any{"type": "string"},
+		"confidence": map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}}},
+	"required": []string{"claim", "evidence", "target", "confidence"}}}}, "required": []string{"items"}}
+
+var judgeSchema = map[string]any{"type": "object", "properties": map[string]any{
+	"verdict": map[string]any{"type": "string", "enum": []string{"covered", "new", "conflict"}},
+	"note":    map[string]any{"type": "string"}}, "required": []string{"verdict", "note"}}
+
+// ClaudeBin 找 claude 命令：PATH 里，或 nvm 装的。
+func ClaudeBin() string {
+	if p, err := exec.LookPath("claude"); err == nil {
+		return p
+	}
+	cands, _ := filepath.Glob(core.ExpandUser("~/.nvm/versions/node/*/bin/claude"))
+	if len(cands) > 0 {
+		sort.Strings(cands)
+		return cands[len(cands)-1]
+	}
+	return ""
+}
+
+// Asker 调一次模型：返回结构化输出（可能为 nil）和花费（美元）。
+type Asker func(system, prompt string, schema map[string]any) (map[string]any, float64)
+
+// Distiller 跑沉淀。
+type Distiller struct {
+	WS         *core.Workspace
+	Store      *core.Store
+	Ask        Asker
+	extractSys string
+	memoryDir  string
+}
+
+// ScopeText 是告诉模型“这个知识库收什么”的一段话。
+func ScopeText(ws *core.Workspace, store *core.Store) string {
+	if s := strings.TrimSpace(ws.Settings.Distill.Scope); s != "" {
+		return s
+	}
+	var parts []string
+	for _, pack := range store.PackDirs(true) {
+		desc := ""
+		if f, err := core.ReadFront(filepath.Join(ws.PacksDir(), pack, "SKILL.md")); err == nil {
+			if d := f.Meta.Get("description"); d != nil {
+				desc = core.PyStr(d)
+			}
+		}
+		parts = append(parts, fmt.Sprintf("- %s：%s", pack, core.Head(desc, 300)))
+	}
+	return "知识库收这些领域的事实：\n" + strings.Join(parts, "\n")
+}
+
+// New 构造 Distiller；ask 为 nil 时用 claude -p。
+func New(ws *core.Workspace, store *core.Store, ask Asker) *Distiller {
+	d := &Distiller{WS: ws, Store: store, Ask: ask, memoryDir: filepath.Join(ws.InboxDir(), "memory")}
+	d.extractSys = "你是团队知识库的候选事实抽取器。" + ScopeText(ws, store) + "\n" + extractRules
+	if d.Ask == nil {
+		d.Ask = d.askClaude
+	}
+	return d
+}
+
+func (d *Distiller) askClaude(system, prompt string, schema map[string]any) (map[string]any, float64) {
+	cfg := d.WS.Settings.Distill
+	sch, _ := json.Marshal(schema)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ClaudeBin(), "-p", "--model", cfg.Model, "--tools", "", "--system-prompt", system,
+		"--no-session-persistence", "--setting-sources", "", "--json-schema", string(sch),
+		"--output-format", "json", "--max-budget-usd", cfg.BudgetPerCall)
+	cmd.Env = append(os.Environ(), "CODECAIRN_DISTILL=1", "KB_DISTILL=1")
+	cmd.Dir = d.WS.Root
+	cmd.Stdin = strings.NewReader(prompt)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if cmd.Run() != nil && out.Len() == 0 {
+		return nil, 0
+	}
+	var res struct {
+		Structured map[string]any `json:"structured_output"`
+		Cost       float64        `json:"total_cost_usd"`
+	}
+	if json.Unmarshal(out.Bytes(), &res) != nil {
+		return nil, 0
+	}
+	return res.Structured, res.Cost
+}
+
+type state struct {
+	Memory   map[string]float64 `json:"memory"`
+	Sessions map[string]float64 `json:"sessions"`
+}
+
+func (d *Distiller) loadState() *state {
+	s := &state{Memory: map[string]float64{}, Sessions: map[string]float64{}}
+	if data, err := os.ReadFile(d.WS.State("distill-state.json")); err == nil {
+		_ = json.Unmarshal(data, s)
+	}
+	if s.Memory == nil {
+		s.Memory = map[string]float64{}
+	}
+	if s.Sessions == nil {
+		s.Sessions = map[string]float64{}
+	}
+	return s
+}
+
+func (d *Distiller) saveState(s *state) {
+	_ = os.MkdirAll(d.WS.StateDir(), 0o755)
+	if data, err := index.MarshalJSON(s, ""); err == nil {
+		_ = os.WriteFile(d.WS.State("distill-state.json"), data, 0o644)
+	}
+}
+
+// Source 是一个待处理的来源。
+type Source struct {
+	Kind, Key, Label, Text string
+	MTime                  float64
+}
+
+func mtime(p string) (float64, time.Time, bool) {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return 0, time.Time{}, false
+	}
+	t := fi.ModTime()
+	return float64(t.UnixNano()) / 1e9, t, true
+}
+
+func sameMtime(a, b float64) bool { d := a - b; return d < 1e-6 && d > -1e-6 }
+
+func (d *Distiller) memorySources(s *state, since string) []Source {
+	files, _ := filepath.Glob(filepath.Join(d.memoryDir, "*", "*.md"))
+	sort.Strings(files)
+	var out []Source
+	limit := d.WS.Settings.Distill.MaxSourceChars
+	for _, f := range files {
+		if filepath.Base(f) == "MEMORY.md" {
+			continue
+		}
+		mt, t, ok := mtime(f)
+		if !ok || t.Format("2006-01-02") < since {
+			continue
+		}
+		if prev, seen := s.Memory[f]; seen && sameMtime(prev, mt) {
+			continue
+		}
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		text := string(data)
+		if m := frontTypeRe.FindStringSubmatch(text); m != nil && (m[1] == "feedback" || m[1] == "user") { // 偏好和纠正留在记忆里
+			continue
+		}
+		rel, _ := filepath.Rel(d.memoryDir, f)
+		out = append(out, Source{Kind: "memory", Key: f, MTime: mt, Label: "记忆 " + rel, Text: core.Head(text, limit)})
+	}
+	return out
+}
+
+type capture struct {
+	Time           string `json:"time"`
+	SessionID      string `json:"session_id"`
+	Cwd            string `json:"cwd"`
+	TranscriptPath string `json:"transcript_path"`
+}
+
+func (d *Distiller) sessionSources(s *state, since string) []Source {
+	markers := d.WS.Settings.Distill.ProjectMarkers
+	f, err := os.Open(d.WS.State("capture.jsonl"))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	latest := map[string]capture{}
+	var order []string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
+	for sc.Scan() {
+		var c capture
+		if json.Unmarshal(sc.Bytes(), &c) != nil || len(c.Time) < 10 || c.Time[:10] < since {
+			continue
+		}
+		hit := len(markers) == 0
+		for _, m := range markers {
+			if strings.Contains(c.Cwd, m) {
+				hit = true
+			}
+		}
+		if !hit {
+			continue
+		}
+		if _, ok := latest[c.SessionID]; !ok {
+			order = append(order, c.SessionID)
+		}
+		latest[c.SessionID] = c
+	}
+	var out []Source
+	for _, sid := range order {
+		c := latest[sid]
+		mt, _, ok := mtime(c.TranscriptPath)
+		if !ok {
+			continue
+		}
+		if prev, seen := s.Sessions[sid]; seen && sameMtime(prev, mt) {
+			continue
+		}
+		text := TranscriptText(c.TranscriptPath, d.WS.Settings.Distill.MaxSourceChars)
+		if len([]rune(text)) < 800 {
+			continue
+		}
+		out = append(out, Source{Kind: "session", Key: sid, MTime: mt, Text: text,
+			Label: fmt.Sprintf("会话 %s（%s）", core.Head(sid, 8), filepath.Base(c.Cwd))})
+	}
+	return out
+}
+
+// TranscriptText 只取用户和助手的文字，加上工具调用的一行摘要；不取工具输出。取末尾 limit 个字符。
+func TranscriptText(path string, limit int) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var parts []string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1024*1024), 64*1024*1024)
+	for sc.Scan() {
+		var x map[string]any
+		if json.Unmarshal(sc.Bytes(), &x) != nil {
+			continue
+		}
+		if b, _ := x["isMeta"].(bool); b {
+			continue
+		}
+		if b, _ := x["isCompactSummary"].(bool); b {
+			continue
+		}
+		msg, _ := x["message"].(map[string]any)
+		content := msg["content"]
+		switch x["type"] {
+		case "user":
+			if s, ok := content.(string); ok && !strings.HasPrefix(strings.TrimLeft(s, " \t\n"), "<") {
+				parts = append(parts, "【用户】"+core.Head(s, 1500))
+			} else if list, ok := content.([]any); ok {
+				for _, ci := range list {
+					c, _ := ci.(map[string]any)
+					if t, _ := c["text"].(string); c["type"] == "text" && !strings.HasPrefix(strings.TrimLeft(t, " \t\n"), "<") {
+						parts = append(parts, "【用户】"+core.Head(t, 1500))
+					}
+				}
+			}
+		case "assistant":
+			list, _ := content.([]any)
+			for _, ci := range list {
+				c, _ := ci.(map[string]any)
+				if c == nil {
+					continue
+				}
+				if t, _ := c["text"].(string); c["type"] == "text" && strings.TrimSpace(t) != "" {
+					parts = append(parts, "【助手】"+core.Head(t, 2000))
+				} else if c["type"] == "tool_use" {
+					inp, _ := c["input"].(map[string]any)
+					brief := ""
+					for _, k := range []string{"command", "file_path", "pattern"} {
+						if v, ok := inp[k]; ok && v != nil && fmt.Sprint(v) != "" {
+							brief = fmt.Sprint(v)
+							break
+						}
+					}
+					if brief != "" {
+						parts = append(parts, fmt.Sprintf("【工具 %v】%s", c["name"], core.Head(brief, 160)))
+					}
+				}
+			}
+		}
+	}
+	r := []rune(strings.Join(parts, "\n"))
+	if len(r) > limit {
+		r = r[len(r)-limit:]
+	}
+	return string(r)
+}
+
+func (d *Distiller) entryText(route *index.Route, id string) string {
+	for _, e := range route.Entries {
+		if e.ID == id {
+			data, err := os.ReadFile(filepath.Join(d.Store.EntriesDir(e.Pack), id+".md"))
+			if err != nil {
+				return ""
+			}
+			return core.Head(string(data), 16000)
+		}
+	}
+	return ""
+}
+
+// Item 是一条候选。
+type Item struct{ Claim, Evidence, Target, Confidence, Verdict, Note string }
+
+func str(m map[string]any, k string) string {
+	if s, ok := m[k].(string); ok {
+		return s
+	}
+	return ""
+}
+
+// Similar 是两句话的字符二元组 Jaccard 相似度。
+func Similar(a, b string) float64 {
+	x, y := match.Bigrams(a), match.Bigrams(b)
+	inter, union := 0, len(y)
+	for k := range x {
+		if y[k] {
+			inter++
+		} else {
+			union++
+		}
+	}
+	if union == 0 {
+		union = 1
+	}
+	return float64(inter) / float64(union)
+}
+
+// Process 处理一个来源。
+func (d *Distiller) Process(src Source, route *index.Route, existing []string) ([]Item, float64) {
+	cost := 0.0
+	var cat []string
+	ids := map[string]bool{}
+	for _, e := range route.Entries {
+		cat = append(cat, fmt.Sprintf("- %s：%s", e.ID, e.Title))
+		ids[e.ID] = true
+	}
+	out, c := d.Ask(d.extractSys, fmt.Sprintf("条目清单：\n%s\n\n来源：%s\n----\n%s", strings.Join(cat, "\n"), src.Label, Redact(src.Text)), extractSchema)
+	cost += c
+	rawItems, _ := out["items"].([]any)
+	var kept []Item
+	for i, ri := range rawItems {
+		if i >= 5 {
+			break
+		}
+		it, _ := ri.(map[string]any)
+		claim := strings.TrimSpace(Redact(str(it, "claim")))
+		if claim == "" {
+			continue
+		}
+		dup := false
+		for _, e := range existing {
+			dup = dup || Similar(claim, e) >= 0.6
+		}
+		for _, k := range kept {
+			dup = dup || Similar(claim, k.Claim) >= 0.6
+		}
+		if dup {
+			continue
+		}
+		target := str(it, "target")
+		if !ids[target] {
+			target = "new"
+			if hits := match.FindText(route.Entries, claim, 3, 3, 0.5); len(hits) > 0 {
+				target = hits[0].Entry.ID
+			}
+		}
+		verdict, note := "new", ""
+		if target != "new" {
+			j, c := d.Ask(judgeSys, fmt.Sprintf("条目 %s 全文：\n%s\n----\n候选事实：%s", target, d.entryText(route, target), claim), judgeSchema)
+			cost += c
+			if j != nil {
+				if v := str(j, "verdict"); v != "" {
+					verdict = v
+				}
+				note = str(j, "note")
+			}
+		}
+		if verdict == "covered" {
+			continue
+		}
+		conf := str(it, "confidence")
+		if conf == "" {
+			conf = "low"
+		}
+		kept = append(kept, Item{Claim: claim, Evidence: Redact(str(it, "evidence")), Target: target, Confidence: conf, Verdict: verdict, Note: Redact(note)})
+	}
+	return kept, cost
+}
+
+// WriteCard 写一张候选卡。
+func (d *Distiller) WriteCard(src Source, items []Item) (string, error) {
+	dir := inbox.CardsDir(d.WS)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	slug := strings.Trim(core.Head(slugRe.ReplaceAllString(strings.TrimSuffix(filepath.Base(src.Key), ".md"), "-"), 40), "-")
+	p := filepath.Join(dir, fmt.Sprintf("%s-%s-%s.md", time.Now().Format("2006-01-02"), src.Kind, slug))
+	tset := map[string]bool{}
+	for _, i := range items {
+		tset[i.Target] = true
+	}
+	targets := make([]string, 0, len(tset))
+	for t := range tset {
+		targets = append(targets, t)
+	}
+	sort.Strings(targets)
+	lines := []string{"---", "status: pending", "source: " + src.Label, "source_key: " + src.Key,
+		"created: " + time.Now().Format("2006-01-02T15:04:05"), "targets: [" + strings.Join(targets, ", ") + "]", "---", "",
+		"# 候选：" + src.Label, "", fmt.Sprintf("由 codecairn distill（%s）抽取，未核实。周整理时逐条对照代码核实，再改条目或丢弃。", d.WS.Settings.Distill.Model), ""}
+	for _, i := range items {
+		tag := map[string]string{"conflict": "⚠ 与条目冲突", "new": "补充"}[i.Verdict]
+		note := ""
+		if i.Note != "" {
+			note = "：" + i.Note
+		}
+		ev := i.Evidence
+		if ev == "" {
+			ev = "（无，需补）"
+		}
+		lines = append(lines, "- **结论**："+i.Claim, fmt.Sprintf("  - 目标：`%s`（%s，置信度 %s）%s", i.Target, tag, i.Confidence, note), "  - 证据："+ev)
+	}
+	return p, os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+}
+
+func (d *Distiller) existingClaims() []string {
+	dir := inbox.CardsDir(d.WS)
+	a, _ := filepath.Glob(filepath.Join(dir, "*.md"))
+	b, _ := filepath.Glob(filepath.Join(dir, "done", "*.md")) // 已归档的也算，避免重复抽
+	var claims []string
+	for _, f := range append(a, b...) {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		for _, m := range claimLineRe.FindAllStringSubmatch(string(data), -1) {
+			claims = append(claims, m[1])
+		}
+	}
+	return claims
+}
+
+// Run 处理新来源，返回生成的卡数。
+func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func(string), prog string) (int, error) {
+	cfg := d.WS.Settings.Distill
+	if since == "" {
+		since = time.Now().AddDate(0, 0, -cfg.SinceDays).Format("2006-01-02")
+	}
+	if limit <= 0 {
+		limit = cfg.Limit
+	}
+	st := d.loadState()
+	route := index.LoadRoute(d.WS)
+	sources := append(d.memorySources(st, since), d.sessionSources(st, since)...)
+	if len(sources) > limit {
+		sources = sources[:limit]
+	}
+	if dryRun {
+		for _, s := range sources {
+			out(fmt.Sprintf("%s %d", s.Label, len([]rune(s.Text))))
+		}
+		out(fmt.Sprintf("共 %d 个来源", len(sources)))
+		return 0, nil
+	}
+	existing := d.existingClaims()
+	total, cards := 0.0, 0
+	for _, s := range sources {
+		items, cost := d.Process(s, route, existing)
+		total += cost
+		if len(items) > 0 {
+			p, err := d.WriteCard(s, items)
+			if err != nil {
+				return cards, err
+			}
+			cards++
+			for _, i := range items {
+				existing = append(existing, i.Claim)
+			}
+			rel, _ := filepath.Rel(d.WS.Root, p)
+			out(fmt.Sprintf("%s → %d 条 → %s", s.Label, len(items), rel))
+		}
+		if s.Kind == "memory" {
+			st.Memory[s.Key] = s.MTime
+		} else {
+			st.Sessions[s.Key] = s.MTime
+		}
+		d.saveState(st)
+		ledger.Append(d.WS, "distill-log.jsonl", struct {
+			Time    string  `json:"time"`
+			Source  string  `json:"source"`
+			Items   int     `json:"items"`
+			CostUSD float64 `json:"cost_usd"`
+		}{ledger.UTC(), s.Label, len(items), roundTo(cost, 5)})
+	}
+	out(fmt.Sprintf("处理 %d 个来源，生成 %d 张候选卡，花费 $%.4f", len(sources), cards, total))
+	if doNotify && cards > 0 {
+		fresh.Notify(prog+" 沉淀", fmt.Sprintf("新增 %d 张候选卡，周整理时处理（%s inbox）", cards, prog))
+	}
+	return cards, nil
+}
+
+func roundTo(f float64, n int) float64 {
+	v, _ := strconv.ParseFloat(strconv.FormatFloat(f, 'f', n, 64), 64)
+	return v
+}

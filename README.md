@@ -16,7 +16,7 @@ Memory tools (claude-mem, PowerContext, built-in auto memory) remember *what hap
 | Staleness | time decay or model reconciliation | `git log <verified>..origin/main -- <watched paths>`, per repo |
 | Delivery | similarity recall per prompt | prompt routing **and** file context when the agent reads, edits or greps anchored code |
 | Who can write | the model, auto-accepted | the agent *proposes*; a human or a PR confirms |
-| Infrastructure | daemon or server, DB, often embeddings | git and Python |
+| Infrastructure | daemon or server, DB, often embeddings | git and one static binary |
 
 Use both: memory for the journey, codecairn for the verified conclusions. See [docs/PRIOR-ART.md](docs/PRIOR-ART.md) for a source-level comparison with 13 related projects.
 
@@ -65,15 +65,19 @@ codecairn inbox                  review candidates
 codecairn report                 how sessions used the knowledge
 ```
 
-## Install (development)
+## Install
 
 ```bash
 git clone https://github.com/Episkey-G/codecairn && cd codecairn
-pip install -e ".[dev]"
-pytest -q
+make install          # builds ./cmd/codecairn into ~/.local/bin/codecairn
+codecairn root ~/my-knowledge-base
+codecairn install
+codecairn hooks --print   # paste into your project's .claude/settings.local.json
 ```
 
-Requires Python 3.9+, git and PyYAML. Hook handlers use the standard library only.
+A single static Go binary; the only runtime requirement is `git`. Hooks run in about 10 ms.
+
+Development: `make check` (gofmt, vet, race-enabled tests, denylist scan).
 
 ## License
 

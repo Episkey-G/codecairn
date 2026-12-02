@@ -1,0 +1,214 @@
+// Package hooks 处理 hook 事件：事件 → 要注入的文本（或空）。
+//
+// 热路径：只读预编译的 route.json 和 freshness.json，不跑 git、不调模型。
+// 任何错误都不能挡住用户的会话（fail-open）；失败原因记进账本 hook-errors.jsonl。
+package hooks
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Episkey-G/codecairn/internal/agent"
+	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/fresh"
+	"github.com/Episkey-G/codecairn/internal/index"
+	"github.com/Episkey-G/codecairn/internal/ledger"
+	"github.com/Episkey-G/codecairn/internal/match"
+	"github.com/Episkey-G/codecairn/internal/render"
+)
+
+func onPrompt(ws *core.Workspace, ev *agent.Event) string {
+	if len([]rune(strings.TrimSpace(ev.Text))) < 4 {
+		return ""
+	}
+	cfg := ws.Settings.Route
+	route := index.LoadRoute(ws)
+	hits := match.FindText(route.Entries, ev.Text, cfg.TopK, cfg.MinScore, cfg.RelToTop)
+	if len(hits) == 0 {
+		return ""
+	}
+	ids := make([]string, len(hits))
+	for i, h := range hits {
+		ids[i] = h.Entry.ID
+	}
+	newIDs := toSet(ledger.SeenFilter(ws, ev.SessionID, ids))
+	var items []render.Item
+	scores := map[string]float64{}
+	for _, h := range hits {
+		scores[h.Entry.ID] = round1(h.Score)
+		if newIDs[h.Entry.ID] {
+			why := h.Why
+			if len(why) > 2 {
+				why = why[:2]
+			}
+			items = append(items, render.Item{Entry: h.Entry, Note: strings.Join(why, "；")})
+		}
+	}
+	ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, itemIDs(items), map[string]any{"scores": scores, "skipped_seen": len(hits) - len(items)})
+	if len(items) == 0 {
+		return ""
+	}
+	return render.Hint(items, "按你这句话匹配到", fresh.LoadStatus(ws).Entries, cfg.HintLimit, "")
+}
+
+func onTool(ws *core.Workspace, ev *agent.Event) string {
+	if ev.Text == "" && len(ev.Files) == 0 {
+		return ""
+	}
+	entries := index.LoadRoute(ws).Entries
+	var hits []match.PathHit
+	if len(ev.Files) > 0 {
+		files := make([]string, len(ev.Files))
+		for i, f := range ev.Files {
+			if ev.Cwd != "" && !filepath.IsAbs(f) {
+				f = filepath.Join(ev.Cwd, f)
+			}
+			files[i] = f
+		}
+		hits = match.FindFiles(entries, files, ws.Repos)
+		if len(hits) == 0 && ev.Text != "" {
+			hits = match.FindPathsInText(entries, ev.Text, ev.Cwd)
+		}
+	} else {
+		hits = match.FindPathsInText(entries, ev.Text, ev.Cwd)
+	}
+	if len(hits) == 0 {
+		return ""
+	}
+	editing := agent.EditTools[ev.Tool] && len(ev.Files) > 0
+	// 读和改分开去重：先读后改是常态，改的时候还要再提示一次（带上 brief/review 的用法）
+	key := func(id string) string {
+		if editing {
+			return id + "@edit"
+		}
+		return id
+	}
+	keys := make([]string, len(hits))
+	for i, h := range hits {
+		keys[i] = key(h.Entry.ID)
+	}
+	newKeys := toSet(ledger.SeenFilter(ws, ev.SessionID, keys))
+	var freshHits []match.PathHit
+	for _, h := range hits {
+		if newKeys[key(h.Entry.ID)] && len(freshHits) < 3 {
+			freshHits = append(freshHits, h)
+		}
+	}
+	label := "命令里涉及 "
+	if editing {
+		label = "要改的文件 "
+	} else if len(ev.Files) > 0 {
+		label = "涉及文件 "
+	}
+	items := make([]render.Item, len(freshHits))
+	for i, h := range freshHits {
+		items[i] = render.Item{Entry: h.Entry, Note: label + h.Where}
+	}
+	ledger.LogRoute(ws, "tool", ev.SessionID, ev.Cwd, itemIDs(items), map[string]any{"tool": ev.Tool, "skipped_seen": len(hits) - len(items)})
+	if len(items) == 0 {
+		return ""
+	}
+	extra, reason := "", "你刚查看的代码"
+	if editing {
+		extra, reason = render.DevFooter(freshHits[0].Where), "你要改的代码"
+	}
+	return render.Hint(items, reason, fresh.LoadStatus(ws).Entries, ws.Settings.Route.HintLimit, extra)
+}
+
+// onStop 只记录“这个会话有新内容”，不调模型；每日 distill 再去读会话记录。
+func onStop(ws *core.Workspace, ev *agent.Event) string {
+	if os.Getenv("CODECAIRN_DISTILL") != "" || os.Getenv("KB_DISTILL") != "" {
+		return ""
+	}
+	if tp, _ := ev.Raw["transcript_path"].(string); tp != "" {
+		ledger.Append(ws, "capture.jsonl", struct {
+			Time           string `json:"time"`
+			SessionID      string `json:"session_id"`
+			Cwd            string `json:"cwd"`
+			TranscriptPath string `json:"transcript_path"`
+		}{ledger.UTC(), ev.SessionID, ev.Cwd, tp})
+	}
+	return ""
+}
+
+// onInstructions 记录每次 CLAUDE.md / 规则文件的加载，用来看路径规则有没有命中。只做观测。
+func onInstructions(ws *core.Workspace, ev *agent.Event) string {
+	rec := map[string]any{}
+	for _, k := range []string{"session_id", "cwd", "file_path", "memory_type", "load_reason", "trigger_file_path", "globs"} {
+		rec[k] = ev.Raw[k]
+	}
+	rec["time"] = time.Now().Format("2006-01-02T15:04:05")
+	ledger.Append(ws, "instructions-loaded.jsonl", rec)
+	return ""
+}
+
+var handlers = map[string]func(*core.Workspace, *agent.Event) string{
+	"prompt": onPrompt, "tool": onTool, "stop": onStop, "instructions": onInstructions,
+}
+
+// Run 是 hook 入口：读 stdin、处理、写 stdout。任何错误都静默（记进账本），调用方以退出码 0 结束。
+func Run(kind string, stdin io.Reader, stdout io.Writer, adapterName, root string) {
+	var data map[string]any
+	if err := json.NewDecoder(stdin).Decode(&data); err != nil || data == nil {
+		return
+	}
+	var ws *core.Workspace
+	defer func() {
+		if r := recover(); r != nil && ws != nil {
+			ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": kind, "error": fmt.Sprint(r)})
+		}
+	}()
+	logErr := func(err error) {
+		if ws != nil {
+			ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": kind, "error": err.Error()})
+		}
+	}
+	ad, err := agent.Get(adapterName)
+	if err != nil {
+		return
+	}
+	ws, err = core.OpenWorkspace(root, "")
+	if err != nil {
+		return
+	}
+	ev, err := ad.Parse(kind, data)
+	if err != nil {
+		logErr(err)
+		return
+	}
+	h, ok := handlers[kind]
+	if !ok {
+		return
+	}
+	if out := h(ws, ev); out != "" {
+		s, err := ad.Emit(kind, out)
+		if err != nil {
+			logErr(err)
+			return
+		}
+		fmt.Fprintln(stdout, s)
+	}
+}
+
+func toSet(xs []string) map[string]bool {
+	m := map[string]bool{}
+	for _, x := range xs {
+		m[x] = true
+	}
+	return m
+}
+
+func itemIDs(items []render.Item) []string {
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = it.Entry.ID
+	}
+	return ids
+}
+
+func round1(f float64) float64 { return float64(int(f*10+0.5)) / 10 }

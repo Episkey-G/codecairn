@@ -19,7 +19,7 @@ claude-mem、PowerContext、Claude 自带的自动记忆，以及 Copilot Memory
 | 怎么知道它过期了 | 靠时间衰减，或者模型拿新对话去对账；PowerContext 的记忆和代码版本没有任何关联（它只有代码图的快照带版本） | 对每个仓库记录一个显式的“已核实提交”；git 判断锚点在那之后有没有变化，并指出是哪条说法、哪个指纹失效 |
 | 什么时候出现 | 每轮提问做语义召回，或者会话开始时注入 | 提问时按现象匹配；Agent 读、改、grep 到锚定的文件时注入文件上下文 |
 | 谁能写进去 | 模型自动接受；PowerContext 的审核在默认权限下，Agent 可以批准自己的提案 | Agent 只能“提议”；进知识包要经过人确认或 PR 审查 |
-| 需要什么基础设施 | 常驻进程或服务端、数据库，常常还要嵌入模型和生成模型的凭据 | git 和 Python，没有别的 |
+| 需要什么基础设施 | 常驻进程或服务端、数据库，常常还要嵌入模型和生成模型的凭据 | git 和一个二进制，没有别的 |
 | 跨仓库 | 一般按项目或 Scope 隔离 | 一条知识可以同时锚定多个仓库，适合微服务那种一条链路跨好几个仓库的系统 |
 
 两者可以同时使用：记忆工具记录过程，codecairn 保存核实过的结论。
@@ -106,32 +106,33 @@ sources: []                       # 可选：{type: commit|transcript|incident, 
 
 ## 5. 模块划分
 
-热路径（hook）只用标准库，读预编译的 JSON。核心命令（check、stamp、index、find）需要 PyYAML。其他能力放进可选依赖。
+用 Go 写，发布成一个静态二进制：hook 每次调用约 10ms（同样的逻辑用 Python 写是 50–100ms），安装只需下载一个文件，不需要任何运行时。外部依赖只有一个 YAML 解析库。热路径（hook）只读预编译的 JSON，不跑 git、不调模型。
 
 ```
-codecairn/
-  model.py        纯数据：Entry、Anchor、Claim；两种锚点写法的统一；不做 IO
-  workspace.py    知识库根目录、配置分层、仓库登记、状态目录
-  store.py        读写知识包：保留格式的 frontmatter 修改（stamp、状态迁移）
-  vcs.py          git 端口：fetch、默认分支、触及路径的提交、某版本的文件内容、浅克隆检测、重命名
-  freshness.py    纯判断：(条目, vcs 的回答) → 每个锚点的状态和原因
-  index.py        生成 SKILL.md 目录、编译路由表 JSON
-  match.py        匹配器：短语、现象二元组、数字码、路径；纯函数，可解释的打分
-  render.py       注入文本：事实式措辞、新鲜度行、预算剔除
-  ledger.py       会话去重、注入回执、效果判定（打开了没有、问题是否复发）
-  adapters/       Agent 适配：把各家 hook 的输入统一成事件，把结果输出成各家的格式；
-                  install 生成各家需要的文件（claude_code、codex，之后加 cursor）
-  hooks.py        纯处理函数：事件 → 结果（提问提示、文件上下文、捕获、加载日志）
-  capture.py      只追加的捕获日志，不做结构化
-  distill.py      抽取器端口：默认 claude -p（便宜模型），以后加确定性抽取
-  curate.py       候选卡：covered / new / conflict / supersedes；promote 必须有锚点和证据
-  review.py brief.py report.py
-  cli.py          只做参数解析和输出
+cmd/codecairn/      入口
+internal/
+  core/             条目模型（Entry、Anchor、Claim，两种锚点写法的统一，保序解析 frontmatter）、
+                    工作区和配置、正文解析（速览、坑和不变量、标识符、指纹）
+  gitx/             git 端口：fetch、默认分支、触及路径的提交、改动内容、某版本的文件、浅克隆、重命名
+  fresh/            新鲜度判断（FRESH / TOUCHED / CHANGED / GONE / UNKNOWN）、stamp、freshness.json
+  index/            生成 SKILL.md 目录、编译路由表 JSON
+  match/            匹配器：触发词、现象二元组、数字码、路径；纯函数，可解释的打分
+  render/           注入文本：事实式措辞、新鲜度说明、按字符预算整条剔除
+  ledger/           会话去重、路由日志、各种只追加的日志
+  agent/            Agent 适配：把各家 hook 的输入统一成 Event，输出成各家的格式（目前 Claude Code）
+  hooks/            hook 处理：事件 → 要注入的文本；出错放行，记进 hook-errors.jsonl
+  install/          链接 skill 目录、生成兜底的路径规则
+  brief/            brief（动手前）和 review（提交前）
+  proposal/         两步核实：stamp --propose 和 confirm
+  inbox/ distill/   候选卡收件箱；便宜模型抽取候选（从不改知识包）
+  report/ evals/    使用统计；离线路由回放
+  cli/              参数解析和输出
+  testkit/          测试辅助：带远端的临时 git 仓库、临时知识库
 ```
 
-借鉴来源：端口和实现分开、纯模块不做 IO（PowerContext 的 `protocols.py`、“Sans-I/O” 触发器）；适配器统一事件（basic-memory 的 HarnessAdapter、claude-mem 的 cli/adapters）；预算剔除（claude-mem 的 ContextBudget、cognee 的 injection budget）；账本和效果统计（repowise 的 hook stats、PowerContext 的 recurrence：连续 3 次复发触发复审，至少 5 次判定才算效果）。
+借鉴来源：端口和实现分开、判断逻辑不做 IO（PowerContext 的 `protocols.py`、“Sans-I/O” 触发器）；适配器统一事件（basic-memory 的 HarnessAdapter、claude-mem 的 cli/adapters）；预算剔除（claude-mem 的 ContextBudget、cognee 的 injection budget）；账本和效果统计（repowise 的 hook stats、PowerContext 的 recurrence：连续 3 次复发触发复审，至少 5 次判定才算效果）。
 
-公开扩展点：`Matcher`、`Extractor`、`AgentAdapter`、`Emitter`，都是小的 Protocol。不做插件运行时。
+扩展点：Agent 适配（`agent.Adapter` 接口）、抽取器（`distill.Asker`）。不做插件运行时。
 
 ## 6. 存储和配置
 
