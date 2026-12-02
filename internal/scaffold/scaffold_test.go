@@ -1,0 +1,87 @@
+package scaffold_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/fresh"
+	"github.com/Episkey-G/codecairn/internal/index"
+	"github.com/Episkey-G/codecairn/internal/scaffold"
+	tk "github.com/Episkey-G/codecairn/internal/testkit"
+)
+
+func TestInitThenNewThenCheck(t *testing.T) {
+	u := tk.NewUpstream(t)
+	dir := filepath.Join(t.TempDir(), "kb")
+	made, err := scaffold.Init(dir, "payments")
+	if err != nil || len(made) != 5 {
+		t.Fatalf("%v %v", err, made)
+	}
+	if _, err := scaffold.Init(dir, "payments"); err == nil {
+		t.Fatal("second init should refuse")
+	}
+	tk.WriteFile(t, filepath.Join(dir, "repos.conf"), "svc = "+u.Local+"\n")
+	ws, st := tk.Open(t, dir)
+	p, notes, err := scaffold.New(ws, scaffold.NewOptions{Pack: "payments", ID: "refund-idempotency", Kind: "pitfall",
+		Title: "退款必须幂等", Repo: "svc", Paths: []string{"app/handler.go"}, Today: "2026-12-02"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := tk.ReadFile(t, p)
+	for _, want := range []string{"type: ref", "kind: pitfall", "status: draft", "verified: " + u.Head(), "## 不变量", "> **速览**"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in\n%s", want, text)
+		}
+	}
+	if len(notes) == 0 {
+		t.Error("should print next steps")
+	}
+	// 生成的条目是合法的：能建索引、能检查新鲜度
+	if _, err := index.WriteIndexes(st); err != nil {
+		t.Fatal(err)
+	}
+	e, err := st.Find("refund-idempotency")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := fresh.CheckEntry(ws, e, false, nil).Status(); s != fresh.Fresh {
+		t.Fatalf("new entry should be FRESH, got %s", s)
+	}
+	if skill := tk.ReadFile(t, filepath.Join(dir, "packs/payments/SKILL.md")); !strings.Contains(skill, "## 坑和不变量") {
+		t.Fatal(skill)
+	}
+	if gi := tk.ReadFile(t, filepath.Join(dir, ".gitignore")); !strings.Contains(gi, ".state/") {
+		t.Fatal(gi)
+	}
+}
+
+func TestNewValidation(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "kb")
+	if _, err := scaffold.Init(dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	ws, _ := tk.Open(t, dir)
+	cases := []scaffold.NewOptions{
+		{Pack: "main", ID: "x", Kind: "nope"},
+		{Pack: "Main", ID: "x", Kind: "op"},
+		{Pack: "missing", ID: "x", Kind: "op"},
+		{Pack: "main", ID: "x", Kind: "op", Repo: "ghost"},
+	}
+	for _, c := range cases {
+		if _, _, err := scaffold.New(ws, c); err == nil {
+			t.Errorf("should fail: %+v", c)
+		}
+	}
+	p, notes, err := scaffold.New(ws, scaffold.NewOptions{Pack: "main", ID: "no-anchor", Kind: "troubleshoot"})
+	if err != nil || !strings.Contains(tk.ReadFile(t, p), "symptoms: []") || !strings.Contains(strings.Join(notes, ""), "没有锚定") {
+		t.Fatalf("%v %v", err, notes)
+	}
+	if _, _, err := scaffold.New(ws, scaffold.NewOptions{Pack: "main", ID: "no-anchor", Kind: "op"}); err == nil {
+		t.Fatal("duplicate id should fail")
+	}
+	_ = os.Remove(p)
+	_ = core.Display(p)
+}

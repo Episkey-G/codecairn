@@ -62,6 +62,7 @@ supersedes: [被这条取代的旧条目 id]
 
 ## 入包和复核
 
+0. 用 `codecairn new <包>/<id> --kind <类别> --repo <仓库> --path <路径>` 生成模板：frontmatter 和对应类别的小节都给好，`verified` 自动填远端主分支的当前提交，状态是 draft。
 1. 对照远端主分支的代码核实每一条（`git show origin/<主分支>:<路径>`，不用本地工作区）。
 2. 填好 `anchors`；要加说法锚点时，先用 `codecairn fingerprint 仓库:路径 "原文"` 确认这段原文唯一。
 3. Agent 复核完运行 `codecairn stamp <id> --propose --note "看了哪些改动、结论"`；人在终端里运行 `codecairn confirm` 看过后确认。提议之后条目再改，确认会被拒绝，要重新提议。人自己核实时可以直接 `codecairn stamp <id>`（要在终端里执行）。

@@ -57,6 +57,8 @@ One-line conclusion, entry points, invariants, how to verify.
 ## Commands
 
 ```
+codecairn init [dir] --pack P    new knowledge base skeleton
+codecairn new P/ID --kind K --repo R --path GLOB   entry template for a kind, `verified` filled from origin/main
 codecairn check --all            FRESH / TOUCHED / CHANGED / GONE / UNKNOWN per entry, with the exact diff to read.
                                  TOUCHED = commits touched watched files, but the entry's fingerprints / mentioned
                                  identifiers are untouched: probably still true, no alert
@@ -79,17 +81,22 @@ codecairn report                 how sessions used the knowledge, and hint effic
                                  hinted but never opened (noisy triggers), opened without a hint (routing gaps)
 ```
 
-## Install
+## Install and start a knowledge base
 
 ```bash
 git clone https://github.com/Episkey-G/codecairn && cd codecairn
-make install          # builds ./cmd/codecairn into ~/.local/bin/codecairn
-codecairn root ~/my-knowledge-base
-codecairn install
-codecairn hooks --print   # paste into your project's .claude/settings.local.json
+make install                                   # ~/.local/bin/codecairn, a single static binary
+
+codecairn init ~/team-kb --pack payments       # config, repo registry, first pack, eval template, .gitignore
+echo "payments-api = ~/code/payments-api" >> ~/team-kb/repos.conf
+codecairn --root ~/team-kb new payments/refund-idempotency \
+    --kind pitfall --repo payments-api --path internal/refund/**   # entry template, `verified` filled in
+codecairn root ~/team-kb                       # default knowledge base for hooks
+codecairn install                              # link packs into agent skill dirs
+codecairn hooks --print                        # paste into your project's .claude/settings.local.json
 ```
 
-A single static Go binary; the only runtime requirement is `git`. Hooks run in about 10 ms.
+The only runtime requirement is `git`. Hooks run in about 10 ms.
 
 Development: `make check` (gofmt, vet, race-enabled tests, denylist scan).
 

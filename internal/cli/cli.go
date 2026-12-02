@@ -26,6 +26,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/match"
 	"github.com/Episkey-G/codecairn/internal/proposal"
 	"github.com/Episkey-G/codecairn/internal/report"
+	"github.com/Episkey-G/codecairn/internal/scaffold"
 	"gopkg.in/yaml.v3"
 )
 
@@ -34,6 +35,9 @@ var Version = "0.1.0-dev"
 
 const usage = `codecairn 命令行。
 
+  init [目录] [--pack 名字]          新建知识库骨架：配置、仓库登记、第一个包、回放题模板、.gitignore
+  new <包>/<id> --kind <类别> [--repo 仓库 --path 路径[,…]] [--title 标题]
+                                     按类别生成条目模板；verified 自动填仓库远端主分支的当前提交
   check <id> [--no-fetch]            这条知识锚定的代码核实后有没有变：FRESH / TOUCHED / CHANGED / GONE / UNKNOWN
   check --all [--no-fetch] [--notify]
                                      检查全部条目（每个仓库只 fetch 一次），结果写到 state/last-check.txt 和 freshness.json
@@ -471,6 +475,75 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			return 0, err
 		}
 		env.out(string(b))
+		return 0, nil
+
+	case "init":
+		a, err := parse(rest, nil, []string{"pack"})
+		if err != nil {
+			return 0, err
+		}
+		dir := "."
+		if len(a.pos) > 0 {
+			dir = a.pos[0]
+		}
+		if env.Cwd != "" && !filepath.IsAbs(dir) {
+			dir = filepath.Join(env.Cwd, dir)
+		}
+		made, err := scaffold.Init(dir, a.vals["pack"])
+		if err != nil {
+			return 0, err
+		}
+		for _, m := range made {
+			env.out(m)
+		}
+		pack := a.vals["pack"]
+		if pack == "" {
+			pack = "main"
+		}
+		kb := core.Display(core.RealPath(dir))
+		if len(a.pos) > 0 && !filepath.IsAbs(a.pos[0]) { // 用户给的是相对路径就原样显示，好复制
+			kb = a.pos[0]
+		} else if len(a.pos) == 0 {
+			kb = "."
+		}
+		env.out(fmt.Sprintf(`
+知识库建好了：%s。接下来：
+  1. 在 repos.conf 里登记代码仓库（名字 = 本地路径）
+  2. 改 packs/%s/SKILL.md 的 description：写用户实际会怎么问（系统名、报错原文、现象）
+  3. 写第一条：codecairn --root %s new %s/<id> --kind pitfall --repo <仓库名> --path <路径>
+  4. codecairn root %s          设为默认知识库（hook 靠它找到这里）
+  5. codecairn install          链接 skill 目录；codecairn hooks --print 打出 hook 配置
+  6. 建议 git init，把知识库当代码管理（.state/ 和 _inbox/ 已在 .gitignore 里）`, kb, pack, kb, pack, kb))
+		return 0, nil
+
+	case "new":
+		a, err := parse(rest, nil, []string{"kind", "repo", "path", "title"})
+		if err != nil {
+			return 0, err
+		}
+		if len(a.pos) != 1 || !strings.Contains(a.pos[0], "/") || a.vals["kind"] == "" {
+			return 0, core.Errorf("用法：new <包>/<id> --kind <op|troubleshoot|change|pitfall|flow|service|data|fact> [--repo 仓库名 --path 路径[,路径…]] [--title 标题]")
+		}
+		ws, _, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		pack, id, _ := strings.Cut(a.pos[0], "/")
+		var paths []string
+		for _, p := range strings.Split(a.vals["path"], ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				paths = append(paths, p)
+			}
+		}
+		p, notes, err := scaffold.New(ws, scaffold.NewOptions{Pack: pack, ID: id, Kind: a.vals["kind"], Title: a.vals["title"],
+			Repo: a.vals["repo"], Paths: paths})
+		if err != nil {
+			return 0, err
+		}
+		env.out("新建 " + core.Display(p))
+		for _, n := range notes {
+			env.out("  " + n)
+		}
 		return 0, nil
 
 	case "root":
