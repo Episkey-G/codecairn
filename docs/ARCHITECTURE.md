@@ -157,8 +157,8 @@ codecairn/
 
 | 阶段 | 内容 |
 |---|---|
-| 1（现在） | 和私有原型行为一致，按上面的模块划分重写；新鲜度加 GONE 和浅克隆判断；巡检结果存 JSON，提示里带新鲜度；hook 统一入口，加文件上下文（Read、Edit、Write、Glob）；注入回执记账；`~/kb` 改用它 |
-| 2 | 说法粒度的锚点和指纹（TOUCHED）；`stamp --propose/--confirm`；`review`、`brief`、`check --ci`；`supersedes`、`retired` |
+| 1（已完成） | 和私有原型行为一致，按上面的模块划分重写；新鲜度加 GONE 和浅克隆判断；巡检结果存 JSON，提示里带新鲜度；hook 统一入口，加文件上下文（Read、Edit、Write、Glob）；注入回执记账；`~/kb` 改用它 |
+| 2（进行中） | 已完成：说法粒度的锚点和指纹、没写指纹时按正文标识符判断（TOUCHED）；`stamp --propose` + `confirm`；`review`、`brief`。待做：`check --ci`；`supersedes`、`retired` |
 | 3 | 插件安装；Codex、Cursor、AGENTS.md 的生成器；`find/show` 分步展开，以及 MCP；冷启动（从现有文档起草知识包）；效果判定；示例知识包和公开基准 |
 
 ## 9. 有意不做

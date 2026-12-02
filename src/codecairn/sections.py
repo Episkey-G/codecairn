@@ -40,6 +40,54 @@ def summary(body, limit=160):
     return ""
 
 
+# 首字母大写但到处都是的词：当标识符会让几乎所有改动都“碰到”条目
+GENERIC = set("""Action Request Response Message Status Default Config Params Param String Object Number Boolean
+Error Errors Result Results Value Values Context Handler Client Server Service Model Models Index Data Info Item Items
+Option Options Record Records Field Fields Header Headers Method Module Promise Buffer Exception Logger Common
+TODO FIXME NOTE HTTP HTTPS JSON YAML POST HEAD NULL TRUE FALSE None True False""".split())
+
+CODE_SPAN = re.compile(r"`([^`\n]+)`")
+TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _distinctive(tok):
+    """够特别、不会在任意 diff 里随手出现的标识符：带下划线、驼峰、全大写常量、或较长的大写开头名字。
+
+    status、params、name 这种通用词会让几乎所有改动都“碰到”条目，判断就失去意义。
+    """
+    if len(tok) < 4 or tok in GENERIC:
+        return False
+    if "_" in tok.strip("_"):
+        return True
+    if re.search(r"[a-z][A-Z]", tok):
+        return True
+    if tok.isupper() and len(tok) >= 4 and any(c.isalpha() for c in tok):
+        return True
+    return tok[0].isupper() and len(tok) >= 6 and not tok.isupper()
+
+
+def identifiers(body, limit=60):
+    """正文反引号里的代码标识符（去掉路径、命令里的普通词），按出现顺序去重。"""
+    out = []
+    for span in CODE_SPAN.findall(body):
+        if "/" in span and " " not in span:  # 纯路径：文件名由锚点管，不当标识符
+            continue
+        for tok in TOKEN.findall(span):
+            if _distinctive(tok) and tok not in out:
+                out.append(tok)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def count_fingerprint(text, fingerprint):
+    """fingerprint 在 text 里出现在几行（按去掉首尾空白后的子串匹配）。"""
+    fp = fingerprint.strip()
+    if not fp or text is None:
+        return 0
+    return sum(1 for line in text.splitlines() if fp in line)
+
+
 def points(body, limit=140):
     """[(小节标题, 要点)]：坑/不变量小节里的顶层列表项。"""
     out, current, level = [], None, 0

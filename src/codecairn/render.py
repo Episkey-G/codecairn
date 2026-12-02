@@ -22,6 +22,8 @@ def freshness_note(status):
     if s == FRESH:
         return ""  # 默认就是新鲜的，不占字数
     commits = sum(a.get("commits", 0) for a in status.get("anchors") or [])
+    if s == "TOUCHED":
+        return "；%s 巡检：核实后相关代码有改动，但条目依据的代码还在" % when
     if s == "CHANGED" and commits:
         return "；%s 巡检：核实后有 %d 个提交触及相关代码，用前先对照代码" % (when, commits)
     return "；%s 巡检：%s" % (when, s)

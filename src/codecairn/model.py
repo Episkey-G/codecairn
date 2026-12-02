@@ -17,17 +17,36 @@ from .errors import CairnError
 FRONT = re.compile(r"^---\n(.*?)\n---\n", re.S)
 
 
-class Anchor:
-    __slots__ = ("repo", "paths", "watch", "verified")
+class Claim:
+    """一条说法和它在代码里的依据：file 里唯一的一行原文（fingerprint）。
 
-    def __init__(self, repo, paths=None, watch=None, verified=None):
+    指纹按原文重新定位，不记行号：代码挪了位置照样找得到；那一行被改掉或出现不止一次，才说明说法可能不成立。
+    """
+    __slots__ = ("text", "file", "fingerprint")
+
+    def __init__(self, text, file, fingerprint):
+        self.text, self.file, self.fingerprint = text, file, fingerprint
+
+    def __repr__(self):
+        return "Claim(%r, %r, %r)" % (self.text, self.file, self.fingerprint)
+
+
+class Anchor:
+    __slots__ = ("repo", "paths", "watch", "verified", "claims")
+
+    def __init__(self, repo, paths=None, watch=None, verified=None, claims=None):
         self.repo = repo
         self.paths = list(paths or [])
         self.watch = list(watch or [])
         self.verified = str(verified) if verified else None
+        self.claims = list(claims or [])
+        for c in self.claims:  # 说法依据的文件一定要盯着
+            if c.file not in self.watch:
+                self.watch.append(c.file)
 
     def __repr__(self):
-        return "Anchor(%r, paths=%r, watch=%r, verified=%r)" % (self.repo, self.paths, self.watch, self.verified)
+        return "Anchor(%r, paths=%r, watch=%r, verified=%r, claims=%d)" % (
+            self.repo, self.paths, self.watch, self.verified, len(self.claims))
 
 
 def _as_list(v):
@@ -44,7 +63,9 @@ def anchors_from_meta(meta):
             continue
         paths = _as_list(a.get("paths"))
         watch = _as_list(a.get("watch")) if "watch" in a else list(paths)
-        out.append(Anchor(str(a["repo"]), paths, watch, a.get("verified")))
+        claims = [Claim(str(c.get("text", "")), str(c["file"]), str(c["fingerprint"]))
+                  for c in a.get("claims") or [] if isinstance(c, dict) and c.get("file") and c.get("fingerprint")]
+        out.append(Anchor(str(a["repo"]), paths, watch, a.get("verified"), claims))
     code = meta.get("code_paths") or {}
     watch = meta.get("watch_paths") or {}
     commits = meta.get("verified_commits") or {}
@@ -80,6 +101,18 @@ class Entry:
     def watched(self):
         """参与新鲜度检查的锚点：有 watch 路径的才算。"""
         return [a for a in self.anchors if a.watch]
+
+    def body(self):
+        from .sections import body_of
+
+        with open(self.path, encoding="utf-8") as f:
+            return body_of(f.read())
+
+    def identifiers(self):
+        """正文里提到的代码标识符：判断一次改动有没有碰到这条知识依据的代码。"""
+        from .sections import identifiers
+
+        return identifiers(self.body())
 
 
 def read_front(path):

@@ -44,8 +44,12 @@ One-line conclusion, entry points, invariants, how to verify.
 ## Commands
 
 ```
-codecairn check --all            FRESH / CHANGED / GONE / UNKNOWN per entry, with the exact diff to read
-codecairn stamp <id>             re-verified: move `verified` to the current origin/main
+codecairn check --all            FRESH / TOUCHED / CHANGED / GONE / UNKNOWN per entry, with the exact diff to read.
+                                 TOUCHED = commits touched watched files, but the entry's fingerprints / mentioned
+                                 identifiers are untouched: probably still true, no alert
+codecairn stamp <id> --propose  agent re-verified an entry: record a proposal (target commits + note)
+codecairn confirm [id…]          a human reviews proposals in a terminal and confirms them
+codecairn fingerprint repo:path "text"   check a line can serve as a claim fingerprint (unique at origin/main)
 codecairn find "<symptom>"       model-free, explainable routing
 codecairn brief <path…>          before changing code: change recipes, pitfalls and invariants for that area, with freshness
 codecairn review [--base REF]    before committing: entries your diff touches, invariants as a checklist,

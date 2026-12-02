@@ -3,7 +3,10 @@
   check <id> [--no-fetch]            这条知识锚定的代码核实后有没有变：FRESH / CHANGED / GONE / UNKNOWN
   check --all [--no-fetch] [--notify]
                                      检查全部条目（每个仓库只 fetch 一次），结果写到 state/last-check.txt 和 freshness.json
-  stamp <id>                         把 verified 刷新到各仓库远端主分支的当前提交，verified_at 改成今天
+  stamp <id> --propose --note "…"    复核完条目后提议核实（Agent 用这个）：记下要刷到的提交和复核结论
+  confirm [id…]                      人在终端里逐条看提议后确认，才写进条目（verified_by 记为 agent-proposed+human）
+  stamp <id>                         人直接核实：把 verified 刷新到各仓库远端主分支的当前提交（要求在终端里执行）
+  fingerprint 仓库:路径 "<原文>"       检查一段原文能不能当说法指纹（在远端主分支的文件里是否唯一），并给出写法
   index                              从条目 frontmatter 重新生成各包 SKILL.md 的索引和路由表
   install                            index + 把包链接进各 Agent 的 skill 目录 + 生成按路径触发的兜底规则
   find "<问题或现象>"                 不调模型，匹配可能相关的条目（前 3 条，附打分依据）
@@ -61,12 +64,49 @@ def cmd_check(args):
 
 
 def cmd_stamp(args):
-    from . import freshness
+    from . import freshness, proposals
 
     ws, store = _open(args)
-    for line in freshness.stamp(ws, store.find(args.id)):
+    if args.propose:
+        print(proposals.propose(ws, store, args.id, args.note or ""))
+        return 0
+    proposals.require_human(ws, "直接 stamp")
+    for line in freshness.stamp(ws, store.find(args.id), verified_by="human"):
         print(line)
     return 0
+
+
+def cmd_confirm(args):
+    from . import proposals
+
+    ws, store = _open(args)
+    proposals.confirm(ws, store, ids=args.ids or None)
+    return 0
+
+
+def cmd_fingerprint(args):
+    from . import sections, vcs
+
+    ws, _ = _open(args)
+    repo, _, path = args.target.partition(":")
+    local = ws.repos.get(repo)
+    if not path or not local:
+        raise CairnError("写成 仓库名:相对路径（仓库名要在仓库登记里）")
+    ref = vcs.default_branch(local) or "HEAD"
+    text = vcs.file_at(local, ref, path)
+    if text is None:
+        raise CairnError("%s 上没有 %s" % (ref, path))
+    fp = args.text.strip()
+    hits = [(i, line) for i, line in enumerate(text.splitlines(), 1) if fp in line]
+    print("%s:%s @ %s：`%s` 出现在 %d 行" % (repo, path, ref, fp, len(hits)))
+    for i, line in hits[:10]:
+        print("  %d: %s" % (i, line.strip()[:160]))
+    if len(hits) == 1:
+        print("\n可以写进条目（anchors 里 repo: %s 那一项）：\n    claims:\n      - text: <这行代码支撑的说法>\n"
+              "        file: %s\n        fingerprint: %s" % (repo, path, json.dumps(fp, ensure_ascii=False)))
+    else:
+        print("\n指纹要在文件里唯一：%s" % ("换一段更长、更特别的原文" if hits else "原文对不上，从文件里复制一段"))
+    return 0 if len(hits) == 1 and sections.count_fingerprint(text, fp) == 1 else 2
 
 
 def cmd_index(args):
@@ -108,7 +148,7 @@ def cmd_find(args):
 
 
 def cmd_inbox(args):
-    from . import inbox
+    from . import inbox, proposals
 
     ws, _ = _open(args)
     if args.rest and args.rest[0] == "done":
@@ -116,6 +156,10 @@ def cmd_inbox(args):
             print(line)
     else:
         print(inbox.format_pending(ws, _prog()))
+        props = proposals.pending(ws)
+        if props:
+            print("\n待确认的核实提议 %d 条（`%s confirm` 逐条确认）：%s" % (
+                len(props), _prog(), "、".join(p["id"] for p in props)))
     return 0
 
 
@@ -221,7 +265,18 @@ def build_parser():
 
     s = sub.add_parser("stamp")
     s.add_argument("id")
+    s.add_argument("--propose", action="store_true", help="只提议，等人用 confirm 确认（Agent 用这个）")
+    s.add_argument("--note", help="复核结论：看了哪些改动、为什么条目仍然成立或改了什么")
     s.set_defaults(func=cmd_stamp)
+
+    s = sub.add_parser("confirm")
+    s.add_argument("ids", nargs="*")
+    s.set_defaults(func=cmd_confirm)
+
+    s = sub.add_parser("fingerprint")
+    s.add_argument("target", help="仓库名:相对路径")
+    s.add_argument("text", help="要当指纹的那行代码里的一段原文")
+    s.set_defaults(func=cmd_fingerprint)
 
     sub.add_parser("index").set_defaults(func=cmd_index)
     sub.add_parser("install").set_defaults(func=cmd_install)

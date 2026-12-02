@@ -22,6 +22,8 @@ DEFAULTS = {
     # 各 Agent 读取 skill 的目录；install 把每个包链接进去
     "skill_dirs": ["~/.claude/skills", "~/.agents/skills"],
     "rules": {"prefix": "cairn-"},
+    # 直接 stamp 和 confirm 要求在终端里由人执行；Agent 只能 stamp --propose
+    "stamp": {"require_tty": True},
     "route": {"min_score": 4.0, "rel_to_top": 0.5, "top_k": 3, "hint_limit": 900},
     "distill": {
         # 只处理 cwd 含这些片段的会话；空表示全部捕获到的会话

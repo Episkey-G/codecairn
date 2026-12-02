@@ -10,7 +10,7 @@
 import os
 import re
 
-from . import match, sections, vcs
+from . import freshness, match, sections, vcs
 from .errors import CairnError
 from .freshness import FRESH, load_status
 
@@ -103,6 +103,8 @@ def _status_line(e, statuses):
         return "verified %s" % (e.get("verified_at") or "?")
     if s == FRESH:
         return "%s · verified %s" % (s, e.get("verified_at"))
+    if s == "TOUCHED":
+        return "TOUCHED（核实后代码有改动，条目依据的代码还在）· verified %s" % e.get("verified_at")
     return "⚠ %s（%s 巡检）· verified %s：用前先对照代码" % (s, (st.get("checked_at") or "")[:10], e.get("verified_at"))
 
 
@@ -187,12 +189,21 @@ def review(ws, store, cwd=None, repo_name=None, base=None, max_uncovered=10):
             continue
         targets = [(name, f, False) for f in files]
         found = entries_for(store, targets)
-        touched_watch = []
+        must, maybe = [], []  # 改到了条目依据的代码 / 碰到了盯着的文件但依据还在
         for e, _ in found.values():
             for a in e.anchors:
-                if a.repo == name and any(pattern_hits(w, f, False) for w in a.watch for f in files):
-                    touched_watch.append(e)
-                    break
+                hit_files = [f for f in files if a.repo == name and any(pattern_hits(w, f, False) for w in a.watch)]
+                if not hit_files:
+                    continue
+                claims = []
+                for c in a.claims:
+                    p = os.path.join(local, c.file)
+                    text = open(p, encoding="utf-8", errors="ignore").read() if os.path.isfile(p) else None
+                    claims.append((c, sections.count_fingerprint(text, c.fingerprint)))
+                blob = None if claims else vcs.diff_worktree(local, b, hit_files)
+                status, reasons = freshness.judge(claims, [] if claims else e.identifiers(), blob)
+                (must if status == freshness.CHANGED else maybe).append((e, reasons))
+                break
         covered = {f for f in files if any(pattern_hits(p, f, False) for e, _ in found.values()
                                            for a in e.anchors if a.repo == name for p in a.paths + a.watch)}
         out.append("review %s（相对 %s）：改了 %d 个文件，涉及 %d 条知识" % (name, b, len(files), len(found)))
@@ -200,9 +211,13 @@ def review(ws, store, cwd=None, repo_name=None, base=None, max_uncovered=10):
         if found:
             out.append("对照下面的不变量逐条检查这次改动；带 ⚠ 的条目核实后代码又变过，以代码为准。")
             out += render_entries(ws, found, max_points=12, checklist=True)
-        if touched_watch:
-            out += ["", "## 改完后要复核的条目（这次改动碰到了它们盯着的代码）"]
-            out += ["- %s：复核正文，再 `codecairn stamp %s`" % (e.id, e.id) for e in touched_watch]
+        if must:
+            out += ["", "## 改完后要复核的条目（这次改动改到了它们依据的代码）"]
+            for e, reasons in must:
+                out.append("- %s：复核正文，改完运行 `codecairn stamp %s --propose --note \"复核结论\"`" % (e.id, e.id))
+                out += ["    " + r for r in reasons]
+        if maybe:
+            out += ["", "碰到了盯着的文件、但没改到依据的条目（大概不受影响）：" + "、".join(e.id for e, _ in maybe)]
         rest = [f for f in files if f not in covered]
         if rest:
             out += ["", "## 没有知识覆盖的改动文件（%d 个）" % len(rest)]

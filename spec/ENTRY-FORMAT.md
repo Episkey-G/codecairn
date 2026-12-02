@@ -17,7 +17,12 @@ anchors:                                   # 这条知识讲的是哪段代码
   - repo: 仓库登记里的名字
     paths: [src/auth/**]                   # Agent 读写这些文件时提示；brief/review 按它找条目
     watch: [src/auth/chain.go]             # 这些文件变了要复核；省略时等于 paths
-    verified: 1a2b3c4d5e6f                 # 核实时远端主分支的提交（codecairn stamp 自动写）
+    verified: 1a2b3c4d5e6f                 # 核实时远端主分支的提交（stamp / confirm 自动写）
+    claims:                                # 可选：说法锚点，判断过期精确到“哪条说法的依据变了”
+      - text: 签名校验在 IAM 之前
+        file: src/auth/chain.go            # 自动加入 watch
+        fingerprint: "chain.Use(VerifySignature)"   # 该文件里唯一的一段原文；用 codecairn fingerprint 检查
+verified_by: human | agent-proposed+human   # confirm / stamp 自动写
 unverifiable: [本机验证不到、要提醒用户的前提]
 supersedes: [被这条取代的旧条目 id]
 ```
@@ -45,8 +50,19 @@ supersedes: [被这条取代的旧条目 id]
 - 每个结论都要能查证：给出文件和函数、命令、日志入口或提交。推断要写明是推断。
 - 不写凭据、token、生产数据样本，只写去哪里取。
 
-## 入包前
+## 新鲜度怎么判
+
+代码有新提交触及 watch 路径时：
+
+- 写了 `claims`：所有指纹都还能在新代码里唯一找到 → **TOUCHED**（大概仍成立，不弹通知）；任何一个找不到或不唯一 → **CHANGED**，并指出是哪条说法。
+- 没写 `claims`：看新提交的改动内容（改动行和所在函数）有没有出现正文反引号里提到的标识符（驼峰、带下划线、全大写常量这类够特别的名字）。没出现 → TOUCHED；出现 → CHANGED，并列出碰到的标识符。
+- 文件被删或重命名 → CHANGED 或 GONE。
+
+所以正文里把关键函数、字段、配置项用反引号写出来，判断就更准；最重要的几条说法再加 `claims`。
+
+## 入包和复核
 
 1. 对照远端主分支的代码核实每一条（`git show origin/<主分支>:<路径>`，不用本地工作区）。
-2. 填好 `anchors`，运行 `codecairn stamp <id>` 记下核实时的提交。
-3. `codecairn index` 重建索引，用 `codecairn find` 试一下触发词能不能命中。
+2. 填好 `anchors`；要加说法锚点时，先用 `codecairn fingerprint 仓库:路径 "原文"` 确认这段原文唯一。
+3. Agent 复核完运行 `codecairn stamp <id> --propose --note "看了哪些改动、结论"`；人在终端里运行 `codecairn confirm` 看过后确认。提议之后条目再改，确认会被拒绝，要重新提议。人自己核实时可以直接 `codecairn stamp <id>`（要在终端里执行）。
+4. `codecairn index` 重建索引，用 `codecairn find` 试一下触发词能不能命中。

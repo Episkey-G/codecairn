@@ -54,6 +54,36 @@ def log_paths(repo, since, until, paths):
     return [line for line in r.stdout.splitlines() if line.strip()]
 
 
+def _changed_lines(out):
+    """diff 输出里真正改动的行（+/-，不含文件头）和 hunk 头里的函数上下文。"""
+    keep = []
+    for line in out.splitlines():
+        if line.startswith(("+++", "---")):
+            continue
+        if line.startswith(("+", "-")):
+            keep.append(line[1:])
+        elif line.startswith("@@"):
+            keep.append(line.split("@@", 2)[-1])
+    return "\n".join(keep)
+
+
+def diff_text(repo, since, until, paths):
+    """since..until 之间对 paths 的改动内容。"""
+    r = git(repo, "log", "-p", "--format=", "--unified=0", since + ".." + until, "--", *paths)
+    return _changed_lines(r.stdout) if r.returncode == 0 else None
+
+
+def diff_worktree(repo, base, paths):
+    """工作区（含未提交改动）相对 base 对 paths 的改动内容。"""
+    r = git(repo, "diff", "--unified=0", base, "--", *paths)
+    return _changed_lines(r.stdout) if r.returncode == 0 else None
+
+
+def file_at(repo, ref, path):
+    r = git(repo, "show", "%s:%s" % (ref, path))
+    return r.stdout if r.returncode == 0 else None
+
+
 def short_head(repo, ref, length=12):
     return git(repo, "rev-parse", "--short=%d" % length, ref).stdout.strip()
 
