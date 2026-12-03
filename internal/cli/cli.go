@@ -27,6 +27,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/proposal"
 	"github.com/Episkey-G/codecairn/internal/report"
 	"github.com/Episkey-G/codecairn/internal/scaffold"
+	"github.com/Episkey-G/codecairn/internal/ui"
 	"gopkg.in/yaml.v3"
 )
 
@@ -61,6 +62,7 @@ const usage = `codecairn 命令行。
   hook <prompt|tool|stop|instructions> [--agent claude]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
   hooks --print [--command CMD]      打印 Claude Code settings.json 的 hooks 片段（命令默认用绝对路径）
+  ui [--port N] [--no-open]          打开本机网页：浏览知识库、看待核实和需复核的条目、看运行状态（只读）
   root [路径]                         显示当前用哪个知识库；带路径时设为默认（hook 在项目目录里运行，靠它找到知识库）
 
 全局：--root <知识库目录>（也可用环境变量 CODECAIRN_ROOT）。
@@ -545,6 +547,32 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			env.out("  " + n)
 		}
 		return 0, nil
+
+	case "ui":
+		a, err := parse(rest, []string{"no-open"}, []string{"port"})
+		if err != nil {
+			return 0, err
+		}
+		r, err := core.DiscoverRoot(root, env.Cwd)
+		if err != nil {
+			return 0, err
+		}
+		port := 0
+		if v := a.vals["port"]; v != "" {
+			if _, err := fmt.Sscanf(v, "%d", &port); err != nil {
+				return 0, core.Errorf("--port 要一个数字")
+			}
+		}
+		l, err := ui.Listen(port)
+		if err != nil {
+			return 0, err
+		}
+		url := "http://" + l.Addr().String() + "/"
+		env.out(fmt.Sprintf("codecairn ui：%s（知识库 %s，只在本机，Ctrl-C 退出）", url, core.Display(r)))
+		if !a.bools["no-open"] {
+			_ = ui.OpenBrowser(url)
+		}
+		return 0, ui.Serve(l, r)
 
 	case "root":
 		a, err := parse(rest, nil, nil)

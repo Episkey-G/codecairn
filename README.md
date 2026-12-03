@@ -31,6 +31,7 @@ codecairn --root examples/kb find "想加一个新的 hook 事件"   # model-fre
 codecairn --root examples/kb brief codecairn:internal/match
 codecairn --root examples/kb review --repo codecairn     # your uncommitted changes → invariants checklist
 codecairn --root examples/kb eval                        # offline routing replay
+codecairn --root examples/kb ui                          # local web page: browse, review queue, observability
 ```
 
 ## What an entry looks like
@@ -79,6 +80,10 @@ codecairn distill                cheap-model extraction of candidate facts into 
 codecairn inbox                  review candidates
 codecairn report                 how sessions used the knowledge, and hint efficacy: hinted → opened,
                                  hinted but never opened (noisy triggers), opened without a hint (routing gaps)
+codecairn ui [--port N]          local read-only web page (127.0.0.1 only, embedded in the binary): overview,
+                                 candidates to verify, entries with anchors and backlinks, a model-free lint
+                                 page, and observability (routing log incl. out-of-scope hits, distill cost,
+                                 hint efficacy). Refreshes live when files change; switches between workspaces
 ```
 
 ## Install and start a knowledge base
