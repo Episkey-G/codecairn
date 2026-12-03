@@ -25,7 +25,10 @@ anchors:                                   # 这条知识讲的是哪段代码
 verified_by: agent | human | agent-proposed+human   # stamp / confirm 自动写
 unverifiable: [本机验证不到、要提醒用户的前提]
 supersedes: [被这条取代的旧条目 id]
+scope: global                               # 可选：按提问提示时不限仓库；默认只在锚定仓库的目录里提示
 ```
+
+**作用域**：按提问提示时，有锚点的条目只在当前目录落在某个锚定仓库的本地路径（`repos.conf` 登记）里时参与匹配；没有锚点或写了 `scope: global` 的条目在本库负责的所有目录里都参与。范围外本来会命中的条目不注入，只在 `route-log.jsonl` 里记成 `out_of_scope`。读写文件触发的提示本来就按仓库匹配，不受影响。
 
 旧写法 `code_paths` / `watch_paths` / `verified_commits`（按仓库分组的映射）同样支持。
 

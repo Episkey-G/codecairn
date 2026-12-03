@@ -29,8 +29,20 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 	}
 	cfg := ws.Settings.Route
 	route := index.LoadRoute(ws)
-	hits := match.FindText(route.Entries, ev.Text, cfg.TopK, cfg.MinScore, cfg.RelToTop)
+	inScope, outScope := match.SplitByScope(route.Entries, realOrEmpty(ev.Cwd), realRepos(ws.Repos))
+	hits := match.FindText(inScope, ev.Text, cfg.TopK, cfg.MinScore, cfg.RelToTop)
+	// 范围外（锚定的仓库不含当前目录）本来会命中的条目不注入，只记进 route-log，界面上可以检查有没有误伤。
+	var blocked map[string]float64
+	for _, h := range match.FindText(outScope, ev.Text, cfg.TopK, cfg.MinScore, cfg.RelToTop) {
+		if blocked == nil {
+			blocked = map[string]float64{}
+		}
+		blocked[h.Entry.ID] = round1(h.Score)
+	}
 	if len(hits) == 0 {
+		if blocked != nil {
+			ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, nil, map[string]any{"scores": map[string]float64{}, "skipped_seen": 0, "out_of_scope": blocked})
+		}
 		return ""
 	}
 	ids := make([]string, len(hits))
@@ -50,7 +62,7 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 			items = append(items, render.Item{Entry: h.Entry, Note: strings.Join(why, "；")})
 		}
 	}
-	ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, itemIDs(items), map[string]any{"scores": scores, "skipped_seen": len(hits) - len(items)})
+	ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, itemIDs(items), withBlocked(map[string]any{"scores": scores, "skipped_seen": len(hits) - len(items)}, blocked))
 	if len(items) == 0 {
 		return ""
 	}
@@ -199,6 +211,28 @@ func onInstructions(ws *core.Workspace, ev *agent.Event) string {
 	return ""
 }
 
+func realOrEmpty(p string) string {
+	if p == "" {
+		return ""
+	}
+	return core.RealPath(p)
+}
+
+func realRepos(repos map[string]string) map[string]string {
+	out := make(map[string]string, len(repos))
+	for k, v := range repos {
+		out[k] = core.RealPath(v)
+	}
+	return out
+}
+
+func withBlocked(extra map[string]any, blocked map[string]float64) map[string]any {
+	if blocked != nil {
+		extra["out_of_scope"] = blocked
+	}
+	return extra
+}
+
 var handlers = map[string]func(*core.Workspace, *agent.Event) string{
 	"prompt": onPrompt, "tool": onTool, "stop": onStop, "instructions": onInstructions,
 }
@@ -224,13 +258,16 @@ func Run(kind string, stdin io.Reader, stdout io.Writer, adapterName, root strin
 	if err != nil {
 		return
 	}
-	ws, err = core.OpenWorkspace(root, "")
-	if err != nil {
-		return
-	}
 	ev, err := ad.Parse(kind, data)
 	if err != nil {
-		logErr(err)
+		if ws, _ = core.OpenWorkspace(root, ""); ws != nil {
+			logErr(err)
+		}
+		return
+	}
+	// 按会话所在目录选库：不属于任何库（且没有 fallback）时什么都不做。
+	ws, err = core.OpenWorkspace(root, ev.Cwd)
+	if err != nil {
 		return
 	}
 	h, ok := handlers[kind]

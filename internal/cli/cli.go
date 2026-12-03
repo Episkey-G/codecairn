@@ -24,11 +24,13 @@ import (
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/install"
+	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/match"
 	"github.com/Episkey-G/codecairn/internal/proposal"
 	"github.com/Episkey-G/codecairn/internal/report"
 	"github.com/Episkey-G/codecairn/internal/scaffold"
 	"github.com/Episkey-G/codecairn/internal/status"
+	"github.com/Episkey-G/codecairn/internal/ui"
 	"gopkg.in/yaml.v3"
 )
 
@@ -56,6 +58,12 @@ const usage = `codecairn 命令行。
   review [--repo 名] [--base 引用] [--strict]
                                      提交前：当前改动碰到的条目，不变量列成检查清单；哪些条目改完要复核；
                                      --strict 时有条目的依据被改到就以退出码 3 结束
+  lint                               结构体检（0 token）：仓库登记、重复 id、supersedes、失效链接、SKILL.md 目录、提示不到的条目；
+                                     有错误时退出码 1
+  schedule install [--time HH:MM] [--distill] [--scheduler launchd|systemd|cron]
+                                     装每日巡检（check --all --notify + lint），默认 09:00；--distill 另外抽候选（会调模型）
+  schedule status | uninstall | run [--distill]
+                                     看定时任务和各知识库最近一次巡检；卸载；立刻跑一次（定时器调用的就是它）
   eval [包…]                         离线路由回放：用各包 evals.md 的题检查不调模型的匹配；有失败时退出码 1
   status [--html [--open] [--out 文件]]
                                      一屏看全貌：有哪些知识、哪些过期、流水线走到哪、哪些在等你处理、提示效果；
@@ -67,6 +75,7 @@ const usage = `codecairn 命令行。
   hook <prompt|tool|stop|instructions> [--agent claude]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
   hooks --print [--command CMD]      打印 Claude Code settings.json 的 hooks 片段（命令默认用绝对路径）
+  ui [--port N] [--no-open]          打开本机网页：浏览知识库、看待核实和需复核的条目、看运行状态（只读）
   root [路径]                         显示当前用哪个知识库；带路径时设为默认（hook 在项目目录里运行，靠它找到知识库）
 
 全局：--root <知识库目录>（也可用环境变量 CODECAIRN_ROOT）。
@@ -618,6 +627,56 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			_ = exec.Command(opener, out).Start()
 		}
 		return 0, nil
+
+	case "ui":
+		a, err := parse(rest, []string{"no-open"}, []string{"port"})
+		if err != nil {
+			return 0, err
+		}
+		r, err := core.DiscoverRoot(root, env.Cwd)
+		if err != nil {
+			return 0, err
+		}
+		port := 0
+		if v := a.vals["port"]; v != "" {
+			if _, err := fmt.Sscanf(v, "%d", &port); err != nil {
+				return 0, core.Errorf("--port 要一个数字")
+			}
+		}
+		l, err := ui.Listen(port)
+		if err != nil {
+			return 0, err
+		}
+		url := "http://" + l.Addr().String() + "/"
+		env.out(fmt.Sprintf("codecairn ui：%s（知识库 %s，只在本机，Ctrl-C 退出）", url, core.Display(r)))
+		if !a.bools["no-open"] {
+			_ = ui.OpenBrowser(url)
+		}
+		return 0, ui.Serve(l, r)
+
+	case "lint":
+		if _, err := parse(rest, nil, nil); err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		fs, err := lint.Run(ws, store)
+		if err != nil {
+			return 0, err
+		}
+		env.out(lint.Summary(fs))
+		for _, f := range fs {
+			env.out("  " + f.String())
+		}
+		if lint.Errors(fs) > 0 {
+			return 1, nil
+		}
+		return 0, nil
+
+	case "schedule":
+		return scheduleCmd(rest, root, env)
 
 	case "root":
 		a, err := parse(rest, nil, nil)

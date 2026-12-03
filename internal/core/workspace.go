@@ -2,6 +2,7 @@ package core
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -123,8 +124,138 @@ func UserConfigPath() string {
 	return filepath.Join(base, "codecairn", "config.yml")
 }
 
-// DiscoverRoot 找知识库根目录：显式传入 → 环境变量 → 从 cwd 往上找 codecairn.yml → 用户配置里的 root。
-// hook 运行时的当前目录是用户的项目，所以 hook 一般靠环境变量或用户配置定位知识库。
+// WorkspaceRef 是用户配置里登记的一个知识库：名字、根目录，以及它负责的项目目录。
+type WorkspaceRef struct {
+	Name  string
+	Root  string
+	Match []string // 目录前缀：在这些目录下工作时用这个库
+}
+
+// UserConfig 是用户配置（~/.config/codecairn/config.yml）：
+//
+//	workspaces:
+//	  - name: work
+//	    root: ~/codecairn
+//	    match: [~/code/]
+//	  - name: personal
+//	    root: ~/notes/kb
+//	    match: [~/side-projects/]
+//	fallback: none        # 目录哪个库都不匹配时：none（不用任何库）或某个库的名字
+//
+// 旧写法只有一行 `root: <目录>`：当成一个名叫 default、没有 match 的库，并作为 fallback，行为和以前一样。
+type UserConfig struct {
+	Path       string
+	Workspaces []WorkspaceRef
+	Fallback   string // 空或 "none" 表示不兜底
+}
+
+// LoadUserConfig 读用户配置；文件不存在或解析失败时返回空配置。
+func LoadUserConfig() UserConfig {
+	uc := UserConfig{Path: UserConfigPath()}
+	data, err := os.ReadFile(uc.Path)
+	if err != nil {
+		return uc
+	}
+	m, err := ParseYAMLMap(string(data))
+	if err != nil {
+		return uc
+	}
+	seen := map[string]bool{}
+	if list, ok := m.Get("workspaces").([]any); ok {
+		for i, item := range list {
+			wm := AsMap(item)
+			root, _ := Str(wm.Get("root"))
+			if root == "" {
+				continue
+			}
+			name, _ := Str(wm.Get("name"))
+			if name == "" {
+				name = fmt.Sprintf("workspace-%d", i+1)
+			}
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			ref := WorkspaceRef{Name: name, Root: RealPath(ExpandUser(root))}
+			for _, d := range AsList(wm.Get("match")) {
+				if d = strings.TrimSpace(d); d != "" {
+					ref.Match = append(ref.Match, RealPath(ExpandUser(d)))
+				}
+			}
+			uc.Workspaces = append(uc.Workspaces, ref)
+		}
+	}
+	fb, hasFallback := Str(m.Get("fallback"))
+	uc.Fallback = strings.TrimSpace(fb)
+	if root, ok := Str(m.Get("root")); ok && root != "" {
+		legacy := WorkspaceRef{Name: "default", Root: RealPath(ExpandUser(root))}
+		if !seen[legacy.Name] {
+			uc.Workspaces = append(uc.Workspaces, legacy)
+		}
+		if !hasFallback {
+			uc.Fallback = legacy.Name
+		}
+	}
+	return uc
+}
+
+// LoadWorkspaces 列出用户配置里登记的所有知识库（含旧写法的 root），按真实路径去重。
+func LoadWorkspaces() []WorkspaceRef {
+	var out []WorkspaceRef
+	seen := map[string]bool{}
+	for _, w := range LoadUserConfig().Workspaces {
+		if !seen[w.Root] {
+			seen[w.Root] = true
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// within 判断 p 是否就是 dir 或在 dir 之下（两者都已是真实路径）。
+func within(p, dir string) bool {
+	dir = strings.TrimRight(dir, string(os.PathSeparator))
+	return p == dir || strings.HasPrefix(p, dir+string(os.PathSeparator))
+}
+
+// Within 判断 p 是否就是 dir 或在 dir 之下；两者都会先转成真实路径。
+func Within(p, dir string) bool {
+	if p == "" || dir == "" {
+		return false
+	}
+	return within(RealPath(p), RealPath(dir))
+}
+
+// Resolve 按目录选库：最长的 match 前缀胜出；都不匹配时用 fallback。
+// 返回选中的库和原因（"match" 或 "fallback"）；ok=false 表示不该用任何库。
+func (uc UserConfig) Resolve(cwd string) (ref WorkspaceRef, why string, ok bool) {
+	d := RealPath(cwd)
+	best := -1
+	for _, w := range uc.Workspaces {
+		for _, m := range w.Match {
+			if within(d, m) && len(m) > best {
+				ref, best = w, len(m)
+			}
+		}
+	}
+	if best >= 0 {
+		return ref, "match", true
+	}
+	if uc.Fallback == "" || uc.Fallback == "none" {
+		return WorkspaceRef{}, "", false
+	}
+	for _, w := range uc.Workspaces {
+		if w.Name == uc.Fallback {
+			return w, "fallback", true
+		}
+	}
+	return WorkspaceRef{}, "", false
+}
+
+// DiscoverRoot 找知识库根目录：显式传入 → 环境变量 → 从 cwd 往上找 codecairn.yml →
+// 用户配置里 match 到 cwd 的库（最长前缀）→ 用户配置的 fallback。
+// hook 运行时的当前目录是用户的项目，所以 hook 一般靠用户配置按目录选库；
+// 目录不属于任何库且没有 fallback 时找不到库，hook 什么都不做。
 func DiscoverRoot(explicit, cwd string) (string, error) {
 	if explicit != "" {
 		return RealPath(explicit), nil
@@ -146,16 +277,11 @@ func DiscoverRoot(explicit, cwd string) (string, error) {
 		}
 		d = parent
 	}
-	ucfg := UserConfigPath()
-	if data, err := os.ReadFile(ucfg); err == nil {
-		m, err := ParseYAMLMap(string(data))
-		if err == nil {
-			if root, ok := Str(m.Get("root")); ok && root != "" {
-				return RealPath(root), nil
-			}
-		}
+	uc := LoadUserConfig()
+	if ref, _, ok := uc.Resolve(cwd); ok {
+		return ref.Root, nil
 	}
-	return "", Errorf("找不到知识库：设置 %s、在知识库目录里运行，或在 %s 里写 root", EnvRoot, ucfg)
+	return "", Errorf("找不到知识库：%s 不属于任何已登记的知识库。设置 %s、在知识库目录里运行，或在 %s 的 workspaces 里给它配 match", RealPath(cwd), EnvRoot, uc.Path)
 }
 
 // ParseReposFile 读 `名字 = 路径`，# 后是注释；名字以 @ 开头的是项目根目录（install 在那里生成路径规则）。

@@ -31,6 +31,7 @@ codecairn --root examples/kb find "想加一个新的 hook 事件"   # model-fre
 codecairn --root examples/kb brief codecairn:internal/match
 codecairn --root examples/kb review --repo codecairn     # your uncommitted changes → invariants checklist
 codecairn --root examples/kb eval                        # offline routing replay
+codecairn --root examples/kb ui                          # local web page: browse, review queue, observability
 ```
 
 ## What an entry looks like
@@ -73,6 +74,11 @@ codecairn review [--base REF]    before committing: entries your diff touches, i
                                  (--strict: exit 3 if your diff changed what an entry relies on; for pre-push/CI)
 codecairn eval [pack…]           offline routing replay: run each pack's evals.md questions through the
                                  model-free router; exit 1 on any miss. Run it before and after tuning
+codecairn lint                   model-free structural check: unregistered repos, duplicate ids, dangling
+                                 `supersedes` and links, stale SKILL.md index, entries nothing can ever hint
+codecairn schedule install       daily `check --all` + `lint` via launchd / systemd / cron (`--time HH:MM`,
+                                 `--distill` to also extract candidates, which costs tokens); `status`,
+                                 `uninstall`, `run` (what the timer calls, also handy by hand)
 codecairn install                link packs into agent skill dirs; generate fallback path rules
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
 codecairn hooks --print          print the Claude Code hooks snippet
@@ -83,6 +89,10 @@ codecairn report                 how sessions used the knowledge, and hint effic
 codecairn status [--html --open] one view of everything: entries by pack / kind / status, freshness, what needs
                                  review, and the pipeline (captured → distilled → candidates → proposals).
                                  --html writes a searchable local page to state/status.html (mode 0600, never uploaded)
+codecairn ui [--port N]          local read-only web page (127.0.0.1 only, embedded in the binary): overview,
+                                 candidates to verify, entries with anchors and backlinks, a model-free lint
+                                 page, and observability (routing log incl. out-of-scope hits, distill cost,
+                                 hint efficacy). Refreshes live when files change; switches between workspaces
 ```
 
 ## Install and start a knowledge base
@@ -95,10 +105,24 @@ codecairn init ~/team-kb --pack payments       # config, repo registry, first pa
 echo "payments-api = ~/code/payments-api" >> ~/team-kb/repos.conf
 codecairn --root ~/team-kb new payments/refund-idempotency \
     --kind pitfall --repo payments-api --path internal/refund/**   # entry template, `verified` filled in
-codecairn root ~/team-kb                       # default knowledge base for hooks
 codecairn install                              # link packs into agent skill dirs
 codecairn hooks --print                        # paste into your project's .claude/settings.local.json
 ```
+
+Tell codecairn which knowledge base belongs to which directories in `~/.config/codecairn/config.yml`. Hooks pick the knowledge base by the session's directory (longest match wins), so work and personal knowledge never mix:
+
+```yaml
+workspaces:
+  - name: work
+    root: ~/team-kb
+    match: [~/code/]
+  - name: personal
+    root: ~/notes/kb
+    match: [~/side-projects/]
+fallback: none          # a directory no knowledge base matches gets no hints
+```
+
+Inside a knowledge base, an entry anchored to repos is only hinted from prompts when you work inside one of those repos; mark it `scope: global` to hint it everywhere the knowledge base applies. A single `root: ~/team-kb` line (what `codecairn root` writes) still works and acts as the fallback.
 
 ### Claude Code plugin
 
@@ -110,6 +134,19 @@ The plugin wires all hooks for every project and adds a skill that teaches agent
 ```
 
 It needs the `codecairn` binary (above). If you already pasted `codecairn hooks --print` into a project's settings, remove those hooks there, or both will fire.
+
+### Daily check
+
+Knowledge rots when nobody looks. One command installs a daily check with the scheduler your OS already has, the way `git maintenance start` does (launchd on macOS, a systemd user timer on Linux, cron otherwise):
+
+```bash
+codecairn schedule install --time 09:00   # every registered knowledge base: fetch, check --all, lint; 0 tokens
+codecairn schedule run                    # run it once now
+codecairn schedule status                 # timer, and each knowledge base's last result
+codecairn schedule uninstall              # removes the timer, its log and its record
+```
+
+It covers every knowledge base in `~/.config/codecairn/config.yml` (knowledge bases you register later are picked up automatically), or only one with `codecairn --root <dir> schedule install`. You get a desktop notification (macOS) only when an entry needs re-checking or lint finds an error; results land in each knowledge base's `.state/` (`last-check.txt`, `schedule-last.json`, `schedule.log`). Add `--distill` to also extract candidate facts from new sessions every day: that calls `claude -p` (model and per-call cap from `distill:` in `codecairn.yml`), which uses your subscription quota or is billed per token on an API account.
 
 The only runtime requirement is `git`. Hooks run in about 10 ms.
 

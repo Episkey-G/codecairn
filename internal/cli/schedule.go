@@ -1,0 +1,168 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/schedule"
+)
+
+// Sys 是 schedule 命令用的系统接口，测试里替换。
+var Sys = schedule.Default
+
+func scheduleCmd(rest []string, root string, env *Env) (int, error) {
+	if len(rest) == 0 {
+		return 0, core.Errorf("用法：schedule install [--time HH:MM] [--distill] [--scheduler …] | status | uninstall | run [--distill]")
+	}
+	sub, rest := rest[0], rest[1:]
+	sys := Sys()
+	switch sub {
+	case "install":
+		a, err := parse(rest, []string{"distill"}, []string{"time", "scheduler"})
+		if err != nil {
+			return 0, err
+		}
+		if root != "" {
+			r, err := core.DiscoverRoot(root, env.Cwd)
+			if err != nil {
+				return 0, err
+			}
+			root = r
+		}
+		targets := schedule.Targets(root)
+		if len(targets) == 0 {
+			return 0, core.Errorf("还没有登记知识库，定时任务不知道巡检哪个：先运行 `%s root <知识库目录>`，或者用 `%s --root <目录> schedule install` 只巡检这一个", env.Prog, env.Prog)
+		}
+		cmd := DefaultCommand()
+		if !strings.HasPrefix(cmd, "/") {
+			return 0, core.Errorf("找不到 codecairn 的绝对路径，定时器启动时会找不到它：先 make install，或把它放进 PATH")
+		}
+		cfg, err := sys.Install(schedule.Options{Scheduler: a.vals["scheduler"], At: a.vals["time"], Distill: a.bools["distill"], Command: cmd, Root: root})
+		if err != nil {
+			return 0, err
+		}
+		env.out(fmt.Sprintf("已安装每日巡检：每天 %s（本地时间），用 %s，写在 %s", cfg.At, cfg.Scheduler, core.Display(cfg.File)))
+		if tz := os.Getenv("TZ"); tz != "" {
+			env.out(fmt.Sprintf("注意：你的 shell 设了 TZ=%s，但 %s 按系统时区理解 %s；两者不同时实际运行时间会错开。", tz, cfg.Scheduler, cfg.At))
+		}
+		env.out("巡检这些知识库：")
+		for _, t := range targets {
+			env.out(fmt.Sprintf("  %s  %s", t.Name, core.Display(t.Root)))
+		}
+		if root == "" {
+			env.out("（按用户配置里的登记，以后新登记的库也会自动加进来）")
+		}
+		env.out("每次做：check --all（fetch 各仓库，0 token，需要复核时弹通知）+ lint（结构体检）")
+		if cfg.Distill {
+			env.out("另外做：distill，会调用 claude -p 抽候选事实（模型和每次上限见各库 codecairn.yml 的 distill 配置）。" +
+				"订阅账号会占用量额度，API 账号按量计费。")
+		} else {
+			env.out("不调模型。要每天顺带抽候选事实，加 --distill 重新安装（会花 token）。")
+		}
+		env.out(fmt.Sprintf("\n现在试跑一次：%s schedule run\n看状态：%s schedule status　卸载：%s schedule uninstall\n定时器的输出写在 %s",
+			env.Prog, env.Prog, env.Prog, core.Display(sys.LogPath())))
+		return 0, nil
+
+	case "status":
+		if _, err := parse(rest, nil, nil); err != nil {
+			return 0, err
+		}
+		cfg, kinds := sys.Load(), sys.Installed()
+		switch {
+		case len(kinds) == 0 && cfg == nil:
+			env.out(fmt.Sprintf("没有安装定时巡检。安装：%s schedule install", env.Prog))
+		case len(kinds) == 0:
+			env.out(fmt.Sprintf("记录里装过（%s），但定时器文件已经不在了：重新运行 %s schedule install", cfg.Scheduler, env.Prog))
+		case cfg == nil:
+			env.out(fmt.Sprintf("系统里有 %s 的定时任务，但没有安装记录：重新运行 %s schedule install 覆盖它", strings.Join(kinds, "、"), env.Prog))
+		default:
+			what := "check --all + lint"
+			if cfg.Distill {
+				what += " + distill"
+			}
+			env.out(fmt.Sprintf("定时巡检：每天 %s，%s（%s），做 %s", cfg.At, cfg.Scheduler, core.Display(cfg.File), what))
+			if len(kinds) > 1 {
+				env.out(fmt.Sprintf("注意：系统里同时有 %s 的任务，会重复跑；运行 %s schedule uninstall 后重新安装", strings.Join(kinds, "、"), env.Prog))
+			}
+			root = cfg.Root
+		}
+		targets := schedule.Targets(root)
+		if len(targets) == 0 {
+			env.out(fmt.Sprintf("还没有登记知识库：%s root <知识库目录>", env.Prog))
+			return 0, nil
+		}
+		env.out("\n各知识库最近一次定时巡检：")
+		for _, t := range targets {
+			ws, err := core.NewWorkspace(t.Root, nil)
+			if err != nil || !core.IsFile(ws.Path(core.ConfigName)) {
+				env.out(fmt.Sprintf("  %s  %s：打不开（路径还对吗？）", t.Name, core.Display(t.Root)))
+				continue
+			}
+			last := schedule.LoadLast(ws)
+			if last == nil {
+				env.out(fmt.Sprintf("  %s  %s：还没跑过", t.Name, core.Display(t.Root)))
+				continue
+			}
+			env.out(fmt.Sprintf("  %s  %s：%s", t.Name, core.Display(t.Root), last.At))
+			for _, s := range []string{last.Check, last.Lint, last.Distill} {
+				if s != "" {
+					env.out("    " + s)
+				}
+			}
+			if last.Error != "" {
+				env.out("    出错：" + last.Error)
+			}
+		}
+		return 0, nil
+
+	case "uninstall":
+		if _, err := parse(rest, nil, nil); err != nil {
+			return 0, err
+		}
+		done, err := sys.Uninstall()
+		if err != nil {
+			return 0, err
+		}
+		if len(done) == 0 {
+			env.out("没有安装定时巡检，不用卸载")
+			return 0, nil
+		}
+		env.out(fmt.Sprintf("已卸载定时巡检（%s），安装记录和定时器日志一并删除。各知识库 state 目录里的巡检结果保留。", strings.Join(done, "、")))
+		return 0, nil
+
+	case "run":
+		a, err := parse(rest, []string{"distill"}, nil)
+		if err != nil {
+			return 0, err
+		}
+		if root != "" {
+			r, err := core.DiscoverRoot(root, env.Cwd)
+			if err != nil {
+				return 0, err
+			}
+			root = r
+		}
+		targets := schedule.Targets(root)
+		if len(targets) == 0 {
+			return 0, core.Errorf("还没有登记知识库：先运行 `%s root <知识库目录>`", env.Prog)
+		}
+		failed := 0
+		for _, t := range targets {
+			env.out(fmt.Sprintf("== %s  %s", t.Name, core.Display(t.Root)))
+			last, err := schedule.RunOne(t.Root, a.bools["distill"], env.Prog, env.out)
+			if err != nil {
+				env.out("  " + err.Error())
+				failed++
+			} else if !last.OK {
+				failed++
+			}
+		}
+		if failed > 0 {
+			return 1, nil
+		}
+		return 0, nil
+	}
+	return 0, core.Errorf("不认识的 schedule 子命令 %s（install、status、uninstall、run）", sub)
+}

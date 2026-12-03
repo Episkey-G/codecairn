@@ -1,0 +1,410 @@
+// Package ui 是 `codecairn ui`：只在本机监听的网页，用来看整个知识库、审候选、看运行状态。
+//
+// 页面和数据都来自同一个二进制：静态文件用 go:embed 打进去，数据由 /api/* 现读知识库目录里的文件，
+// 文件变了通过 /api/events（SSE）通知页面重新拉。不加数据库，不常驻，关掉就没了。
+package ui
+
+import (
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/fresh"
+	"github.com/Episkey-G/codecairn/internal/report"
+)
+
+//go:embed web
+var webFS embed.FS
+
+// Server 持有启动时选中的知识库和登记过的所有知识库。
+type Server struct {
+	Current string // 启动时的知识库根目录
+	addr    string
+}
+
+type wsInfo struct {
+	Name    string   `json:"name"`
+	Root    string   `json:"root"`
+	Match   []string `json:"match"`
+	Current bool     `json:"current"`
+}
+
+func (s *Server) workspaces() []wsInfo {
+	var out []wsInfo
+	seen := map[string]bool{}
+	for _, w := range core.LoadWorkspaces() {
+		seen[w.Root] = true
+		m := make([]string, 0, len(w.Match))
+		for _, d := range w.Match {
+			m = append(m, core.Display(d))
+		}
+		out = append(out, wsInfo{w.Name, w.Root, m, w.Root == s.Current})
+	}
+	if !seen[s.Current] {
+		out = append([]wsInfo{{filepath.Base(s.Current), s.Current, []string{}, true}}, out...)
+	}
+	return out
+}
+
+// open 按请求里的 ws（知识库名）打开知识库；没给或找不到时用启动时的那个。
+func (s *Server) open(r *http.Request) (*core.Workspace, *core.Store, error) {
+	root := s.Current
+	if name := r.URL.Query().Get("ws"); name != "" {
+		for _, w := range s.workspaces() {
+			if w.Name == name {
+				root = w.Root
+			}
+		}
+	}
+	ws, err := core.OpenWorkspace(root, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	return ws, &core.Store{WS: ws}, nil
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, err error) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusInternalServerError)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+// localOnly 只接受本机地址的 Host，挡住 DNS 重绑定；只允许 GET。
+func (s *Server) localOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = r.Host
+		}
+		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "read-only", http.StatusMethodNotAllowed)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Handler 返回整个站点的路由。
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	sub, _ := fs.Sub(webFS, "web")
+	mux.Handle("/", http.FileServer(http.FS(sub)))
+	mux.HandleFunc("/api/workspaces", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.workspaces()) })
+	mux.HandleFunc("/api/overview", s.overview)
+	mux.HandleFunc("/api/entries", s.entries)
+	mux.HandleFunc("/api/entry", s.entry)
+	mux.HandleFunc("/api/inbox", s.inbox)
+	mux.HandleFunc("/api/obs", s.obs)
+	mux.HandleFunc("/api/lint", s.lint)
+	mux.HandleFunc("/api/events", s.events)
+	return s.localOnly(mux)
+}
+
+func freshCounts(es []entryView) map[string]int {
+	c := map[string]int{"FRESH": 0, "TOUCHED": 0, "CHANGED": 0, "GONE": 0, "UNKNOWN": 0}
+	for _, e := range es {
+		c[e.Fresh]++
+	}
+	return c
+}
+
+func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
+	ws, store, err := s.open(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	es, err := entryViews(ws, store, false)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	cs := cards(ws)
+	nCand, nConf := 0, 0
+	for _, c := range cs {
+		for _, it := range c.Items {
+			nCand++
+			if it.Conflict {
+				nConf++
+			}
+		}
+	}
+	runs, _, _ := distillRuns(ws)
+	var lastRun time.Time
+	if len(runs) > 0 {
+		lastRun, _ = parseTime(runs[0].Time)
+	}
+	writeJSON(w, map[string]any{
+		"root": core.Display(ws.Root), "entries": len(es), "fresh": freshCounts(es),
+		"candidates": nCand, "conflicts": nConf, "proposals": len(proposals(ws)),
+		"captured": pendingCaptures(ws, lastRun), "last_distill": runs, "checked_at": fresh.LoadStatus(ws).CheckedAt,
+		"queue": queue(es, cs),
+	})
+}
+
+func queue(es []entryView, cs []cardView) []map[string]string {
+	q := []map[string]string{}
+	for _, e := range es {
+		if e.Fresh == "CHANGED" || e.Fresh == "GONE" {
+			q = append(q, map[string]string{"kind": "review", "title": e.Title, "id": e.ID, "pack": e.Pack})
+		}
+	}
+	for _, c := range cs {
+		for i, it := range c.Items {
+			if it.Conflict {
+				q = append(q, map[string]string{"kind": "conflict", "title": it.Claim, "id": fmt.Sprintf("%s#%d", c.File, i)})
+			}
+		}
+	}
+	for _, e := range es {
+		if e.Status == "draft" {
+			q = append(q, map[string]string{"kind": "draft", "title": e.Title, "id": e.ID, "pack": e.Pack})
+		}
+	}
+	return q
+}
+
+func (s *Server) entries(w http.ResponseWriter, r *http.Request) {
+	ws, store, err := s.open(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	es, err := entryViews(ws, store, true)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, es)
+}
+
+func (s *Server) entry(w http.ResponseWriter, r *http.Request) {
+	ws, store, err := s.open(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	es, err := entryViews(ws, store, true)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	id, pack := r.URL.Query().Get("id"), r.URL.Query().Get("pack")
+	for _, e := range es {
+		if e.ID == id && (pack == "" || e.Pack == pack) {
+			writeJSON(w, e)
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
+	ws, _, err := s.open(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"cards": cards(ws), "proposals": proposals(ws)})
+}
+
+func (s *Server) obs(w http.ResponseWriter, r *http.Request) {
+	ws, store, err := s.open(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	runs, daily, tokens := distillRuns(ws)
+	days := make([]map[string]any, 0, 14)
+	now := time.Now()
+	for i := 13; i >= 0; i-- {
+		d := now.AddDate(0, 0, -i).Format("2006-01-02")
+		days = append(days, map[string]any{"day": d, "cost_usd": daily[d]})
+	}
+	es, _ := entryViews(ws, store, false)
+	titles := map[string]string{}
+	for _, e := range es {
+		titles[e.ID] = e.Title
+	}
+	stats := report.Stats(routeEvents(ws))
+	sort.Slice(stats, func(i, j int) bool { return stats[i].Hinted > stats[j].Hinted })
+	writeJSON(w, map[string]any{
+		"hourly": hourly(ws, now), "route": tail(ws.State("route-log.jsonl"), 200),
+		"errors": tail(ws.State("hook-errors.jsonl"), 50), "runs": runs, "daily_cost": days,
+		"has_tokens": tokens, "efficacy": stats, "titles": titles,
+		"budget_per_call": ws.Settings.Distill.BudgetPerCall, "model": ws.Settings.Distill.Model,
+	})
+}
+
+// lint 是 0 token 的结构体检：过期、草稿、没有触发词、从没被提示过、Agent 自己去读却没被提示（路由漏了）、
+// 被作用域拦下的命中、和现有条目冲突的候选。
+func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
+	ws, store, err := s.open(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	es, err := entryViews(ws, store, false)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	type finding struct {
+		Kind   string `json:"kind"`
+		ID     string `json:"id"`
+		Title  string `json:"title"`
+		Detail string `json:"detail"`
+	}
+	out := []finding{}
+	organic := map[string]int{}
+	for _, st := range report.Stats(routeEvents(ws)) {
+		organic[st.ID] = st.Organic
+	}
+	for _, e := range es {
+		switch {
+		case e.Fresh == "CHANGED" || e.Fresh == "GONE":
+			out = append(out, finding{"stale", e.ID, e.Title, "锚定的代码变了，需要复核"})
+		case e.Status == "draft":
+			out = append(out, finding{"draft", e.ID, e.Title, "草稿，还没核实"})
+		}
+		if len(e.Triggers) == 0 {
+			out = append(out, finding{"no-triggers", e.ID, e.Title, "没有触发词，只能靠读写文件触发"})
+		}
+		if organic[e.ID] > 0 {
+			out = append(out, finding{"missed", e.ID, e.Title, fmt.Sprintf("Agent 自己打开了 %d 次但没被提示：路由漏了，补触发词", organic[e.ID])})
+		}
+		if e.Hinted == 0 && organic[e.ID] == 0 && e.Status != "draft" {
+			out = append(out, finding{"unused", e.ID, e.Title, "从没被提示或打开过"})
+		}
+	}
+	blocked := map[string]int{}
+	eachJSON(ws.State("route-log.jsonl"), func(d map[string]any) {
+		if m, ok := d["out_of_scope"].(map[string]any); ok {
+			for id := range m {
+				blocked[id]++
+			}
+		}
+	})
+	for _, e := range es {
+		if n := blocked[e.ID]; n > 0 {
+			out = append(out, finding{"blocked", e.ID, e.Title, fmt.Sprintf("在锚定仓库之外被命中 %d 次，按作用域没有提示；如果它是通用知识，可以标 scope: global", n)})
+		}
+	}
+	for _, c := range cards(ws) {
+		for _, it := range c.Items {
+			if it.Conflict {
+				out = append(out, finding{"conflict", it.Target, it.Claim, "候选和现有条目冲突，来自 " + c.File})
+			}
+		}
+	}
+	writeJSON(w, out)
+}
+
+// stamp 是知识库里会变的东西的最新修改时间：条目、候选卡、提议、state 下的文件。
+func stamp(ws *core.Workspace) int64 {
+	var latest int64
+	for _, dir := range []string{ws.PacksDir(), ws.InboxDir(), ws.StateDir()} {
+		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() && strings.HasPrefix(d.Name(), ".") && p != dir {
+				return filepath.SkipDir
+			}
+			if info, err := d.Info(); err == nil && info.ModTime().UnixNano() > latest {
+				latest = info.ModTime().UnixNano()
+			}
+			return nil
+		})
+	}
+	return latest
+}
+
+// events 是 SSE：每 1.5 秒看一次文件有没有变，变了就推一条 change，页面收到后重新拉数据。
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	ws, _, err := s.open(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "no streaming", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	last := stamp(ws)
+	fmt.Fprintf(w, "event: ready\ndata: %d\n\n", last)
+	fl.Flush()
+	tick := time.NewTicker(1500 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-tick.C:
+			if now := stamp(ws); now != last {
+				last = now
+				fmt.Fprintf(w, "event: change\ndata: %d\n\n", now)
+				fl.Flush()
+			}
+		}
+	}
+}
+
+// Listen 在 127.0.0.1 上监听；port 为 0 时先试 7878，被占用就随便挑一个。
+func Listen(port int) (net.Listener, error) {
+	if port == 0 {
+		if l, err := net.Listen("tcp", "127.0.0.1:7878"); err == nil {
+			return l, nil
+		}
+	}
+	return net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+}
+
+// Serve 启动服务，阻塞到出错。
+func Serve(l net.Listener, current string) error {
+	s := &Server{Current: current, addr: l.Addr().String()}
+	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	return srv.Serve(l)
+}
+
+// OpenBrowser 尽量用系统浏览器打开地址；失败时调用方会把地址打出来。
+var OpenBrowser = func(url string) error {
+	var cmd string
+	switch {
+	case fileExists("/usr/bin/open"):
+		cmd = "/usr/bin/open"
+	case fileExists("/usr/bin/xdg-open"):
+		cmd = "/usr/bin/xdg-open"
+	default:
+		return fmt.Errorf("no opener")
+	}
+	p, err := os.StartProcess(cmd, []string{cmd, url}, &os.ProcAttr{Files: []*os.File{nil, nil, nil}})
+	if err != nil {
+		return err
+	}
+	return p.Release()
+}
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }

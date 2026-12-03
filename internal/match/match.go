@@ -37,6 +37,39 @@ type Entry struct {
 	Triggers  []string   `json:"triggers"`
 	Symptoms  []string   `json:"symptoms"`
 	CodePaths []CodePath `json:"code_paths"`
+	// Scope 为 "global" 时在本库匹配的所有目录都提示；默认按锚定的仓库限定范围。
+	Scope string `json:"scope,omitempty"`
+}
+
+// InScope 判断条目在当前目录下该不该参与按提问的匹配：
+//   - scope: global，或没有锚点的条目：总是参与（选库这一层已经按目录隔离过）；
+//   - 有锚点的条目：只在 cwd 落在某个锚定仓库的本地目录里时参与；
+//   - cwd 未知时参与（和以前一样）。
+//
+// repos 是仓库名 → 本地路径（repos.conf / codecairn.yml 的登记）；没登记本地路径的仓库永远不算匹配。
+// cwd 和 repos 里的路径由调用方先转成真实路径（core.RealPath），这里只比前缀。
+func InScope(e *Entry, cwd string, repos map[string]string) bool {
+	if e.Scope == "global" || len(e.CodePaths) == 0 || cwd == "" {
+		return true
+	}
+	for _, cp := range e.CodePaths {
+		if local := strings.TrimRight(repos[cp.Repo], "/"); local != "" && (cwd == local || strings.HasPrefix(cwd, local+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// SplitByScope 把条目分成当前目录下参与匹配的和范围外的。
+func SplitByScope(entries []*Entry, cwd string, repos map[string]string) (in, out []*Entry) {
+	for _, e := range entries {
+		if InScope(e, cwd, repos) {
+			in = append(in, e)
+		} else {
+			out = append(out, e)
+		}
+	}
+	return in, out
 }
 
 // Hit 是一次文本匹配的结果。
