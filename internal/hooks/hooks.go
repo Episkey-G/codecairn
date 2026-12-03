@@ -1,6 +1,7 @@
 // Package hooks 处理 hook 事件：事件 → 要注入的文本（或空）。
 //
-// 热路径：只读预编译的 route.json 和 freshness.json，不跑 git、不调模型。
+// 热路径（prompt、tool）：只读预编译的 route.json 和 freshness.json，不跑 git、不调模型。
+// session 是例外：它在异步 hook 里跑 git fetch 和增量巡检，不在热路径上。
 // 任何错误都不能挡住用户的会话（fail-open）；失败原因记进账本 hook-errors.jsonl。
 package hooks
 
@@ -200,6 +201,21 @@ func onStop(ws *core.Workspace, ev *agent.Event) string {
 	return ""
 }
 
+// onSession 是会话开始时的后台增量巡检（异步 hook，不注入内容）：只看当前项目相关的仓库，
+// 同一仓库最近拉过就不再拉，结果合并进 freshness.json，这个会话后面的提示就是最新状态。
+func onSession(ws *core.Workspace, ev *agent.Event) string {
+	res, err := fresh.SessionCheck(ws, &core.Store{WS: ws}, ev.Cwd, ws.Settings.Fresh.SessionFetchMinutes, time.Now())
+	rec := map[string]any{"time": ledger.UTC(), "session_id": ev.SessionID, "cwd": ev.Cwd}
+	if res != nil {
+		rec["repos"], rec["fetched"], rec["skipped"], rec["entries"], rec["reason"] = res.Repos, res.Fetched, res.Skipped, res.Entries, res.Reason
+	}
+	if err != nil {
+		rec["error"] = err.Error()
+	}
+	ledger.Append(ws, "session-check.jsonl", rec)
+	return ""
+}
+
 // onInstructions 记录每次 CLAUDE.md / 规则文件的加载，用来看路径规则有没有命中。只做观测。
 func onInstructions(ws *core.Workspace, ev *agent.Event) string {
 	rec := map[string]any{}
@@ -234,7 +250,7 @@ func withBlocked(extra map[string]any, blocked map[string]float64) map[string]an
 }
 
 var handlers = map[string]func(*core.Workspace, *agent.Event) string{
-	"prompt": onPrompt, "tool": onTool, "stop": onStop, "instructions": onInstructions,
+	"prompt": onPrompt, "tool": onTool, "stop": onStop, "instructions": onInstructions, "session": onSession,
 }
 
 // Run 是 hook 入口：读 stdin、处理、写 stdout。任何错误都静默（记进账本），调用方以退出码 0 结束。

@@ -83,3 +83,43 @@ func TestConfirmRejectsEntryEditedAfterProposal(t *testing.T) {
 		t.Fatalf("n=%d %v", n, out)
 	}
 }
+
+func TestAgentVerifyWritesJournal(t *testing.T) {
+	ws, st, e := setup(t)
+	if _, err := proposal.AgentVerify(ws, st, "e", ""); err == nil {
+		t.Fatal("没写复核结论要拒绝")
+	}
+	msg, err := proposal.AgentVerify(ws, st, "e", "读了 1 个提交，只加了注释，说法都还成立")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(msg, "log.md") {
+		t.Fatal(msg)
+	}
+	log := tk.ReadFile(t, ws.Path("log.md"))
+	if !strings.HasPrefix(log, "# 知识库日志") || !strings.Contains(log, "] verify | e | agent\n\n读了 1 个提交") || !strings.Contains(log, "提交：svc ") {
+		t.Fatal(log)
+	}
+	if text := tk.ReadFile(t, e.Path); !strings.Contains(text, "verified_by: agent") {
+		t.Fatal(text)
+	}
+	// 再核实一次：追加，不重写开头
+	if _, err := proposal.AgentVerify(ws, st, "e", "第二次"); err != nil {
+		t.Fatal(err)
+	}
+	log = tk.ReadFile(t, ws.Path("log.md"))
+	if strings.Count(log, "# 知识库日志") != 1 || strings.Count(log, "] verify | e | agent") != 2 {
+		t.Fatal(log)
+	}
+}
+
+func TestJournalCanBeDisabled(t *testing.T) {
+	ws, st, _ := setup(t)
+	ws.Settings.LogFile = "-"
+	if _, err := proposal.AgentVerify(ws, st, "e", "结论"); err != nil {
+		t.Fatal(err)
+	}
+	if core.IsFile(ws.Path("log.md")) {
+		t.Fatal("log_file: - 时不写日志")
+	}
+}

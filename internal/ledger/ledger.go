@@ -6,6 +6,7 @@ package ledger
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -111,3 +112,42 @@ func ReadMark(ws *core.Workspace, name string) string {
 
 // OpensTrackedSince 是开始记录“打开条目”的标记名。
 const OpensTrackedSince = "opens-tracked-since"
+
+// journalHead 是 log.md 新建时的开头。
+const journalHead = `# 知识库日志
+
+只追加，进 git。每条一个二级标题：` + "`## [日期] 动作 | 条目 | 谁`" + `，下面一行是说明。
+看最近几条：` + "`grep \"^## \\[\" log.md | tail -5`" + `。由 codecairn 自动追加，不要改旧的记录。
+`
+
+// Journal 往知识库根目录的 log.md（settings.log_file）追加一条记录。
+// 和 state 下的 jsonl 不同，它进 git：多人共用知识库时，谁在哪天核实了什么、结论是什么，拉下来就能看到。
+// 写失败不报错：日志不能挡住核实本身。
+func Journal(ws *core.Workspace, date, action, id, who, note string) {
+	name := ws.Settings.LogFile
+	if name == "" || name == "-" {
+		return
+	}
+	p := ws.Path(name)
+	head := ""
+	if _, err := os.Stat(p); err != nil {
+		head = journalHead
+	}
+	if date == "" {
+		date = time.Now().Format("2006-01-02")
+	}
+	line := fmt.Sprintf("\n## [%s] %s | %s", date, action, id)
+	if who != "" {
+		line += " | " + who
+	}
+	line += "\n"
+	if note = strings.TrimSpace(note); note != "" {
+		line += "\n" + strings.ReplaceAll(note, "\n## ", "\n### ") + "\n"
+	}
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.WriteString(head + line)
+}

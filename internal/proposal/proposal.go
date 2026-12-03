@@ -116,7 +116,8 @@ func AgentVerify(ws *core.Workspace, store *core.Store, id, note string) (string
 	_ = os.Remove(path(ws, e.ID))
 	ledger.Append(ws, "stamp-log.jsonl", map[string]any{"time": ledger.UTC(), "id": e.ID, "heads": pairs,
 		"proposer": sessionID(), "note": note, "by": "agent", "entry_sha256": fileSHA(e.Path)})
-	out := []string{"已核实 " + e.ID + "（Agent 复核，记入 stamp-log）："}
+	ledger.Journal(ws, "", "verify", e.ID, "agent", note+"\n\n"+rangeLine(heads))
+	out := []string{"已核实 " + e.ID + "（Agent 复核，记入 stamp-log 和 " + ws.Settings.LogFile + "）："}
 	for _, m := range msgs {
 		out = append(out, "  "+m)
 	}
@@ -331,8 +332,28 @@ func Confirm(ws *core.Workspace, store *core.Store, ids []string, ask func(strin
 		_ = os.Remove(path(ws, e.ID))
 		ledger.Append(ws, "stamp-log.jsonl", map[string]any{"time": ledger.UTC(), "id": e.ID, "heads": p.Heads,
 			"proposer": p.Proposer, "note": p.Note, "by": by})
+		ledger.Journal(ws, today, "verify", e.ID, by, p.Note+"\n\n"+rangeLine(heads))
 		out(fmt.Sprintf("✓ 已核实 %s\n", e.ID))
 		done++
 	}
 	return done, nil
+}
+
+// rangeLine 是日志里的一行提交范围：仓库 旧..新。
+func rangeLine(h fresh.Heads) string {
+	var parts []string
+	for _, r := range h.Repos {
+		parts = append(parts, fmt.Sprintf("%s %s..%s", r, short(h.By[r].Old), short(h.By[r].New)))
+	}
+	return "提交：" + strings.Join(parts, "，")
+}
+
+func short(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	if sha == "" {
+		return "?"
+	}
+	return sha
 }

@@ -32,5 +32,7 @@ fi
 if [ -z "$BIN" ]; then
   exit 0
 fi
+# session-check：会话开始时的后台增量巡检（异步 hook，会 git fetch，不注入内容）
+[ "$kind" = "session-check" ] && kind="session"
 "$BIN" hook "$kind" || true
 exit 0
