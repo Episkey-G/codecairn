@@ -15,8 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        # go.mod 声明的最低版本，以及最新稳定版
-        go: ["1.22", "stable"]
+        # go.mod 声明的最低版本，以及最新稳定版。最低 1.24：更早的链接器不写 Mach-O LC_UUID，macOS 26 上用到网络的二进制（codecairn ui）启动即被 dyld 拒绝
+        go: ["1.24", "stable"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
