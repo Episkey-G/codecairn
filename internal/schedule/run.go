@@ -1,0 +1,156 @@
+package schedule
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/distill"
+	"github.com/Episkey-G/codecairn/internal/fresh"
+	"github.com/Episkey-G/codecairn/internal/lint"
+)
+
+// Target 是一次巡检要处理的知识库。
+type Target struct{ Name, Root string }
+
+// Targets 是要巡检的知识库：给了 root 就只有它；否则是用户配置里登记的全部（按真实路径去重）。
+func Targets(root string) []Target {
+	if root != "" {
+		return []Target{{Name: filepath.Base(root), Root: core.RealPath(root)}}
+	}
+	var out []Target
+	for _, w := range core.LoadWorkspaces() {
+		out = append(out, Target{w.Name, w.Root})
+	}
+	return out
+}
+
+// LockTTL 之内上一次巡检的锁还在，就跳过这次（上次还没跑完，或刚手动跑过）；超过就当它崩了，接着跑。
+const LockTTL = time.Hour
+
+// Last 是一个知识库最近一次定时巡检的结果，写在它的 state/schedule-last.json。
+type Last struct {
+	At      string `json:"at"`
+	OK      bool   `json:"ok"`
+	Check   string `json:"check,omitempty"`
+	Lint    string `json:"lint,omitempty"`
+	Distill string `json:"distill,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// LoadLast 读一个知识库最近一次定时巡检的结果；没有时返回 nil。
+func LoadLast(ws *core.Workspace) *Last {
+	b, err := os.ReadFile(ws.State("schedule-last.json"))
+	if err != nil {
+		return nil
+	}
+	var l Last
+	if json.Unmarshal(b, &l) != nil {
+		return nil
+	}
+	return &l
+}
+
+// RunOne 巡检一个知识库：check --all（会 fetch，0 token）→ lint → 开了 distill 才调模型。
+// 每一步失败都记下来接着做下一步；结果写进该库的 state/schedule-last.json，并追加一行到 state/schedule.log。
+func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last, error) {
+	ws, err := core.NewWorkspace(root, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !core.IsFile(filepath.Join(root, core.ConfigName)) {
+		return nil, core.Errorf("%s 里没有 %s，不像一个知识库（用户配置里登记的路径还对吗？）", root, core.ConfigName)
+	}
+	if err := os.MkdirAll(ws.StateDir(), 0o755); err != nil {
+		return nil, err
+	}
+	release, held := lock(ws.State("schedule.lock"))
+	if held {
+		return nil, core.Errorf("上一次巡检还没结束（%s 不到 %v），这次跳过", core.Display(ws.State("schedule.lock")), LockTTL)
+	}
+	defer release()
+
+	store := &core.Store{WS: ws}
+	last := &Last{At: time.Now().Format(time.RFC3339), OK: true}
+	var errs []string
+
+	report, _, err := fresh.CheckAll(ws, store, true, true, prog)
+	if err != nil {
+		errs = append(errs, "check："+err.Error())
+	} else {
+		last.Check = strings.SplitN(report, "\n", 2)[0]
+		out(last.Check)
+	}
+
+	fs, err := lint.Run(ws, store)
+	if err != nil {
+		errs = append(errs, "lint："+err.Error())
+	} else {
+		last.Lint = lint.Summary(fs)
+		out(last.Lint)
+		for _, f := range fs {
+			out("  " + f.String())
+		}
+		if n := lint.Errors(fs); n > 0 {
+			fresh.Notify(fmt.Sprintf("%s 体检：%d 个错误", prog, n), fmt.Sprintf("运行 %s --root %s lint 查看", prog, core.Display(root)))
+		}
+	}
+
+	if withDistill {
+		if distill.ClaudeBin() == "" {
+			errs = append(errs, "distill：找不到 claude 命令，跳过")
+		} else {
+			n, err := distill.New(ws, store, nil).Run("", 0, false, true, out, prog)
+			if err != nil {
+				errs = append(errs, "distill："+err.Error())
+			} else {
+				last.Distill = fmt.Sprintf("distill：处理了 %d 个来源", n)
+				out(last.Distill)
+			}
+		}
+	}
+
+	if len(errs) > 0 {
+		last.OK, last.Error = false, strings.Join(errs, "；")
+		out(last.Error)
+	}
+	b, _ := json.MarshalIndent(last, "", "  ")
+	_ = os.WriteFile(ws.State("schedule-last.json"), append(b, '\n'), 0o644)
+	line := fmt.Sprintf("%s %s", last.At, last.Check)
+	if last.Lint != "" {
+		line += " | " + last.Lint
+	}
+	if last.Distill != "" {
+		line += " | " + last.Distill
+	}
+	if last.Error != "" {
+		line += " | 出错：" + last.Error
+	}
+	if f, err := os.OpenFile(ws.State("schedule.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		fmt.Fprintln(f, line)
+		f.Close()
+	}
+	return last, nil
+}
+
+// lock 用独占创建文件做锁；文件超过 LockTTL 就当作上次崩了没清掉，接管。
+func lock(path string) (release func(), held bool) {
+	for i := 0; i < 2; i++ {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			fmt.Fprintf(f, "%d %s\n", os.Getpid(), time.Now().Format(time.RFC3339))
+			f.Close()
+			return func() { _ = os.Remove(path) }, false
+		}
+		fi, serr := os.Stat(path)
+		if serr != nil || time.Since(fi.ModTime()) < LockTTL {
+			return func() {}, true
+		}
+		_ = os.Remove(path)
+	}
+	return func() {}, true
+}

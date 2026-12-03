@@ -1,0 +1,99 @@
+package lint
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/index"
+	"github.com/Episkey-G/codecairn/internal/testkit"
+)
+
+const good = `
+---
+title: 好条目
+kind: pitfall
+type: ref
+status: verified
+triggers: [签名]
+anchors:
+  - repo: svc
+    paths: [app/**]
+    verified: abc123
+supersedes: [old-one]
+---
+> **速览**：见 [另一条](other.md)。
+`
+
+func TestCleanKBHasNoFindings(t *testing.T) {
+	root := testkit.MakeKB(t, t.TempDir(), map[string]string{"svc": "/tmp/svc"}, map[testkit.PackKey]string{
+		{Pack: "demo", ID: "good"}:    good,
+		{Pack: "demo", ID: "other"}:   "---\ntitle: 另一条\ntype: ref\nkind: fact\ntriggers: [x]\n---\n正文\n",
+		{Pack: "demo", ID: "old-one"}: "---\ntitle: 旧的\ntype: ref\nkind: fact\nstatus: superseded\ntriggers: [y]\n---\n",
+	}, "")
+	ws, store := testkit.Open(t, root)
+	if _, err := index.WriteIndexes(store); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := Run(ws, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 0 {
+		t.Fatalf("干净的知识库不该有问题：%v", fs)
+	}
+	if !strings.Contains(Summary(fs), "没有问题") {
+		t.Fatal(Summary(fs))
+	}
+}
+
+func TestFindsStructuralProblems(t *testing.T) {
+	root := testkit.MakeKB(t, t.TempDir(), map[string]string{"svc": "/tmp/svc"}, map[testkit.PackKey]string{
+		{Pack: "demo", ID: "good"}:   strings.Replace(good, "repo: svc", "repo: nosuch", 1),
+		{Pack: "demo", ID: "orphan"}: "---\ntitle: 孤儿\n---\n```\n[不算](missing-in-fence.md)\n```\n",
+		{Pack: "b", ID: "orphan"}:    "---\ntitle: 重复\ntriggers: [z]\n---\n",
+	}, "", "demo", "b")
+	ws, store := testkit.Open(t, root)
+	fs, err := Run(ws, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := ""
+	for _, f := range fs {
+		all += f.String() + "\n"
+	}
+	for _, want := range []string{
+		"错误 orphan：id 在 b、demo 几个包里重复",
+		"错误 demo/good：anchors 里的仓库 nosuch 没在仓库登记里",
+		"错误 demo/good：链接 other.md 指向的文件不存在",
+		"提醒 demo/good：supersedes 里的 old-one 不存在",
+		"提醒 demo/orphan：没有 triggers、symptoms，也没有 anchors.paths",
+		"提醒 demo/SKILL.md：目录和条目对不上",
+		"提醒 demo/orphan：type: \"\"、kind: \"\" 落不进",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("缺少 %q，实际：\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "missing-in-fence") {
+		t.Error("代码块里的链接不该检查")
+	}
+	if Errors(fs) != 3 {
+		t.Errorf("错误数 %d，实际：\n%s", Errors(fs), all)
+	}
+	if fs[0].Level != Error {
+		t.Error("错误要排在提醒前面")
+	}
+}
+
+func TestPackWithoutSkill(t *testing.T) {
+	root := testkit.MakeKB(t, t.TempDir(), nil, nil, "")
+	testkit.WriteFile(t, filepath.Join(root, "packs", "loose", "references", "a.md"), "---\ntitle: a\ntriggers: [a]\n---\n")
+	ws, store := testkit.Open(t, root)
+	fs, _ := Run(ws, store)
+	if len(fs) == 0 || fs[0].Where != "loose" || !strings.Contains(fs[0].Msg, "没有 SKILL.md") {
+		t.Fatalf("%v", fs)
+	}
+	_ = core.ConfigName
+}
