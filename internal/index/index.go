@@ -175,9 +175,17 @@ func Records(store *core.Store) ([]*match.Entry, error) {
 			sym = []string{}
 		}
 		out = append(out, &match.Entry{ID: e.ID, Pack: e.Pack, Title: e.Title(), Type: strPtr(e.Get("type")),
-			Kind: strPtr(e.Get("kind")), Triggers: trig, Symptoms: sym, CodePaths: cps})
+			Kind: strPtr(e.Get("kind")), Triggers: trig, Symptoms: sym, CodePaths: cps, Scope: scopeOf(e)})
 	}
 	return out, nil
+}
+
+// scopeOf 读条目 frontmatter 的 scope；只认 global，其他值当成默认（按锚点限定）。
+func scopeOf(e *core.Entry) string {
+	if v, _ := core.Str(e.Get("scope")); strings.TrimSpace(v) == "global" {
+		return "global"
+	}
+	return ""
 }
 
 // WriteRoute 生成 state/route.json（原子替换：hook 可能同时在读）。

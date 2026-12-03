@@ -31,6 +31,7 @@ codecairn --root examples/kb find "想加一个新的 hook 事件"   # model-fre
 codecairn --root examples/kb brief codecairn:internal/match
 codecairn --root examples/kb review --repo codecairn     # your uncommitted changes → invariants checklist
 codecairn --root examples/kb eval                        # offline routing replay
+codecairn --root examples/kb ui                          # local web page: browse, review queue, observability
 ```
 
 ## What an entry looks like
@@ -79,6 +80,10 @@ codecairn distill                cheap-model extraction of candidate facts into 
 codecairn inbox                  review candidates
 codecairn report                 how sessions used the knowledge, and hint efficacy: hinted → opened,
                                  hinted but never opened (noisy triggers), opened without a hint (routing gaps)
+codecairn ui [--port N]          local read-only web page (127.0.0.1 only, embedded in the binary): overview,
+                                 candidates to verify, entries with anchors and backlinks, a model-free lint
+                                 page, and observability (routing log incl. out-of-scope hits, distill cost,
+                                 hint efficacy). Refreshes live when files change; switches between workspaces
 ```
 
 ## Install and start a knowledge base
@@ -91,10 +96,24 @@ codecairn init ~/team-kb --pack payments       # config, repo registry, first pa
 echo "payments-api = ~/code/payments-api" >> ~/team-kb/repos.conf
 codecairn --root ~/team-kb new payments/refund-idempotency \
     --kind pitfall --repo payments-api --path internal/refund/**   # entry template, `verified` filled in
-codecairn root ~/team-kb                       # default knowledge base for hooks
 codecairn install                              # link packs into agent skill dirs
 codecairn hooks --print                        # paste into your project's .claude/settings.local.json
 ```
+
+Tell codecairn which knowledge base belongs to which directories in `~/.config/codecairn/config.yml`. Hooks pick the knowledge base by the session's directory (longest match wins), so work and personal knowledge never mix:
+
+```yaml
+workspaces:
+  - name: work
+    root: ~/team-kb
+    match: [~/code/]
+  - name: personal
+    root: ~/notes/kb
+    match: [~/side-projects/]
+fallback: none          # a directory no knowledge base matches gets no hints
+```
+
+Inside a knowledge base, an entry anchored to repos is only hinted from prompts when you work inside one of those repos; mark it `scope: global` to hint it everywhere the knowledge base applies. A single `root: ~/team-kb` line (what `codecairn root` writes) still works and acts as the fallback.
 
 The only runtime requirement is `git`. Hooks run in about 10 ms.
 

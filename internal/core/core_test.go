@@ -149,3 +149,48 @@ func TestWorkspaceSettingsAndRootDiscovery(t *testing.T) {
 		t.Error("should fail outside a kb")
 	}
 }
+
+func TestUserConfigResolve(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv(core.EnvRoot, "")
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	path := filepath.Join(cfg, "codecairn", "config.yml")
+	base := t.TempDir()
+	work, personal, nested := filepath.Join(base, "work"), filepath.Join(base, "me"), filepath.Join(base, "work", "special")
+	for _, d := range []string{work, personal, nested, filepath.Join(base, "kb1"), filepath.Join(base, "kb2"), filepath.Join(base, "kb3")} {
+		_ = os.MkdirAll(d, 0o755)
+	}
+	tk.WriteFile(t, path, "workspaces:\n"+
+		"  - name: work\n    root: "+filepath.Join(base, "kb1")+"\n    match: ["+work+"]\n"+
+		"  - name: special\n    root: "+filepath.Join(base, "kb3")+"\n    match: ["+nested+"]\n"+
+		"  - name: me\n    root: "+filepath.Join(base, "kb2")+"\n    match: "+personal+"\n"+
+		"fallback: none\n")
+	uc := core.LoadUserConfig()
+	cases := map[string]string{
+		filepath.Join(work, "svc"):       "work",
+		filepath.Join(nested, "a"):       "special",
+		personal:                         "me",
+		filepath.Join(base, "workshop"):  "",
+		filepath.Join(base, "elsewhere"): "",
+	}
+	for dir, want := range cases {
+		ref, _, ok := uc.Resolve(dir)
+		if (want == "") == ok || (ok && ref.Name != want) {
+			t.Errorf("%s: got %q ok=%v, want %q", dir, ref.Name, ok, want)
+		}
+	}
+	if _, err := core.DiscoverRoot("", filepath.Join(base, "elsewhere")); err == nil {
+		t.Error("fallback none should not find a KB")
+	}
+	if got, _ := core.DiscoverRoot("", filepath.Join(work, "svc")); got != core.RealPath(filepath.Join(base, "kb1")) {
+		t.Errorf("match: %s", got)
+	}
+	// 旧写法：只有 root，当成 fallback，行为和以前一样
+	tk.WriteFile(t, path, "root: "+filepath.Join(base, "kb2")+"\n")
+	if got, _ := core.DiscoverRoot("", filepath.Join(base, "elsewhere")); got != core.RealPath(filepath.Join(base, "kb2")) {
+		t.Errorf("legacy root: %s", got)
+	}
+	if ws := core.LoadWorkspaces(); len(ws) != 1 || ws[0].Name != "default" {
+		t.Errorf("legacy workspaces: %+v", ws)
+	}
+}
