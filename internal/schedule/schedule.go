@@ -48,9 +48,9 @@ type Sys struct {
 	XDG [][2]string
 }
 
-// env 是写进定时任务的环境变量。
+// env 是写进定时任务的环境变量。HOME 也写上：用户配置里的 ~ 要按安装者的家目录展开。
 func (s *Sys) env() [][2]string {
-	return append([][2]string{{"PATH", s.Path}}, s.XDG...)
+	return append([][2]string{{"PATH", s.Path}, {"HOME", s.Home}}, s.XDG...)
 }
 
 // Default 返回真实系统。
@@ -298,6 +298,10 @@ func (s *Sys) remove(kind string) error {
 			return err
 		}
 		if next := stripRegion(cur); next != cur {
+			if strings.TrimSpace(next) == "" { // 只剩我们的区段：整份删掉，不留空的 crontab
+				_, err := s.Run("", "crontab", "-r")
+				return err
+			}
 			if out, err := s.Run(next, "crontab", "-"); err != nil {
 				return core.Errorf("写 crontab 失败：%s", strings.TrimSpace(out))
 			}

@@ -48,6 +48,9 @@ func (f *fake) sys(t *testing.T, goos string) *Sys {
 			case call == "crontab -":
 				f.cron = input
 				return "", nil
+			case call == "crontab -r":
+				f.cron = ""
+				return "", nil
 			case strings.HasPrefix(call, "launchctl bootstrap") && f.failBoot:
 				return "Bootstrap failed: 5: Input/output error", errors.New("exit 5")
 			}
@@ -199,7 +202,7 @@ func TestCronKeepsOtherLines(t *testing.T) {
 	if strings.Count(f.cron, CronBegin) != 1 || !strings.HasPrefix(f.cron, "MAILTO=me\n0 * * * * /usr/bin/backup\n") {
 		t.Fatalf("%q", f.cron)
 	}
-	if !strings.Contains(f.cron, "30 8 * * * PATH='/usr/bin:/bin:/opt/homebrew/bin' XDG_CONFIG_HOME='/cfg dir' '/home/u/.local/bin/codecairn' 'schedule' 'run' >> '") {
+	if !strings.Contains(f.cron, "30 8 * * * PATH='/usr/bin:/bin:/opt/homebrew/bin' HOME='"+s.Home+"' XDG_CONFIG_HOME='/cfg dir' '/home/u/.local/bin/codecairn' 'schedule' 'run' >> '") {
 		t.Fatalf("%q", f.cron)
 	}
 	if _, err := s.Uninstall(); err != nil {
@@ -219,6 +222,9 @@ func TestCronEscapesPercent(t *testing.T) {
 	}
 	if !strings.Contains(f.cron, `/opt/100\%/bin`) {
 		t.Fatalf("%q", f.cron)
+	}
+	if _, err := s.Uninstall(); err != nil || f.cron != "" || !strings.Contains(strings.Join(f.calls, "\n"), "crontab -r") {
+		t.Fatalf("只有我们的区段时整份删掉：%q %v", f.cron, err)
 	}
 }
 
