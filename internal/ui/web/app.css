@@ -223,3 +223,5 @@ h4 .cnt{margin-left:0}
 .ro{font-size:12px;color:var(--mute);display:flex;gap:6px;align-items:center}
 .logo{flex:none}.ws>div:last-child{min-width:0;flex:1}.ws small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
 .nav .cnt:empty{display:none}@media(max-width:760px){.nav a{flex:none;gap:6px}.nav a .cnt{margin-left:2px}}
+.btn.arm{background:var(--bad);border-color:var(--bad);color:#fff}.bar .btn{flex:none}
+.btn.pri.arm,.btn.arm{background:var(--bad);border-color:var(--bad);color:#fff}.toast{bottom:84px}

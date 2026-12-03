@@ -56,9 +56,16 @@ func fileSHA(p string) string {
 }
 
 // IsTTY 判断标准输入是不是终端。测试里可替换。
+// /dev/null 也是字符设备，要单独排除：Agent 的子进程常把标准输入接到它上面。
 var IsTTY = func() bool {
 	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	if null, err := os.Stat(os.DevNull); err == nil && os.SameFile(fi, null) {
+		return false
+	}
+	return true
 }
 
 // RequireHuman 在配置要求时，拒绝非终端的调用。
@@ -335,4 +342,17 @@ func Confirm(ws *core.Workspace, store *core.Store, ids []string, ask func(strin
 		done++
 	}
 	return done, nil
+}
+
+// Drop 驳回一条提议：删掉提议文件，在 stamp-log 里记一笔。条目本身不动。
+func Drop(ws *core.Workspace, id, by string) error {
+	p := path(ws, id)
+	if !core.IsFile(p) {
+		return core.Errorf("%s 没有待确认的提议", id)
+	}
+	if err := os.Remove(p); err != nil {
+		return err
+	}
+	ledger.Append(ws, "stamp-log.jsonl", map[string]any{"time": ledger.UTC(), "id": id, "dropped": true, "by": by})
+	return nil
 }
