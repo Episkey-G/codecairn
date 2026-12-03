@@ -243,3 +243,34 @@ func WriteJSONAtomic(path string, v any) error {
 	}
 	return os.Rename(tmp, path)
 }
+
+// Stale 判断一个包的 SKILL.md 生成区段是不是和条目对不上（条目改过但没重新 index）。
+// 没有 SKILL.md 或没有标记时返回 false：那是别的问题。
+func Stale(store *core.Store, pack string) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(store.WS.PacksDir(), pack, "SKILL.md"))
+	if err != nil {
+		return false, nil
+	}
+	text := string(data)
+	mk, ok := findMarkers(text)
+	if !ok {
+		return false, nil
+	}
+	entries, err := store.Entries(pack, true)
+	if err != nil {
+		return false, err
+	}
+	a := strings.Index(text, mk[0])
+	b := strings.Index(text, mk[1]) + len(mk[1])
+	return text[a:b] != Build(entries, mk), nil
+}
+
+// Listed 判断条目的 type、kind 能不能落进目录的某一节。
+func Listed(e *core.Entry) bool {
+	for _, sec := range Sections {
+		if e.S("type") == sec.Type && e.S("kind") == sec.Kind {
+			return true
+		}
+	}
+	return false
+}

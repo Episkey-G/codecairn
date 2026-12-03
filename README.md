@@ -73,6 +73,11 @@ codecairn review [--base REF]    before committing: entries your diff touches, i
                                  (--strict: exit 3 if your diff changed what an entry relies on; for pre-push/CI)
 codecairn eval [pack…]           offline routing replay: run each pack's evals.md questions through the
                                  model-free router; exit 1 on any miss. Run it before and after tuning
+codecairn lint                   model-free structural check: unregistered repos, duplicate ids, dangling
+                                 `supersedes` and links, stale SKILL.md index, entries nothing can ever hint
+codecairn schedule install       daily `check --all` + `lint` via launchd / systemd / cron (`--time HH:MM`,
+                                 `--distill` to also extract candidates, which costs tokens); `status`,
+                                 `uninstall`, `run` (what the timer calls, also handy by hand)
 codecairn install                link packs into agent skill dirs; generate fallback path rules
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
 codecairn hooks --print          print the Claude Code hooks snippet
@@ -114,6 +119,19 @@ fallback: none          # a directory no knowledge base matches gets no hints
 ```
 
 Inside a knowledge base, an entry anchored to repos is only hinted from prompts when you work inside one of those repos; mark it `scope: global` to hint it everywhere the knowledge base applies. A single `root: ~/team-kb` line (what `codecairn root` writes) still works and acts as the fallback.
+
+### Daily check
+
+Knowledge rots when nobody looks. One command installs a daily check with the scheduler your OS already has, the way `git maintenance start` does (launchd on macOS, a systemd user timer on Linux, cron otherwise):
+
+```bash
+codecairn schedule install --time 09:00   # every registered knowledge base: fetch, check --all, lint; 0 tokens
+codecairn schedule run                    # run it once now
+codecairn schedule status                 # timer, and each knowledge base's last result
+codecairn schedule uninstall              # removes the timer, its log and its record
+```
+
+It covers every knowledge base in `~/.config/codecairn/config.yml` (knowledge bases you register later are picked up automatically), or only one with `codecairn --root <dir> schedule install`. You get a desktop notification (macOS) only when an entry needs re-checking or lint finds an error; results land in each knowledge base's `.state/` (`last-check.txt`, `schedule-last.json`, `schedule.log`). Add `--distill` to also extract candidate facts from new sessions every day: that calls `claude -p` (model and per-call cap from `distill:` in `codecairn.yml`), which uses your subscription quota or is billed per token on an API account.
 
 The only runtime requirement is `git`. Hooks run in about 10 ms.
 

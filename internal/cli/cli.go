@@ -23,6 +23,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/install"
+	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/match"
 	"github.com/Episkey-G/codecairn/internal/proposal"
 	"github.com/Episkey-G/codecairn/internal/report"
@@ -54,6 +55,12 @@ const usage = `codecairn 命令行。
   review [--repo 名] [--base 引用] [--strict]
                                      提交前：当前改动碰到的条目，不变量列成检查清单；哪些条目改完要复核；
                                      --strict 时有条目的依据被改到就以退出码 3 结束
+  lint                               结构体检（0 token）：仓库登记、重复 id、supersedes、失效链接、SKILL.md 目录、提示不到的条目；
+                                     有错误时退出码 1
+  schedule install [--time HH:MM] [--distill] [--scheduler launchd|systemd|cron]
+                                     装每日巡检（check --all --notify + lint），默认 09:00；--distill 另外抽候选（会调模型）
+  schedule status | uninstall | run [--distill]
+                                     看定时任务和各知识库最近一次巡检；卸载；立刻跑一次（定时器调用的就是它）
   eval [包…]                         离线路由回放：用各包 evals.md 的题检查不调模型的匹配；有失败时退出码 1
   inbox [done <文件…>]               列出待处理的候选卡和待确认的核实提议；done 归档处理完的卡
   distill [--since D] [--limit N] [--dry-run] [--notify]
@@ -573,6 +580,30 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			_ = ui.OpenBrowser(url)
 		}
 		return 0, ui.Serve(l, r)
+
+	case "lint":
+		if _, err := parse(rest, nil, nil); err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		fs, err := lint.Run(ws, store)
+		if err != nil {
+			return 0, err
+		}
+		env.out(lint.Summary(fs))
+		for _, f := range fs {
+			env.out("  " + f.String())
+		}
+		if lint.Errors(fs) > 0 {
+			return 1, nil
+		}
+		return 0, nil
+
+	case "schedule":
+		return scheduleCmd(rest, root, env)
 
 	case "root":
 		a, err := parse(rest, nil, nil)
