@@ -19,6 +19,7 @@ import (
 
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/fresh"
+	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/report"
 )
 
@@ -28,7 +29,10 @@ var webFS embed.FS
 // Server 持有启动时选中的知识库和登记过的所有知识库。
 type Server struct {
 	Current string // 启动时的知识库根目录
-	addr    string
+	// Token 非空时开放 /api/act/* 写操作，请求头 X-Codecairn-Token 要和它一致。
+	// 只在人从终端启动 ui 时生成，令牌只出现在终端输出和打开的浏览器地址里，Agent 在子进程里启动的 ui 永远只读。
+	Token string
+	addr  string
 }
 
 type wsInfo struct {
@@ -96,8 +100,10 @@ func (s *Server) localOnly(next http.Handler) http.Handler {
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.Error(w, "read-only", http.StatusMethodNotAllowed)
-			return
+			if !s.allowWrite(r) {
+				http.Error(w, "read-only", http.StatusMethodNotAllowed)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -116,6 +122,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/obs", s.obs)
 	mux.HandleFunc("/api/lint", s.lint)
 	mux.HandleFunc("/api/events", s.events)
+	mux.HandleFunc("/api/session", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, map[string]bool{"writable": s.Token != ""}) })
+	for name, fn := range s.actions() {
+		mux.HandleFunc("/api/act/"+name, s.act(fn))
+	}
 	return s.localOnly(mux)
 }
 
@@ -309,6 +319,17 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 			out = append(out, finding{"blocked", e.ID, e.Title, fmt.Sprintf("在锚定仓库之外被命中 %d 次，按作用域没有提示；如果它是通用知识，可以标 scope: global", n)})
 		}
 	}
+	// 结构问题（断链、重复 id、包缺 SKILL.md 等）用 codecairn lint 同一套检查。
+	if fs, err := lint.Run(ws, store); err == nil {
+		for _, f := range fs {
+			kind := "structure"
+			if f.Level == lint.Error {
+				kind = "structure-error"
+			}
+			id := f.Where[strings.LastIndex(f.Where, "/")+1:]
+			out = append(out, finding{kind, id, f.Where, f.Msg})
+		}
+	}
 	for _, c := range cards(ws) {
 		for _, it := range c.Items {
 			if it.Conflict {
@@ -383,14 +404,17 @@ func Listen(port int) (net.Listener, error) {
 }
 
 // Serve 启动服务，阻塞到出错。
-func Serve(l net.Listener, current string) error {
-	s := &Server{Current: current, addr: l.Addr().String()}
+func Serve(l net.Listener, s *Server) error {
+	s.addr = l.Addr().String()
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	return srv.Serve(l)
 }
 
 // OpenBrowser 尽量用系统浏览器打开地址；失败时调用方会把地址打出来。
-var OpenBrowser = func(url string) error {
+var OpenBrowser = func(url string) error { return OpenFile(url) }
+
+// OpenFile 用系统默认程序打开文件或地址（macOS 的 open，Linux 的 xdg-open）。测试里可替换。
+var OpenFile = func(url string) error {
 	var cmd string
 	switch {
 	case fileExists("/usr/bin/open"):
