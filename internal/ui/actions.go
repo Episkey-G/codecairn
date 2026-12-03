@@ -1,0 +1,159 @@
+package ui
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"path/filepath"
+	"strings"
+
+	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/fresh"
+	"github.com/Episkey-G/codecairn/internal/inbox"
+	"github.com/Episkey-G/codecairn/internal/proposal"
+)
+
+// 页面上的写操作。和命令行做的是同一件事，调用同一个函数：
+//   archive  归档候选卡            = codecairn inbox done <卡>
+//   confirm  确认一条核实提议      = codecairn confirm <id>（逐条，人点了才算）
+//   drop     驳回一条核实提议      （删提议文件，条目不动）
+//   stamp    人直接核实            = codecairn stamp <id>
+//   check    重新检查一条的新鲜度  = codecairn check <id>
+//   open     用系统默认程序打开条目或候选卡（编辑交给编辑器 / Obsidian）
+
+// NewToken 生成写操作的令牌。
+func NewToken() string {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// allowWrite 判断一个非 GET 请求能不能进：开了写、是 POST 到 /api/act/、令牌对、来源是本页。
+func (s *Server) allowWrite(r *http.Request) bool {
+	if s.Token == "" || r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, "/api/act/") {
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Codecairn-Token")), []byte(s.Token)) != 1 {
+		return false
+	}
+	if o := r.Header.Get("Origin"); o != "" && o != "http://"+r.Host {
+		return false
+	}
+	return strings.HasPrefix(r.Header.Get("Content-Type"), "application/json")
+}
+
+type actReq struct {
+	ID   string `json:"id"`
+	File string `json:"file"`
+}
+
+type actFn func(ws *core.Workspace, store *core.Store, q actReq) (string, error)
+
+func (s *Server) act(fn actFn) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		var q actReq
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&q); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		ws, store, err := s.open(r)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		msg, err := fn(ws, store, q)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "msg": msg})
+	}
+}
+
+// pendingCard 只接受候选目录里、状态还是 pending 的卡的文件名，挡住路径穿越。
+func pendingCard(ws *core.Workspace, name string) (string, error) {
+	base := filepath.Base(name)
+	for _, c := range cards(ws) {
+		if c.File == base && base == name {
+			return filepath.Join(inbox.CardsDir(ws), base), nil
+		}
+	}
+	return "", core.Errorf("没有这张待处理的候选卡：%s", name)
+}
+
+func (s *Server) actions() map[string]actFn {
+	return map[string]actFn{
+		"archive": func(ws *core.Workspace, _ *core.Store, q actReq) (string, error) {
+			if _, err := pendingCard(ws, q.File); err != nil {
+				return "", err
+			}
+			return strings.Join(inbox.Archive(ws, []string{q.File}), "\n"), nil
+		},
+		"confirm": func(ws *core.Workspace, store *core.Store, q actReq) (string, error) {
+			if q.ID == "" {
+				return "", core.Errorf("缺少条目 id")
+			}
+			var log []string
+			n, err := proposal.Confirm(ws, store, []string{q.ID}, func(string) string { return "y" }, true, "", func(m string) { log = append(log, m) })
+			if err != nil {
+				return "", err
+			}
+			if n == 0 {
+				why := "没有确认"
+				if len(log) > 0 {
+					why = strings.TrimSpace(log[len(log)-1])
+				}
+				return "", core.Errorf("%s", why)
+			}
+			return "已核实 " + q.ID, nil
+		},
+		"drop": func(ws *core.Workspace, _ *core.Store, q actReq) (string, error) {
+			return "已驳回 " + q.ID + " 的提议", proposal.Drop(ws, q.ID, "human")
+		},
+		"stamp": func(ws *core.Workspace, store *core.Store, q actReq) (string, error) {
+			e, err := store.Find(q.ID)
+			if err != nil {
+				return "", err
+			}
+			msgs, err := fresh.Stamp(ws, e, "", nil, "human")
+			return strings.Join(msgs, "\n"), err
+		},
+		"check": func(ws *core.Workspace, store *core.Store, q actReq) (string, error) {
+			e, err := store.Find(q.ID)
+			if err != nil {
+				return "", err
+			}
+			res := fresh.CheckEntry(ws, e, true, nil)
+			if err := fresh.SaveStatus(ws, []*fresh.Result{res}, false); err != nil {
+				return "", err
+			}
+			return fresh.FormatOne(res), nil
+		},
+		"open": func(ws *core.Workspace, store *core.Store, q actReq) (string, error) {
+			var p string
+			if q.File != "" {
+				c, err := pendingCard(ws, q.File)
+				if err != nil {
+					return "", err
+				}
+				p = c
+			} else {
+				e, err := store.Find(q.ID)
+				if err != nil {
+					return "", err
+				}
+				p = e.Path
+			}
+			if err := OpenFile(p); err != nil {
+				return "", core.Errorf("打不开 %s：%v", core.Display(p), err)
+			}
+			return "已用默认程序打开 " + core.Display(p), nil
+		},
+	}
+}

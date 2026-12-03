@@ -89,6 +89,9 @@ codecairn ui [--port N]          local read-only web page (127.0.0.1 only, embed
                                  candidates to verify, entries with anchors and backlinks, a model-free lint
                                  page, and observability (routing log incl. out-of-scope hits, distill cost,
                                  hint efficacy). Refreshes live when files change; switches between workspaces
+                                 Started from a terminal, it can also archive candidate cards, confirm or reject
+                                 verification proposals, re-check and stamp entries (a one-time token in the opened
+                                 URL; launched by an agent without a terminal it stays read-only; --read-only forces it)
 ```
 
 ## Install and start a knowledge base

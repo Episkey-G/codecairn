@@ -69,7 +69,9 @@ const usage = `codecairn 命令行。
   hook <prompt|tool|stop|instructions> [--agent claude]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
   hooks --print [--command CMD]      打印 Claude Code settings.json 的 hooks 片段（命令默认用绝对路径）
-  ui [--port N] [--no-open]          打开本机网页：浏览知识库、看待核实和需复核的条目、看运行状态（只读）
+  ui [--port N] [--no-open] [--read-only]
+                                     打开本机网页：浏览知识库、看待核实和需复核的条目、看运行状态；
+                                     在终端里启动时可以在页面上归档候选、确认或驳回提议、核实条目
   root [路径]                         显示当前用哪个知识库；带路径时设为默认（hook 在项目目录里运行，靠它找到知识库）
 
 全局：--root <知识库目录>（也可用环境变量 CODECAIRN_ROOT）。
@@ -556,7 +558,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, nil
 
 	case "ui":
-		a, err := parse(rest, []string{"no-open"}, []string{"port"})
+		a, err := parse(rest, []string{"no-open", "read-only"}, []string{"port"})
 		if err != nil {
 			return 0, err
 		}
@@ -574,12 +576,22 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		if err != nil {
 			return 0, err
 		}
+		srv := &ui.Server{Current: r}
 		url := "http://" + l.Addr().String() + "/"
-		env.out(fmt.Sprintf("codecairn ui：%s（知识库 %s，只在本机，Ctrl-C 退出）", url, core.Display(r)))
+		mode := "只读：不是在终端里启动的"
+		// 只有人在终端里启动时才开放写操作；令牌只给这一次打开的浏览器。
+		if env.TTY() && !a.bools["read-only"] {
+			srv.Token = ui.NewToken()
+			url += "?t=" + srv.Token
+			mode = "可以在页面上归档候选、确认提议、核实条目"
+		} else if a.bools["read-only"] {
+			mode = "只读"
+		}
+		env.out(fmt.Sprintf("codecairn ui：%s\n知识库 %s，只在本机，%s。Ctrl-C 退出", url, core.Display(r), mode))
 		if !a.bools["no-open"] {
 			_ = ui.OpenBrowser(url)
 		}
-		return 0, ui.Serve(l, r)
+		return 0, ui.Serve(l, srv)
 
 	case "lint":
 		if _, err := parse(rest, nil, nil); err != nil {

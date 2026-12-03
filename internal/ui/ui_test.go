@@ -137,3 +137,85 @@ func TestLocalOnly(t *testing.T) {
 		}
 	}
 }
+
+func post(h http.Handler, path, token, origin, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", "http://127.0.0.1:7878"+path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		r.Header.Set("X-Codecairn-Token", token)
+	}
+	if origin != "" {
+		r.Header.Set("Origin", origin)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestActionsNeedToken(t *testing.T) {
+	root := kb(t)
+	ro := (&Server{Current: root}).Handler()
+	if w := post(ro, "/api/act/check", "x", "", `{"id":"tune-routing"}`); w.Code != 405 {
+		t.Fatalf("只读服务接受了写：%d", w.Code)
+	}
+	h := (&Server{Current: root, Token: "secret"}).Handler()
+	for _, c := range []struct{ token, origin string }{{"", ""}, {"wrong", ""}, {"secret", "http://evil.example"}} {
+		if w := post(h, "/api/act/check", c.token, c.origin, `{"id":"tune-routing"}`); w.Code != 405 {
+			t.Errorf("token=%q origin=%q 被放行：%d", c.token, c.origin, w.Code)
+		}
+	}
+	if w := post(h, "/api/act/check", "secret", "http://127.0.0.1:7878", `{"id":"tune-routing"}`); w.Code != 200 {
+		t.Fatalf("合法请求被拒：%d %s", w.Code, w.Body)
+	}
+	var ses map[string]bool
+	get(t, h, "/api/session", &ses)
+	if !ses["writable"] {
+		t.Fatal("session 没报告可写")
+	}
+}
+
+func TestActions(t *testing.T) {
+	root := kb(t)
+	ws, _ := core.OpenWorkspace(root, "")
+	d := &distill.Distiller{WS: ws}
+	card, err := d.WriteCard(distill.Source{Kind: "memory", Key: "m.md", Label: "m"}, []distill.Item{{Claim: "x", Target: "new", Confidence: "低", Verdict: "new"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&Server{Current: root, Token: "k"}).Handler()
+	do := func(name, body string) *httptest.ResponseRecorder { return post(h, "/api/act/"+name, "k", "", body) }
+
+	// 路径穿越、不存在的卡都拒绝
+	for _, f := range []string{"../codecairn.yml", "/etc/passwd", "nope.md"} {
+		if w := do("archive", `{"file":"`+f+`"}`); w.Code != 500 {
+			t.Errorf("archive %s = %d", f, w.Code)
+		}
+	}
+	if w := do("archive", `{"file":"`+filepath.Base(card)+`"}`); w.Code != 200 {
+		t.Fatalf("archive: %d %s", w.Code, w.Body)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(card), "done", filepath.Base(card))); err != nil {
+		t.Fatal("卡没进 done/")
+	}
+
+	// 驳回提议：删提议文件、记日志；没有提议时报错
+	_ = os.MkdirAll(ws.State("proposals"), 0o755)
+	_ = os.WriteFile(ws.State("proposals/tune-routing.json"), []byte(`{"id":"tune-routing","pack":"codecairn"}`), 0o644)
+	if w := do("drop", `{"id":"tune-routing"}`); w.Code != 200 {
+		t.Fatalf("drop: %d %s", w.Code, w.Body)
+	}
+	if w := do("drop", `{"id":"tune-routing"}`); w.Code != 500 {
+		t.Fatalf("重复 drop = %d", w.Code)
+	}
+	if w := do("confirm", `{"id":"tune-routing"}`); w.Code != 500 {
+		t.Fatalf("没有提议时 confirm = %d", w.Code)
+	}
+
+	var opened string
+	orig := OpenFile
+	OpenFile = func(p string) error { opened = p; return nil }
+	defer func() { OpenFile = orig }()
+	if w := do("open", `{"id":"tune-routing"}`); w.Code != 200 || !strings.HasSuffix(opened, "tune-routing.md") {
+		t.Fatalf("open: %d %s %q", w.Code, w.Body, opened)
+	}
+}
