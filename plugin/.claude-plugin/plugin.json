@@ -1,0 +1,12 @@
+{
+  "name": "codecairn",
+  "version": "0.1.0",
+  "description": "Verified, code-anchored engineering knowledge for coding agents: routes questions to the right entry without a model, shows the pitfalls of the code you are about to change, and flags entries whose code has moved. Needs the codecairn binary.",
+  "author": {
+    "name": "Episkey-G"
+  },
+  "homepage": "https://github.com/Episkey-G/codecairn",
+  "repository": "https://github.com/Episkey-G/codecairn",
+  "license": "MIT",
+  "keywords": ["knowledge-base", "agent-skills", "pitfalls", "code-review", "troubleshooting"]
+}

@@ -29,7 +29,7 @@ const configTmpl = `# codecairn 知识库配置。只写要改的项，其余用
 # route:
 #   min_score: 4                 # 不调模型的路由阈值；改之前先跑 codecairn eval
 # stamp:
-#   require_tty: true            # 直接 stamp 和 confirm 只能由人在终端里执行；Agent 用 stamp --propose
+#   mode: agent                  # agent：Agent 带复核结论 stamp 后直接生效（记进 stamp-log）；human：Agent 只提议，人 confirm
 # distill:
 #   project_markers: []          # 只从 cwd 含这些片段的会话里抽候选事实；空表示全部
 `
@@ -53,7 +53,7 @@ description: %s
 1. 在下面的目录里找匹配的条目，只读那一个文件；没有匹配就直接说本包里没有，不要编步骤。
 2. 改代码或做排查前先看条目里的不变量和步骤；条目和代码对不上时以代码为准，并在回答里指出来。
 3. 要依据条目动手时，先运行 ` + "`codecairn check <id>`" + `：FRESH 直接用；TOUCHED 照常用；CHANGED 先读它列出的 diff；UNKNOWN 照常用但说明哪部分没验证。
-4. 复核完条目运行 ` + "`codecairn stamp <id> --propose --note \"看了哪些改动、结论\"`" + `，再请用户在终端运行 ` + "`codecairn confirm`" + `。
+4. 复核完条目（对照提交范围里的改动，逐条看说法是否还成立；需要改正文就先改）运行 ` + "`codecairn stamp <id> --note \"看了哪些改动、结论\"`" + `。
 5. 会话里查实了本包范围内、条目还没写的事实，用户要求时直接改条目或 ` + "`codecairn new`" + ` 新建；否则每日 ` + "`codecairn distill`" + ` 会抽成候选卡。
 
 %s
@@ -211,7 +211,7 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 		return "", nil, err
 	}
 	notes = append(notes,
-		"填好正文和 triggers；对照代码核实后把 status 改成 verified（或请 Agent 核实后 stamp --propose）",
+		"填好正文和 triggers；对照代码核实后把 status 改成 verified（或请 Agent 核实后 stamp --note）",
 		"然后：codecairn index，再用 codecairn find \"<用户会怎么问>\" 试一下能不能路由到")
 	return p, notes, nil
 }

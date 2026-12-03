@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
@@ -88,3 +89,25 @@ func LogRoute(ws *core.Workspace, event, sessionID, cwd string, ids []string, ex
 	}
 	Append(ws, "route-log.jsonl", rec)
 }
+
+// MarkOnce 第一次调用时把当前时间写进 state/<name>，之后不再改：记录某项功能从什么时候开始生效。
+func MarkOnce(ws *core.Workspace, name string) {
+	p := ws.State(name)
+	if _, err := os.Stat(p); err == nil {
+		return
+	}
+	_ = os.MkdirAll(ws.StateDir(), 0o755)
+	_ = os.WriteFile(p, []byte(UTC()+"\n"), 0o644)
+}
+
+// ReadMark 读 MarkOnce 写下的时间；没有时返回空串。
+func ReadMark(ws *core.Workspace, name string) string {
+	b, err := os.ReadFile(ws.State(name))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// OpensTrackedSince 是开始记录“打开条目”的标记名。
+const OpensTrackedSince = "opens-tracked-since"

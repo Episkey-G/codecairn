@@ -15,6 +15,7 @@ import (
 
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/index"
+	"github.com/Episkey-G/codecairn/internal/ledger"
 )
 
 const writeBash = `(?s)sed -i|>\s*\S|tee |git commit|\bcp\b|\bmv\b|\b(?:kb|codecairn) (?:stamp|index)|python3? .*<<`
@@ -510,7 +511,7 @@ func Run(ws *core.Workspace, store *core.Store, since string, out func(string)) 
 	for _, h := range all {
 		evs = append(evs, Event{h.Time, h.Event, h.SessionID, h.IDs})
 	}
-	for _, line := range Efficacy(evs, 5) {
+	for _, line := range Efficacy(evs, 5, ledger.ReadMark(ws, ledger.OpensTrackedSince)) {
 		out(line)
 	}
 	return nil

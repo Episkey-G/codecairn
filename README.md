@@ -15,7 +15,7 @@ Memory tools (claude-mem, PowerContext, built-in auto memory) remember *what hap
 | A unit of knowledge is about | a conversation | anchors: repo, paths, (soon) symbols and line fingerprints |
 | Staleness | time decay or model reconciliation | `git log <verified>..origin/main -- <watched paths>`, per repo |
 | Delivery | similarity recall per prompt | prompt routing **and** file context when the agent reads, edits or greps anchored code |
-| Who can write | the model, auto-accepted | the agent *proposes*; a human or a PR confirms |
+| Who can write | the model, auto-accepted | the agent re-verifies against the diff and stamps with a written note; logged, reversible in git; optional human confirmation (`stamp.mode: human`) |
 | Infrastructure | daemon or server, DB, often embeddings | git and one static binary |
 
 Use both: memory for the journey, codecairn for the verified conclusions. See [docs/PRIOR-ART.md](docs/PRIOR-ART.md) for a source-level comparison with 13 related projects.
@@ -63,8 +63,9 @@ codecairn new P/ID --kind K --repo R --path GLOB   entry template for a kind, `v
 codecairn check --all            FRESH / TOUCHED / CHANGED / GONE / UNKNOWN per entry, with the exact diff to read.
                                  TOUCHED = commits touched watched files, but the entry's fingerprints / mentioned
                                  identifiers are untouched: probably still true, no alert
-codecairn stamp <id> --propose  agent re-verified an entry: record a proposal (target commits + note)
-codecairn confirm [id…]          a human reviews proposals in a terminal and confirms them
+codecairn stamp <id> --note "…"   agent re-verified an entry: move it to the current commits, log the note as evidence
+                                 (stamp.mode: human → only a proposal, which a human confirms with `confirm`)
+codecairn confirm [id…]          human mode only: review proposals in a terminal and confirm them
 codecairn fingerprint repo:path "text"   check a line can serve as a claim fingerprint (unique at origin/main)
 codecairn find "<symptom>"       model-free, explainable routing
 codecairn brief <path…>          before changing code: change recipes, pitfalls and invariants for that area, with freshness
@@ -85,6 +86,9 @@ codecairn distill                cheap-model extraction of candidate facts into 
 codecairn inbox                  review candidates
 codecairn report                 how sessions used the knowledge, and hint efficacy: hinted → opened,
                                  hinted but never opened (noisy triggers), opened without a hint (routing gaps)
+codecairn status [--html --open] one view of everything: entries by pack / kind / status, freshness, what needs
+                                 review, and the pipeline (captured → distilled → candidates → proposals).
+                                 --html writes a searchable local page to state/status.html (mode 0600, never uploaded)
 codecairn ui [--port N]          local read-only web page (127.0.0.1 only, embedded in the binary): overview,
                                  candidates to verify, entries with anchors and backlinks, a model-free lint
                                  page, and observability (routing log incl. out-of-scope hits, distill cost,
@@ -119,6 +123,17 @@ fallback: none          # a directory no knowledge base matches gets no hints
 ```
 
 Inside a knowledge base, an entry anchored to repos is only hinted from prompts when you work inside one of those repos; mark it `scope: global` to hint it everywhere the knowledge base applies. A single `root: ~/team-kb` line (what `codecairn root` writes) still works and acts as the fallback.
+
+### Claude Code plugin
+
+The plugin wires all hooks for every project and adds a skill that teaches agents the workflow (`brief` before edits, `review` before commits, `stamp --note` after re-verifying):
+
+```
+/plugin marketplace add Episkey-G/codecairn
+/plugin install codecairn@codecairn
+```
+
+It needs the `codecairn` binary (above). If you already pasted `codecairn hooks --print` into a project's settings, remove those hooks there, or both will fire.
 
 ### Daily check
 

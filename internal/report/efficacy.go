@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/Episkey-G/codecairn/internal/core"
 )
 
 // Event 是路由日志里的一条：提示（prompt / tool）或打开条目（open）。
@@ -82,8 +84,42 @@ func Stats(events []Event) []EntryStats {
 	return out
 }
 
-// Efficacy 是给人看的提示效果小结；还没有“打开”记录时只给一句说明。
-func Efficacy(events []Event, top int) []string {
+// SinceOpens 只保留开始记录“打开”之后的事件：在那之前的提示无法判断有没有被打开，算进来会把打开率压低。
+// since 是 hook 写下的开始时间；日志里更早就有打开记录（标记是后来才加的）时，
+// 退回用第一次打开所在会话的开始时间，那个会话里打开之前的提示也要算。
+func SinceOpens(events []Event, since string) []Event {
+	firstOpen, sid := "", ""
+	for _, e := range events {
+		if e.Kind == "open" && (firstOpen == "" || e.Time < firstOpen) {
+			firstOpen, sid = e.Time, e.SessionID
+		}
+	}
+	if firstOpen != "" {
+		start := firstOpen
+		for _, e := range events {
+			if e.SessionID == sid && e.Time < start {
+				start = e.Time
+			}
+		}
+		if since == "" || start < since {
+			since = start
+		}
+	}
+	if since == "" {
+		return nil
+	}
+	var out []Event
+	for _, e := range events {
+		if e.Time >= since {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// Efficacy 是给人看的提示效果小结；还没有“打开”记录时只给一句说明。只统计开始记录“打开”之后的事件。
+func Efficacy(all []Event, top int, since string) []string {
+	events := SinceOpens(all, since)
 	firstOpen := ""
 	for _, e := range events {
 		if e.Kind == "open" && (firstOpen == "" || e.Time < firstOpen) {
@@ -92,6 +128,12 @@ func Efficacy(events []Event, top int) []string {
 	}
 	if firstOpen == "" {
 		return []string{"  提示效果：还没有“打开条目”的记录（hook 从这个版本起才记），用一段时间再看"}
+	}
+	start := firstOpen // 统计窗口的起点，给人看
+	for _, e := range events {
+		if e.Time < start {
+			start = e.Time
+		}
 	}
 	stats := Stats(events)
 	var hinted, followed, organic int
@@ -105,7 +147,7 @@ func Efficacy(events []Event, top int) []string {
 		rate = fmt.Sprintf("%.0f%%", float64(followed)*100/float64(hinted))
 	}
 	lines := []string{fmt.Sprintf("  提示效果（%s 起有打开记录，按会话×条目计）：提示 %d 次，之后打开 %d 次（%s）；没提示、自己打开 %d 次",
-		firstOpen[:10], hinted, followed, rate, organic)}
+		core.Head(start, 10), hinted, followed, rate, organic)}
 	noisy := append([]EntryStats(nil), stats...)
 	sort.SliceStable(noisy, func(i, j int) bool { return noisy[i].Hinted-noisy[i].Followed > noisy[j].Hinted-noisy[j].Followed })
 	var parts []string

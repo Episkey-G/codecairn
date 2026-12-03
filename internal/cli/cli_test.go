@@ -83,7 +83,7 @@ func TestHooksPrintAndUnknownEntry(t *testing.T) {
 
 func TestDirectStampNeedsTTYAndFingerprint(t *testing.T) {
 	_, root := setup(t, "")
-	if r := run("", false, "--root", root, "stamp", "e"); r.code != 2 || !strings.Contains(r.errOut, "propose") {
+	if r := run("", false, "--root", root, "stamp", "e"); r.code != 2 || !strings.Contains(r.errOut, "--note") {
 		t.Fatalf("%+v", r)
 	}
 	if r := run("", true, "--root", root, "stamp", "e"); r.code != 0 {
@@ -102,7 +102,7 @@ func TestDirectStampNeedsTTYAndFingerprint(t *testing.T) {
 }
 
 func TestProposeThenConfirmViaCLI(t *testing.T) {
-	u, root := setup(t, "")
+	u, root := setup(t, "stamp:\n  mode: human\n")
 	u.Push("app/handler.go", handler+"\n// x\n", "comment")
 	if r := run("", false, "--root", root, "stamp", "e", "--propose", "--note", "只加注释"); r.code != 0 || !strings.Contains(r.out, "confirm e") {
 		t.Fatalf("%+v", r)
@@ -112,6 +112,9 @@ func TestProposeThenConfirmViaCLI(t *testing.T) {
 	}
 	if r := run("", true, "--root", root, "confirm"); r.code != 0 || !strings.Contains(r.out, "✓ 已核实 e") {
 		t.Fatalf("%+v", r)
+	}
+	if r := run("", false, "--root", root, "status"); !strings.Contains(r.out, "FRESH 1") {
+		t.Fatalf("freshness not refreshed after confirm: %+v", r)
 	}
 }
 
@@ -138,5 +141,31 @@ func TestFlagsAfterPositionalsAndUnknownCommand(t *testing.T) {
 	}
 	if r := run("", false, "--version"); !strings.Contains(r.out, "codecairn ") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+func TestAgentVerifiesDirectlyByDefault(t *testing.T) {
+	u, root := setup(t, "")
+	newSHA := u.Push("app/handler.go", handler+"\n// x\n", "comment")
+	if r := run("", false, "--root", root, "stamp", "e", "--propose"); r.code != 2 || !strings.Contains(r.errOut, "复核结论") {
+		t.Fatalf("no note: %+v", r)
+	}
+	if r := run("", false, "--root", root, "stamp", "e", "--note", "只加注释"); r.code != 0 || !strings.Contains(r.out, "已核实 e") {
+		t.Fatalf("%+v", r)
+	}
+	body := tk.ReadFile(t, filepath.Join(root, "packs", "demo", "references", "e.md"))
+	if !strings.Contains(body, "verified: "+newSHA[:12]) || !strings.Contains(body, "verified_by: agent") {
+		t.Fatalf("entry not stamped:\n%s", body)
+	}
+	if log := tk.ReadFile(t, filepath.Join(root, ".state", "stamp-log.jsonl")); !strings.Contains(log, "只加注释") || !strings.Contains(log, `"by":"agent"`) {
+		t.Fatalf("log: %s", log)
+	}
+	if r := run("", false, "--root", root, "inbox"); strings.Contains(r.out, "待确认的核实提议") {
+		t.Fatalf("no proposal expected: %+v", r)
+	}
+	// 说法依据的那行代码没了：拒绝核实，要先改条目
+	u.Push("app/handler.go", "package app\n", "remove")
+	if r := run("", false, "--root", root, "stamp", "e", "--note", "看过"); r.code != 2 || !strings.Contains(r.errOut, "指纹") {
+		t.Fatalf("fingerprint gone: %+v", r)
 	}
 }

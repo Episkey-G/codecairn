@@ -1,9 +1,11 @@
-// Package proposal 是两步核实：Agent 提议，人确认。
+// Package proposal 是 Agent 复核后的核实。stamp.mode 决定谁盖章：
 //
-//	stamp <id> --propose --note "…"   Agent 复核完条目后提议：记下要刷到的提交、复核结论、条目内容的哈希
-//	confirm [id…]                     人在终端里逐条看提议（提交范围、结论、条目改动）后确认，才真正写进条目
+//	agent（默认）  stamp <id> --note "…"   Agent 复核完直接核实，复核结论、提交范围、条目哈希记进 stamp-log.jsonl
+//	human          stamp <id> --propose --note "…" 只记提议；confirm [id…] 由人在终端里逐条看后确认
 //
-// 闸：confirm 和直接 stamp 都要求标准输入是终端（Agent 的命令执行没有终端），配置 stamp.require_tty 可关。
+// 团队项目里人往往看不懂别人的代码，逐条确认只会变成照着 Agent 的结论按 y，所以默认交给 Agent；
+// 要求说法指纹在新提交上仍然唯一、必须写复核结论，事后在 stamp-log 和知识库的 git 历史里可查可撤。
+// human 模式的闸：confirm 和直接 stamp 都要求标准输入是终端（Agent 的命令执行没有终端），配置 stamp.require_tty 可关。
 // 提议之后条目又被改过（哈希对不上）就拒绝确认，要重新提议：确认的必须是提议时的那个版本。
 // 提议放在本地状态目录（不进 git）；确认结果追加到 stamp-log.jsonl。
 package proposal
@@ -62,10 +64,66 @@ var IsTTY = func() bool {
 // RequireHuman 在配置要求时，拒绝非终端的调用。
 func RequireHuman(ws *core.Workspace, what string, tty bool) error {
 	if ws.Settings.Stamp.RequireTTY && !tty {
-		return core.Errorf("%s 需要在终端里由人执行（Agent 请用 `codecairn stamp <id> --propose --note \"复核结论\"`）。"+
+		return core.Errorf("%s 需要在终端里由人执行（Agent 请用 `codecairn stamp <id> --note \"复核结论\"`）。"+
 			"不需要这道闸时，在 codecairn.yml 里设 stamp.require_tty: false", what)
 	}
 	return nil
+}
+
+// AgentMode 是否由 Agent 直接核实（stamp.mode 不是 human）。
+func AgentMode(ws *core.Workspace) bool { return ws.Settings.Stamp.Mode != "human" }
+
+func sessionID() string {
+	if s := os.Getenv("CLAUDE_SESSION_ID"); s != "" {
+		return s
+	}
+	if s := os.Getenv("CODEX_SESSION_ID"); s != "" {
+		return s
+	}
+	return "cli"
+}
+
+// AgentVerify 是 agent 模式下的核实：必须写复核结论；说法指纹对不上就拒绝；直接写进条目并记日志，
+// 同一条目若有旧提议一并清掉。
+func AgentVerify(ws *core.Workspace, store *core.Store, id, note string) (string, error) {
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return "", core.Errorf("核实要写复核结论：`codecairn stamp %s --note \"看了哪些改动、结论\"`", id)
+	}
+	e, err := store.Find(id)
+	if err != nil {
+		return "", err
+	}
+	heads, skips, problems := fresh.PlanStamp(ws, e)
+	if len(problems) > 0 {
+		return "", core.Errorf("说法指纹对不上，先改条目再核实：\n  %s", strings.Join(problems, "\n  "))
+	}
+	if len(heads.Repos) == 0 {
+		reason := strings.Join(skips, "；")
+		if reason == "" {
+			reason = "没有 verified"
+		}
+		return "", core.Errorf("%s 没有可以核实的锚点（%s）", id, reason)
+	}
+	pairs := map[string]HeadPair{}
+	for _, r := range heads.Repos {
+		pairs[r] = HeadPair{heads.By[r].Old, heads.By[r].New}
+	}
+	msgs, err := fresh.Stamp(ws, e, "", &heads, "agent")
+	if err != nil {
+		return "", err
+	}
+	_ = os.Remove(path(ws, e.ID))
+	ledger.Append(ws, "stamp-log.jsonl", map[string]any{"time": ledger.UTC(), "id": e.ID, "heads": pairs,
+		"proposer": sessionID(), "note": note, "by": "agent", "entry_sha256": fileSHA(e.Path)})
+	out := []string{"已核实 " + e.ID + "（Agent 复核，记入 stamp-log）："}
+	for _, m := range msgs {
+		out = append(out, "  "+m)
+	}
+	for _, s := range skips {
+		out = append(out, "  "+s)
+	}
+	return strings.Join(out, "\n"), nil
 }
 
 func order(p *Proposal) []string {
@@ -97,13 +155,7 @@ func Propose(ws *core.Workspace, store *core.Store, id, note string) (string, er
 		}
 		return "", core.Errorf("%s 没有可以核实的锚点（%s）", id, reason)
 	}
-	proposer := os.Getenv("CLAUDE_SESSION_ID")
-	if proposer == "" {
-		proposer = os.Getenv("CODEX_SESSION_ID")
-	}
-	if proposer == "" {
-		proposer = "cli"
-	}
+	proposer := sessionID()
 	p := &Proposal{ID: e.ID, Pack: e.Pack, Created: time.Now().Format("2006-01-02T15:04:05"), Proposer: proposer,
 		Note: strings.TrimSpace(note), Heads: map[string]HeadPair{}, Order: heads.Repos, EntrySHA256: fileSHA(e.Path)}
 	for _, r := range heads.Repos {

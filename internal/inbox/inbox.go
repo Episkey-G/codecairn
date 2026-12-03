@@ -17,14 +17,22 @@ var claimRe = regexp.MustCompile("(?m)^- \\*\\*结论\\*\\*：(.+)\n  - 目标�
 // CardsDir 是候选卡目录。
 func CardsDir(ws *core.Workspace) string { return filepath.Join(ws.InboxDir(), "candidates") }
 
-type item struct{ file, claim, tag string }
+// Item 是候选卡里的一条结论。
+type Item struct{ File, Claim, Tag, Evidence string }
 
-// FormatPending 列出待处理的候选，按目标条目分组。
-func FormatPending(ws *core.Workspace, prog string) string {
+// Group 是同一目标条目下的候选。Target 为 new 表示建议新建条目。
+type Group struct {
+	Target string
+	Items  []Item
+}
+
+var evidenceRe = regexp.MustCompile("(?m)^  - 证据：(.*)$")
+
+// Pending 返回待处理的候选（按目标条目分组：已有条目在前、数量多的在前），以及冲突数和总数。
+func Pending(ws *core.Workspace) (groups []Group, conflicts, total int) {
 	d := CardsDir(ws)
-	groups := map[string][]item{}
+	by := map[string][]Item{}
 	var order []string
-	conflicts, total := 0, 0
 	entries, _ := os.ReadDir(d)
 	var names []string
 	for _, it := range entries {
@@ -38,33 +46,47 @@ func FormatPending(ws *core.Workspace, prog string) string {
 		if err != nil || !strings.Contains(string(data), "status: pending") {
 			continue
 		}
-		for _, m := range claimRe.FindAllStringSubmatch(string(data), -1) {
-			if _, ok := groups[m[2]]; !ok {
-				order = append(order, m[2])
+		text := string(data)
+		for _, loc := range claimRe.FindAllStringSubmatchIndex(text, -1) {
+			claim, target, tag := text[loc[2]:loc[3]], text[loc[4]:loc[5]], text[loc[6]:loc[7]]
+			ev := ""
+			if m := evidenceRe.FindStringSubmatch(text[loc[1]:]); m != nil {
+				ev = m[1]
 			}
-			groups[m[2]] = append(groups[m[2]], item{f, m[1], m[3]})
-			if strings.Contains(m[3], "冲突") {
+			if _, ok := by[target]; !ok {
+				order = append(order, target)
+			}
+			by[target] = append(by[target], Item{f, claim, tag, ev})
+			if strings.Contains(tag, "冲突") {
 				conflicts++
 			}
 			total++
 		}
-	}
-	if total == 0 {
-		return "没有待处理的候选卡。"
 	}
 	sort.SliceStable(order, func(i, j int) bool {
 		ni, nj := order[i] == "new", order[j] == "new"
 		if ni != nj {
 			return !ni
 		}
-		return len(groups[order[i]]) > len(groups[order[j]]) // 同样多时保持出现顺序
+		return len(by[order[i]]) > len(by[order[j]]) // 同样多时保持出现顺序
 	})
-	out := []string{fmt.Sprintf("待处理候选 %d 条（其中与条目冲突 %d 条），按目标条目：", total, conflicts)}
 	for _, t := range order {
-		its := groups[t]
-		out = append(out, fmt.Sprintf("\n## %s（%d）", t, len(its)))
-		for _, it := range its {
-			out = append(out, fmt.Sprintf("  - [%s] %s  ← %s", it.tag, core.Head(it.claim, 90), it.file))
+		groups = append(groups, Group{t, by[t]})
+	}
+	return groups, conflicts, total
+}
+
+// FormatPending 列出待处理的候选，按目标条目分组。
+func FormatPending(ws *core.Workspace, prog string) string {
+	groups, conflicts, total := Pending(ws)
+	if total == 0 {
+		return "没有待处理的候选卡。"
+	}
+	out := []string{fmt.Sprintf("待处理候选 %d 条（其中与条目冲突 %d 条），按目标条目：", total, conflicts)}
+	for _, g := range groups {
+		out = append(out, fmt.Sprintf("\n## %s（%d）", g.Target, len(g.Items)))
+		for _, it := range g.Items {
+			out = append(out, fmt.Sprintf("  - [%s] %s  ← %s", it.Tag, core.Head(it.Claim, 90), it.File))
 		}
 	}
 	out = append(out, fmt.Sprintf("\n周整理：逐条对照代码核实 → 改条目 / %s stamp / 提交；处理完 `%s inbox done <文件…>`。", prog, prog))

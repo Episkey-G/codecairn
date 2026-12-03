@@ -60,7 +60,7 @@ anchors:                          # 讲的是哪段代码
         file: internal/auth/chain.go
         fingerprint: "chain.Use(VerifySignature)"   # 该文件里唯一的一行原文
 verified_at: 2026-12-02
-verified_by: human                # human | agent-proposed+human | model
+verified_by: agent               # agent | human | agent-proposed+human
 supersedes: []
 sources: []                       # 可选：{type: commit|transcript|incident, ref, quote}
 ```
@@ -83,7 +83,7 @@ sources: []                       # 可选：{type: commit|transcript|incident, 
 - 只用 git 子进程，带超时、不交互。同一次运行里，一个仓库只 fetch 一次。
 - 浅克隆一律报 UNKNOWN，不报 FRESH（maat 和 Swimm 同样处理）。
 - 核实永远对照远端主分支，并写明对照的是哪个引用；本地有未推送的改动时单独说明。
-- **两步核实**：`stamp --propose` 记录新提交号，以及这次查了什么，写进候选区；`stamp --confirm` 由人执行，才真正改条目。`stamp` 不带参数等同于直接确认，保持兼容。
+- **核实由 Agent 盖章，留证据**：`stamp <id> --note` 要求写复核结论，说法指纹在新提交上仍唯一才放行，结论、提交范围、条目哈希记进 `stamp-log.jsonl`；知识库本身在 git 里，错了可以回退。团队项目里人往往看不懂别人的代码，逐条人工确认只会变成照着 Agent 的结论按 y，所以人工确认是可选项（`stamp.mode: human`：`--note` 只记提议，`confirm` 由人在终端执行）。
 - 巡检结果另存成 JSON（`state/freshness.json`），hook 注入提示时直接读，不在热路径上跑 git。
 
 ## 4. 运行时：知识怎么到 Agent 手里
@@ -123,7 +123,7 @@ internal/
   hooks/            hook 处理：事件 → 要注入的文本；出错放行，记进 hook-errors.jsonl
   install/          链接 skill 目录、生成兜底的路径规则
   brief/            brief（动手前）和 review（提交前）
-  proposal/         两步核实：stamp --propose 和 confirm
+  proposal/         核实：Agent 盖章（默认）或提议 + 人 confirm
   inbox/ distill/   候选卡收件箱；便宜模型抽取候选（从不改知识包）
   report/ evals/    使用统计；离线路由回放
   cli/              参数解析和输出
@@ -159,7 +159,7 @@ internal/
 | 阶段 | 内容 |
 |---|---|
 | 1（已完成） | 和私有原型行为一致，按上面的模块划分重写；新鲜度加 GONE 和浅克隆判断；巡检结果存 JSON，提示里带新鲜度；hook 统一入口，加文件上下文（Read、Edit、Write、Glob）；注入回执记账；`~/kb` 改用它 |
-| 2（进行中） | 已完成：说法粒度的锚点和指纹、没写指纹时按正文标识符判断（TOUCHED）；`stamp --propose` + `confirm`；`review`、`brief`。待做：`check --ci`；`supersedes`、`retired` |
+| 2（进行中） | 已完成：说法粒度的锚点和指纹、没写指纹时按正文标识符判断（TOUCHED）；Agent 带结论核实（可选人工 confirm）；`review`、`brief`。待做：`check --ci`；`supersedes`、`retired` |
 | 3 | 已完成：示例知识包（`examples/kb`，codecairn 自己的知识）；提示效果统计（提示→打开、提示了没打开、没提示自己打开）。待做：插件安装；Codex、Cursor、AGENTS.md 的生成器；`find/show` 分步展开，以及 MCP；冷启动（从现有文档起草知识包）；公开基准 |
 
 ## 9. 有意不做

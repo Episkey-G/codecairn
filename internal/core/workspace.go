@@ -30,9 +30,12 @@ type Settings struct {
 	Rules     struct {
 		Prefix string `yaml:"prefix"`
 	} `yaml:"rules"`
-	// 直接 stamp 和 confirm 要求在终端里由人执行；Agent 只能 stamp --propose
+	// Mode 决定 Agent 复核后谁来盖章：
+	//   agent（默认）Agent 带复核结论 stamp 后直接生效，结论和证据记进 stamp-log.jsonl，事后可查可撤；
+	//   human       Agent 只能提议，由人在终端里 confirm（RequireTTY 是这道闸）。
 	Stamp struct {
-		RequireTTY bool `yaml:"require_tty"`
+		Mode       string `yaml:"mode"`
+		RequireTTY bool   `yaml:"require_tty"`
 	} `yaml:"stamp"`
 	Route struct {
 		MinScore  float64 `yaml:"min_score"`
@@ -68,7 +71,7 @@ func DefaultSettings() Settings {
 	s.StateDir, s.InboxDir = ".state", "_inbox"
 	s.SkillDirs = []string{"~/.claude/skills", "~/.agents/skills"}
 	s.Rules.Prefix = "cairn-"
-	s.Stamp.RequireTTY = true
+	s.Stamp.Mode, s.Stamp.RequireTTY = "agent", true
 	s.Route.MinScore, s.Route.RelToTop, s.Route.TopK, s.Route.HintLimit = 4.0, 0.5, 3, 900
 	s.Distill.Model, s.Distill.BudgetPerCall = "haiku", "0.2"
 	s.Distill.SinceDays, s.Distill.Limit, s.Distill.MaxSourceChars = 3, 30, 9000
