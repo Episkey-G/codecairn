@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Episkey-G/codecairn/internal/agent"
@@ -27,6 +28,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/proposal"
 	"github.com/Episkey-G/codecairn/internal/report"
 	"github.com/Episkey-G/codecairn/internal/scaffold"
+	"github.com/Episkey-G/codecairn/internal/status"
 	"gopkg.in/yaml.v3"
 )
 
@@ -41,9 +43,10 @@ const usage = `codecairn 命令行。
   check <id> [--no-fetch]            这条知识锚定的代码核实后有没有变：FRESH / TOUCHED / CHANGED / GONE / UNKNOWN
   check --all [--no-fetch] [--notify]
                                      检查全部条目（每个仓库只 fetch 一次），结果写到 state/last-check.txt 和 freshness.json
-  stamp <id> --propose --note "…"    复核完条目后提议核实（Agent 用这个）：记下要刷到的提交和复核结论
-  confirm [id…]                      人在终端里逐条看提议后确认，才写进条目（verified_by 记为 agent-proposed+human）
-  stamp <id>                         人直接核实：把 verified 刷新到各仓库远端主分支的当前提交（要求在终端里执行）
+  stamp <id> --note "…"              Agent 复核完条目后核实：刷新到各仓库远端主分支的当前提交，结论记进 stamp-log
+                                     （stamp.mode: human 时只记提议，等人 confirm；--propose 是旧写法，效果相同）
+  confirm [id…]                      stamp.mode: human 时，人在终端里逐条看提议后确认
+  stamp <id>                         人直接核实，不写结论（要求在终端里执行）
   fingerprint 仓库:路径 "<原文>"       检查一段原文能不能当说法指纹（在远端主分支的文件里是否唯一），并给出写法
   index                              从条目 frontmatter 重新生成各包 SKILL.md 的索引和路由表
   install                            index + 把包链接进各 Agent 的 skill 目录 + 生成按路径触发的兜底规则
@@ -54,6 +57,9 @@ const usage = `codecairn 命令行。
                                      提交前：当前改动碰到的条目，不变量列成检查清单；哪些条目改完要复核；
                                      --strict 时有条目的依据被改到就以退出码 3 结束
   eval [包…]                         离线路由回放：用各包 evals.md 的题检查不调模型的匹配；有失败时退出码 1
+  status [--html [--open] [--out 文件]]
+                                     一屏看全貌：有哪些知识、哪些过期、流水线走到哪、哪些在等你处理、提示效果；
+                                     --html 生成本地网页（默认 state/status.html，只在本机）
   inbox [done <文件…>]               列出待处理的候选卡和待确认的核实提议；done 归档处理完的卡
   distill [--since D] [--limit N] [--dry-run] [--notify]
                                      从新会话和自动记忆里抽候选事实（便宜模型），生成候选卡
@@ -220,18 +226,30 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			return 0, err
 		}
 		if len(a.pos) != 1 {
-			return 0, core.Errorf("用法：stamp <id> [--propose --note \"…\"]")
+			return 0, core.Errorf("用法：stamp <id> --note \"复核结论\"")
 		}
 		ws, store, err := open(root)
 		if err != nil {
 			return 0, err
 		}
-		if a.bools["propose"] {
-			msg, err := proposal.Propose(ws, store, a.pos[0], a.vals["note"])
+		if a.bools["propose"] || a.vals["note"] != "" {
+			id := a.pos[0]
+			if !proposal.AgentMode(ws) {
+				msg, err := proposal.Propose(ws, store, id, a.vals["note"])
+				if err != nil {
+					return 0, err
+				}
+				env.out(msg)
+				return 0, nil
+			}
+			msg, err := proposal.AgentVerify(ws, store, id, a.vals["note"])
 			if err != nil {
 				return 0, err
 			}
 			env.out(msg)
+			if e, err := store.Find(id); err == nil { // 立刻重算新鲜度，status 和提示不用等下次巡检
+				_ = fresh.SaveStatus(ws, []*fresh.Result{fresh.CheckEntry(ws, e, false, nil)}, false)
+			}
 			return 0, nil
 		}
 		if err := proposal.RequireHuman(ws, "直接 stamp", env.TTY()); err != nil {
@@ -259,7 +277,21 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		if err != nil {
 			return 0, err
 		}
+		before := proposal.Pending(ws)
 		_, err = proposal.Confirm(ws, store, a.pos, env.Ask, env.TTY(), "", env.out)
+		left := map[string]bool{}
+		for _, p := range proposal.Pending(ws) {
+			left[p.ID] = true
+		}
+		var results []*fresh.Result // 确认了的立刻重算新鲜度，status 和提示不用等下次巡检
+		for _, p := range before {
+			if e, ferr := store.Find(p.ID); ferr == nil && !left[p.ID] {
+				results = append(results, fresh.CheckEntry(ws, e, false, nil))
+			}
+		}
+		if len(results) > 0 {
+			_ = fresh.SaveStatus(ws, results, false)
+		}
 		return 0, err
 
 	case "fingerprint":
@@ -543,6 +575,47 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		env.out("新建 " + core.Display(p))
 		for _, n := range notes {
 			env.out("  " + n)
+		}
+		return 0, nil
+
+	case "status":
+		a, err := parse(rest, []string{"html", "open"}, []string{"out"})
+		if err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		s, err := status.Collect(ws, store)
+		if err != nil {
+			return 0, err
+		}
+		if !a.bools["html"] && !a.bools["open"] {
+			env.out(s.Text(env.Prog))
+			return 0, nil
+		}
+		page, err := s.HTML()
+		if err != nil {
+			return 0, err
+		}
+		out := a.vals["out"]
+		if out == "" {
+			out = ws.State("status.html") // 状态目录不进 git：页面里是知识库内容
+		}
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return 0, err
+		}
+		if err := os.WriteFile(out, []byte(page), 0o600); err != nil {
+			return 0, err
+		}
+		env.out("已生成 " + core.Display(out) + "（只在本机）")
+		if a.bools["open"] {
+			opener := "xdg-open"
+			if runtime.GOOS == "darwin" {
+				opener = "open"
+			}
+			_ = exec.Command(opener, out).Start()
 		}
 		return 0, nil
 

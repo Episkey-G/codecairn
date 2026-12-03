@@ -22,7 +22,7 @@ anchors:                                   # 这条知识讲的是哪段代码
       - text: 签名校验在 IAM 之前
         file: src/auth/chain.go            # 自动加入 watch
         fingerprint: "chain.Use(VerifySignature)"   # 该文件里唯一的一段原文；用 codecairn fingerprint 检查
-verified_by: human | agent-proposed+human   # confirm / stamp 自动写
+verified_by: agent | human | agent-proposed+human   # stamp / confirm 自动写
 unverifiable: [本机验证不到、要提醒用户的前提]
 supersedes: [被这条取代的旧条目 id]
 ```
@@ -65,5 +65,5 @@ supersedes: [被这条取代的旧条目 id]
 0. 用 `codecairn new <包>/<id> --kind <类别> --repo <仓库> --path <路径>` 生成模板：frontmatter 和对应类别的小节都给好，`verified` 自动填远端主分支的当前提交，状态是 draft。
 1. 对照远端主分支的代码核实每一条（`git show origin/<主分支>:<路径>`，不用本地工作区）。
 2. 填好 `anchors`；要加说法锚点时，先用 `codecairn fingerprint 仓库:路径 "原文"` 确认这段原文唯一。
-3. Agent 复核完运行 `codecairn stamp <id> --propose --note "看了哪些改动、结论"`；人在终端里运行 `codecairn confirm` 看过后确认。提议之后条目再改，确认会被拒绝，要重新提议。人自己核实时可以直接 `codecairn stamp <id>`（要在终端里执行）。
+3. Agent 复核完运行 `codecairn stamp <id> --note "看了哪些改动、结论"`：直接生效，`verified_by: agent`，结论和提交范围记进 `stamp-log.jsonl`，要撤回就在知识库的 git 里回退。说法指纹在新提交上找不到或不唯一时拒绝，要先改条目。知识库设 `stamp.mode: human` 时只记提议，由人在终端里 `codecairn confirm`（提议之后条目再改，确认会被拒绝）。人自己核实时可以直接 `codecairn stamp <id>`（要在终端里执行）。
 4. `codecairn index` 重建索引，用 `codecairn find` 试一下触发词能不能命中。

@@ -60,6 +60,7 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 // recordOpens 记下 Agent 打开了哪些条目（Read/Edit 条目文件，或命令里出现条目路径），
 // report 用它算“提示之后有没有真的去读”，以及“没提示、自己读了”（路由漏掉的）。
 func recordOpens(ws *core.Workspace, ev *agent.Event, entries []*match.Entry) {
+	ledger.MarkOnce(ws, ledger.OpensTrackedSince) // 从这一刻起的提示才能判断有没有被打开
 	known := map[string]bool{}
 	for _, e := range entries {
 		known[e.Pack+"/"+e.ID] = true

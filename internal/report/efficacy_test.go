@@ -20,13 +20,35 @@ func TestStatsFollowedOrganicAndNoisy(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v", got)
 	}
-	lines := strings.Join(Efficacy(ev, 5), "\n")
+	lines := strings.Join(Efficacy(ev, 5, ""), "\n")
 	for _, s := range []string{"提示 4 次，之后打开 1 次（25%）", "b（2/2 没打开）", "c（1 次）"} {
 		if !strings.Contains(lines, s) {
 			t.Errorf("missing %q in\n%s", s, lines)
 		}
 	}
-	if !strings.Contains(Efficacy(ev[:1], 5)[0], "还没有") {
+	if !strings.Contains(Efficacy(ev[:1], 5, "")[0], "还没有") {
 		t.Error("no opens yet")
+	}
+}
+
+func TestEfficacyIgnoresHintsBeforeOpensWereRecorded(t *testing.T) {
+	ev := []Event{
+		{"2026-12-01T01:00:00Z", "prompt", "old", []string{"a"}}, // 记录“打开”之前的提示：不算
+		{"2026-12-03T01:00:00Z", "prompt", "s1", []string{"a"}},
+		{"2026-12-03T01:01:00Z", "open", "s1", []string{"a"}},
+	}
+	if got := Efficacy(ev, 5, "")[0]; !strings.Contains(got, "提示 1 次，之后打开 1 次（100%）") {
+		t.Fatal(got)
+	}
+}
+
+func TestEfficacyUsesTrackingStartMark(t *testing.T) {
+	ev := []Event{
+		{"2026-12-02T01:00:00Z", "prompt", "s0", []string{"a"}}, // 标记之后、还没人打开过：也要算进分母
+		{"2026-12-03T01:00:00Z", "prompt", "s1", []string{"a"}},
+		{"2026-12-03T01:01:00Z", "open", "s1", []string{"a"}},
+	}
+	if got := Efficacy(ev, 5, "2026-12-02T00:00:00Z")[0]; !strings.Contains(got, "2026-12-02 起") || !strings.Contains(got, "提示 2 次，之后打开 1 次（50%）") {
+		t.Fatal(got)
 	}
 }

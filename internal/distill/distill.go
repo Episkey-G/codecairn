@@ -518,6 +518,15 @@ func (d *Distiller) existingClaims() []string {
 	return claims
 }
 
+// PendingSources 是下次沉淀会处理的来源（since 为空时用配置的天数），不调模型、不写文件。
+func (d *Distiller) PendingSources(since string) []Source {
+	if since == "" {
+		since = time.Now().AddDate(0, 0, -d.WS.Settings.Distill.SinceDays).Format("2006-01-02")
+	}
+	st := d.loadState()
+	return append(d.memorySources(st, since), d.sessionSources(st, since)...)
+}
+
 // Run 处理新来源，返回生成的卡数。
 func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func(string), prog string) (int, error) {
 	cfg := d.WS.Settings.Distill

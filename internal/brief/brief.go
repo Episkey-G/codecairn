@@ -430,7 +430,7 @@ func Review(ws *core.Workspace, store *core.Store, cwd, repoName, base string, m
 		if len(must) > 0 {
 			out = append(out, "", "## 改完后要复核的条目（这次改动改到了它们依据的代码）")
 			for _, j := range must {
-				out = append(out, fmt.Sprintf("- %s：复核正文，改完运行 `codecairn stamp %s --propose --note \"复核结论\"`", j.entry.ID, j.entry.ID))
+				out = append(out, fmt.Sprintf("- %s：复核正文，改完运行 `codecairn stamp %s --note \"复核结论\"`", j.entry.ID, j.entry.ID))
 				for _, r := range j.reasons {
 					out = append(out, "    "+r)
 				}
