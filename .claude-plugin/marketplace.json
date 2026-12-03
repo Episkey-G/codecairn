@@ -1,0 +1,17 @@
+{
+  "name": "codecairn",
+  "owner": {
+    "name": "Episkey-G"
+  },
+  "metadata": {
+    "description": "codecairn: verified, code-anchored engineering knowledge for coding agents"
+  },
+  "plugins": [
+    {
+      "name": "codecairn",
+      "source": "./plugin",
+      "description": "Routes questions to verified knowledge entries without a model, shows the pitfalls of the code you are about to change, and flags entries whose code has moved. Needs the codecairn binary (make install).",
+      "category": "development"
+    }
+  ]
+}
