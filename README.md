@@ -91,10 +91,24 @@ codecairn init ~/team-kb --pack payments       # config, repo registry, first pa
 echo "payments-api = ~/code/payments-api" >> ~/team-kb/repos.conf
 codecairn --root ~/team-kb new payments/refund-idempotency \
     --kind pitfall --repo payments-api --path internal/refund/**   # entry template, `verified` filled in
-codecairn root ~/team-kb                       # default knowledge base for hooks
 codecairn install                              # link packs into agent skill dirs
 codecairn hooks --print                        # paste into your project's .claude/settings.local.json
 ```
+
+Tell codecairn which knowledge base belongs to which directories in `~/.config/codecairn/config.yml`. Hooks pick the knowledge base by the session's directory (longest match wins), so work and personal knowledge never mix:
+
+```yaml
+workspaces:
+  - name: work
+    root: ~/team-kb
+    match: [~/code/]
+  - name: personal
+    root: ~/notes/kb
+    match: [~/side-projects/]
+fallback: none          # a directory no knowledge base matches gets no hints
+```
+
+Inside a knowledge base, an entry anchored to repos is only hinted from prompts when you work inside one of those repos; mark it `scope: global` to hint it everywhere the knowledge base applies. A single `root: ~/team-kb` line (what `codecairn root` writes) still works and acts as the fallback.
 
 The only runtime requirement is `git`. Hooks run in about 10 ms.
 

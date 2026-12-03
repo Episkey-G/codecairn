@@ -258,3 +258,57 @@ func TestRecordsEntryOpens(t *testing.T) {
 		t.Fatalf("opens: %v", opens)
 	}
 }
+
+func TestPromptScopedToAnchoredRepo(t *testing.T) {
+	ws, _, gw, base := setup(t)
+	p := map[string]any{"session_id": "s1", "prompt": "接口返回 170 签名错误怎么办", "cwd": filepath.Join(gw, "internal")}
+	if _, c := ctx(t, hook(t, "prompt", p, ws.Root)); !strings.Contains(c, "references/sig.md") {
+		t.Fatalf("inside the anchored repo it should hint: %s", c)
+	}
+	other := filepath.Join(base, "personal")
+	_ = os.MkdirAll(other, 0o755)
+	p = map[string]any{"session_id": "s2", "prompt": "接口返回 170 签名错误怎么办", "cwd": other}
+	if out := hook(t, "prompt", p, ws.Root); out != "" {
+		t.Fatalf("outside the anchored repo it should stay silent: %s", out)
+	}
+	lines := strings.Split(strings.TrimSpace(tk.ReadFile(t, ws.State("route-log.jsonl"))), "\n")
+	var last map[string]any
+	_ = json.Unmarshal([]byte(lines[len(lines)-1]), &last)
+	if oos, _ := last["out_of_scope"].(map[string]any); oos["sig"] == nil {
+		t.Fatalf("blocked hit should be logged: %v", last)
+	}
+}
+
+func TestPromptGlobalScope(t *testing.T) {
+	base := t.TempDir()
+	gw := filepath.Join(base, "gateway")
+	_ = os.MkdirAll(gw, 0o755)
+	global := strings.Replace(entry, "status: verified", "status: verified\nscope: global", 1)
+	root := tk.MakeKB(t, filepath.Join(base, "kb"), map[string]string{"gw": gw},
+		map[tk.PackKey]string{{Pack: "demo", ID: "sig"}: global}, "")
+	_, st := tk.Open(t, root)
+	if _, err := index.WriteRoute(st); err != nil {
+		t.Fatal(err)
+	}
+	p := map[string]any{"session_id": "s", "prompt": "接口返回 170 签名错误怎么办", "cwd": base}
+	if _, c := ctx(t, hook(t, "prompt", p, root)); !strings.Contains(c, "references/sig.md") {
+		t.Fatalf("scope: global should hint anywhere: %s", c)
+	}
+}
+
+func TestHookPicksKBByDirectory(t *testing.T) {
+	ws, _, gw, base := setup(t)
+	cfg := t.TempDir()
+	t.Setenv(core.EnvRoot, "")
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	tk.WriteFile(t, filepath.Join(cfg, "codecairn", "config.yml"),
+		"workspaces:\n  - name: work\n    root: "+ws.Root+"\n    match: ["+filepath.Join(base, "proj")+"]\nfallback: none\n")
+	p := map[string]any{"session_id": "a", "prompt": "接口返回 170 签名错误怎么办", "cwd": gw}
+	if _, c := ctx(t, hook(t, "prompt", p, "")); !strings.Contains(c, "references/sig.md") {
+		t.Fatalf("matched directory should use the work KB: %s", c)
+	}
+	p = map[string]any{"session_id": "b", "prompt": "接口返回 170 签名错误怎么办", "cwd": t.TempDir()}
+	if out := hook(t, "prompt", p, ""); out != "" {
+		t.Fatalf("unmatched directory with fallback none should do nothing: %s", out)
+	}
+}
