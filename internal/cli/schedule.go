@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/Episkey-G/codecairn/internal/core"
@@ -43,6 +44,9 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 			return 0, err
 		}
 		env.out(fmt.Sprintf("已安装每日巡检：每天 %s（本地时间），用 %s，写在 %s", cfg.At, cfg.Scheduler, core.Display(cfg.File)))
+		if tz := os.Getenv("TZ"); tz != "" {
+			env.out(fmt.Sprintf("注意：你的 shell 设了 TZ=%s，但 %s 按系统时区理解 %s；两者不同时实际运行时间会错开。", tz, cfg.Scheduler, cfg.At))
+		}
 		env.out("巡检这些知识库：")
 		for _, t := range targets {
 			env.out(fmt.Sprintf("  %s  %s", t.Name, core.Display(t.Root)))
