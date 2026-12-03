@@ -225,3 +225,4 @@ h4 .cnt{margin-left:0}
 .nav .cnt:empty{display:none}@media(max-width:760px){.nav a{flex:none;gap:6px}.nav a .cnt{margin-left:2px}}
 .btn.arm{background:var(--bad);border-color:var(--bad);color:#fff}.bar .btn{flex:none}
 .btn.pri.arm,.btn.arm{background:var(--bad);border-color:var(--bad);color:#fff}.toast{bottom:84px}
+.costs small{font-size:11px;white-space:nowrap}.costs em{white-space:nowrap}@media(max-width:760px){.log.wide{min-width:560px}.log.wide thead{display:table-header-group}.log.wide tr{display:table-row}.log.wide td{display:table-cell;padding:8px 10px;border-bottom:1px solid var(--line)}}

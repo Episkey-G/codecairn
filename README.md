@@ -83,6 +83,9 @@ codecairn install                link packs into agent skill dirs; generate fall
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
 codecairn hooks --print          print the Claude Code hooks snippet
 codecairn distill                cheap-model extraction of candidate facts into an inbox (never edits packs)
+                                 every call's cost and input/output/cache tokens go to .state/distill-log.jsonl;
+                                 `distill.monthly_budget_usd` caps a calendar month (pauses until next month,
+                                 or `on_budget_exceeded: warn` to only warn)
 codecairn inbox                  review candidates
 codecairn report                 how sessions used the knowledge, and hint efficacy: hinted → opened,
                                  hinted but never opened (noisy triggers), opened without a hint (routing gaps)
