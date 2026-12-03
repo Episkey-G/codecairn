@@ -30,6 +30,10 @@ const configTmpl = `# codecairn 知识库配置。只写要改的项，其余用
 #   min_score: 4                 # 不调模型的路由阈值；改之前先跑 codecairn eval
 # stamp:
 #   mode: agent                  # agent：Agent 带复核结论 stamp 后直接生效（记进 stamp-log）；human：Agent 只提议，人 confirm
+# fresh:
+#   session_fetch_minutes: 30    # 会话开始时后台巡检当前项目的仓库，同一仓库这么多分钟内只 fetch 一次；0 关闭
+#   unverifiable_days: 180       # 条目里 unverifiable 的前提超过这么多天没复核就在提示里提醒；0 不提醒
+# log_file: log.md               # 知识库日志（进 git，只追加）：新建条目、核实结论各记一行；写 - 关闭
 # distill:
 #   project_markers: []          # 只从 cwd 含这些片段的会话里抽候选事实；空表示全部
 `
@@ -53,8 +57,9 @@ description: %s
 1. 在下面的目录里找匹配的条目，只读那一个文件；没有匹配就直接说本包里没有，不要编步骤。
 2. 改代码或做排查前先看条目里的不变量和步骤；条目和代码对不上时以代码为准，并在回答里指出来。
 3. 要依据条目动手时，先运行 ` + "`codecairn check <id>`" + `：FRESH 直接用；TOUCHED 照常用；CHANGED 先读它列出的 diff；UNKNOWN 照常用但说明哪部分没验证。
-4. 复核完条目（对照提交范围里的改动，逐条看说法是否还成立；需要改正文就先改）运行 ` + "`codecairn stamp <id> --note \"看了哪些改动、结论\"`" + `。
-5. 会话里查实了本包范围内、条目还没写的事实，用户要求时直接改条目或 ` + "`codecairn new`" + ` 新建；否则每日 ` + "`codecairn distill`" + ` 会抽成候选卡。
+4. 复核完条目（对照提交范围里的改动，逐条看说法是否还成立；需要改正文就先改）运行 ` + "`codecairn stamp <id> --note \"看了哪些改动、结论\"`" + `。提示里说某条依据的代码变了、而你正好要用它时，顺手复核这一条（只读列出的 diff），复核完下一个会话就直接受益；不要为了消掉提示而核实。
+5. 提示里说条目“代码查不到的前提”很久没复核时，告诉用户回答依赖哪些前提，请用户确认。
+6. 会话里查实了本包范围内、条目还没写的事实，用户要求时直接改条目或 ` + "`codecairn new`" + ` 新建；否则每日 ` + "`codecairn distill`" + ` 会抽成候选卡。
 
 %s
 %s

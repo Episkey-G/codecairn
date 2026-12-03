@@ -1,6 +1,6 @@
 # 提案：知识新鲜度的生命周期（发现、修正、休眠、定时）
 
-> 状态：R1 已实现，R2–R6 待做。起草于 2026-12-03。
+> 状态：R1、R2、R3 已实现（另加进 git 的 log.md 和 unverifiable 按时间老化），R4–R6 待做。起草于 2026-12-03。
 > 目的：把“知识过期了怎么办”从“每天全量更新 / 每次都人工确认”改成按成本分层的机制，并让开源用户装完就有。
 > 相关：[ARCHITECTURE.md](../ARCHITECTURE.md)、[PRIOR-ART.md](../PRIOR-ART.md)、[spec/ENTRY-FORMAT.md](../../spec/ENTRY-FORMAT.md)。
 

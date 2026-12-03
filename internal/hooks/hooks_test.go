@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Episkey-G/codecairn/internal/agent"
 	"github.com/Episkey-G/codecairn/internal/core"
@@ -231,6 +232,10 @@ func TestHooksConfigSnippet(t *testing.T) {
 	if stop["async"] != true || stop["command"] != "/x/codecairn hook stop" {
 		t.Errorf("stop: %v", stop)
 	}
+	sess := h["SessionStart"][0]["hooks"].([]any)[0].(map[string]any)
+	if sess["async"] != true || sess["command"] != "/x/codecairn hook session" {
+		t.Errorf("session: %v", sess)
+	}
 }
 
 func TestRecordsEntryOpens(t *testing.T) {
@@ -310,5 +315,42 @@ func TestHookPicksKBByDirectory(t *testing.T) {
 	p = map[string]any{"session_id": "b", "prompt": "接口返回 170 签名错误怎么办", "cwd": t.TempDir()}
 	if out := hook(t, "prompt", p, ""); out != "" {
 		t.Fatalf("unmatched directory with fallback none should do nothing: %s", out)
+	}
+}
+
+func TestFreshnessNoteReadRepairAndAging(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.Local)
+	changed := &fresh.EntryStatus{Status: "CHANGED", CheckedAt: "2026-12-03T09:00:00", Anchors: []fresh.AnchorStatus{{Commits: 3}}}
+	n := render.FreshnessNote("gw-sig", changed, now)
+	for _, want := range []string{"3 个提交", "`codecairn check gw-sig`", "`codecairn stamp gw-sig --note"} {
+		if !strings.Contains(n, want) {
+			t.Errorf("缺少 %q：%s", want, n)
+		}
+	}
+	aged := &fresh.EntryStatus{Status: "FRESH", VerifiedAt: "2026-01-01", Unverifiable: 2, UnverifiableDays: 180}
+	if n := render.FreshnessNote("x", aged, now); !strings.Contains(n, "代码查不到的前提已 336 天没复核") {
+		t.Fatal(n)
+	}
+	aged.UnverifiableDays = 0
+	if n := render.FreshnessNote("x", aged, now); n != "" {
+		t.Fatalf("阈值为 0 不提醒：%s", n)
+	}
+}
+
+func TestSessionHookChecksInBackground(t *testing.T) {
+	u := tk.NewUpstream(t)
+	sha := u.Head()
+	root := tk.MakeKB(t, filepath.Join(t.TempDir(), "kb"), map[string]string{"svc": u.Local},
+		map[tk.PackKey]string{{Pack: "demo", ID: "h"}: strings.Replace(strings.Replace(entry, "repo: gw", "repo: svc", 1), "verified: abc", "verified: "+sha, 1)}, "")
+	u.Push("README.md", "changed\n", "docs")
+	if out := hook(t, "session", map[string]any{"session_id": "s1", "cwd": u.Local, "hook_event_name": "SessionStart"}, root); out != "" {
+		t.Fatalf("session hook 不注入内容：%q", out)
+	}
+	ws, _ := tk.Open(t, root)
+	if _, ok := fresh.LoadStatus(ws).Entries["h"]; !ok {
+		t.Fatal("会话巡检要写 freshness.json")
+	}
+	if log := tk.ReadFile(t, ws.State("session-check.jsonl")); !strings.Contains(log, `"repos":["svc"]`) {
+		t.Fatal(log)
 	}
 }

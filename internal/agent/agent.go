@@ -9,7 +9,7 @@ import (
 
 // Event 是一次 hook 调用统一后的样子。
 //
-//	Kind: prompt | tool | stop | instructions
+//	Kind: prompt | tool | stop | instructions | session（会话开始）
 //	Text: 用来做文本匹配的内容（提问原文，或 Bash 命令、Grep 参数）
 //	Files: 这次工具调用直接涉及的文件路径（Read/Edit/Write 的 file_path，Glob/Grep 的 path）
 type Event struct {
@@ -97,7 +97,7 @@ func (Claude) Parse(kind string, data map[string]any) (*Event, error) {
 				ev.Files = []string{fp}
 			}
 		}
-	case "stop", "instructions":
+	case "stop", "instructions", "session":
 	default:
 		return nil, core.Errorf("unknown hook kind: %s", kind)
 	}
@@ -162,6 +162,7 @@ func HooksConfig(command string) any {
 	type hooks struct {
 		UserPromptSubmit   []hookGroup `json:"UserPromptSubmit"`
 		PostToolUse        []hookGroup `json:"PostToolUse"`
+		SessionStart       []hookGroup `json:"SessionStart"`
 		Stop               []hookGroup `json:"Stop"`
 		InstructionsLoaded []hookGroup `json:"InstructionsLoaded"`
 	}
@@ -171,6 +172,8 @@ func HooksConfig(command string) any {
 		UserPromptSubmit: h("prompt"),
 		PostToolUse: []hookGroup{{Matcher: "Bash|Grep|Glob|Read|Edit|Write|MultiEdit",
 			Hooks: []hookCmd{{Type: "command", Command: command + " hook tool", Timeout: 5}}}},
+		// 会话开始时后台巡检当前项目的仓库：异步执行，fetch 再慢也不挡会话
+		SessionStart:       []hookGroup{{Hooks: []hookCmd{{Type: "command", Command: command + " hook session", Timeout: 120, Async: true}}}},
 		Stop:               []hookGroup{{Hooks: []hookCmd{{Type: "command", Command: command + " hook stop", Timeout: 10, Async: true}}}},
 		InstructionsLoaded: h("instructions"),
 	}}

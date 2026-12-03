@@ -51,6 +51,8 @@ type Result struct {
 	Entry       *core.Entry
 	Anchors     []AnchorResult
 	FetchFailed map[string]bool
+	// AgedDays 是代码查不到的前提超期几天没复核（0 表示没超期或没有这类前提）
+	AgedDays int
 }
 
 // Status 是条目的总状态：各锚点里最严重的。
@@ -233,6 +235,12 @@ func CheckEntry(ws *core.Workspace, e *core.Entry, doFetch bool, fetched map[str
 		fetched = map[string]bool{}
 	}
 	res := &Result{Entry: e, FetchFailed: map[string]bool{}}
+	va, _ := core.Str(e.Get("verified_at"))
+	if e.Get("verified_at") != nil && va == "" {
+		va = core.PyStr(e.Get("verified_at"))
+	}
+	res.AgedDays = UnverifiableAge(&EntryStatus{VerifiedAt: va, Unverifiable: len(core.AsList(e.Get("unverifiable"))),
+		UnverifiableDays: ws.Settings.Fresh.UnverifiableDays}, time.Now())
 	var idents []string
 	loaded := false
 	for _, a := range e.Watched() {
@@ -250,7 +258,11 @@ func FormatOne(r *Result) string {
 	out := []string{fmt.Sprintf("%s %s（status: %s，verified_at: %s）", r.Status(), e.ID, e.S("status"), e.S("verified_at"))}
 	out = append(out, r.Lines()...)
 	if unv := core.AsList(e.Get("unverifiable")); len(unv) > 0 {
-		out = append(out, "本机验证不到，需要提醒用户：")
+		head := "本机验证不到，需要提醒用户："
+		if r.AgedDays > 0 {
+			head = fmt.Sprintf("本机验证不到、已 %d 天没复核（verified_at %s），用前和用户确认：", r.AgedDays, e.S("verified_at"))
+		}
+		out = append(out, head)
 		for _, u := range unv {
 			out = append(out, "  - "+u)
 		}
@@ -274,6 +286,27 @@ type EntryStatus struct {
 	VerifiedAt string         `json:"verified_at"`
 	Anchors    []AnchorStatus `json:"anchors"`
 	CheckedAt  string         `json:"checked_at"`
+	// Unverifiable 是条目里代码查不到的前提有几条；UnverifiableDays 是巡检时的提醒阈值（fresh.unverifiable_days）。
+	// 这部分 git 判断不了，只能按核实日期老化。
+	Unverifiable     int    `json:"unverifiable,omitempty"`
+	UnverifiableDays int    `json:"unverifiable_days,omitempty"`
+	VerifiedBy       string `json:"verified_by,omitempty"`
+}
+
+// UnverifiableAge 返回代码查不到的前提超期了几天（超过阈值才算，按 verified_at 算）；没超期或不适用时为 0。
+func UnverifiableAge(st *EntryStatus, now time.Time) int {
+	if st == nil || st.Unverifiable == 0 || st.UnverifiableDays <= 0 || len(st.VerifiedAt) < 10 {
+		return 0
+	}
+	t, err := time.ParseInLocation("2006-01-02", st.VerifiedAt[:10], now.Location())
+	if err != nil {
+		return 0
+	}
+	days := int(now.Sub(t).Hours() / 24)
+	if days < st.UnverifiableDays {
+		return 0
+	}
+	return days
 }
 
 // StatusFile 是 freshness.json。
@@ -308,7 +341,9 @@ func SaveStatus(ws *core.Workspace, results []*Result, replace bool) error {
 		for _, a := range r.Anchors {
 			as = append(as, AnchorStatus{a.Repo, a.Status, a.Commits, a.Note})
 		}
-		sf.Entries[r.Entry.ID] = EntryStatus{Status: r.Status(), VerifiedAt: va, Anchors: as, CheckedAt: sf.CheckedAt}
+		by, _ := core.Str(r.Entry.Get("verified_by"))
+		sf.Entries[r.Entry.ID] = EntryStatus{Status: r.Status(), VerifiedAt: va, Anchors: as, CheckedAt: sf.CheckedAt,
+			Unverifiable: len(core.AsList(r.Entry.Get("unverifiable"))), UnverifiableDays: ws.Settings.Fresh.UnverifiableDays, VerifiedBy: by}
 	}
 	return index.WriteJSONAtomic(ws.State("freshness.json"), sf)
 }
@@ -345,6 +380,15 @@ func CheckAll(ws *core.Workspace, store *core.Store, doFetch, doNotify bool, pro
 	if counts[Gone] > 0 {
 		head += fmt.Sprintf("，GONE %d", counts[Gone])
 	}
+	var aged []string
+	for _, r := range results {
+		if r.AgedDays > 0 {
+			aged = append(aged, r.Entry.ID)
+		}
+	}
+	if len(aged) > 0 {
+		head += fmt.Sprintf("；代码查不到的前提超过 %d 天没复核：%s", ws.Settings.Fresh.UnverifiableDays, strings.Join(aged, "、"))
+	}
 	out := []string{head}
 	if len(failed) > 0 {
 		out = append(out, "fetch 失败的仓库（结果基于本地已有的远端引用，可能不是最新）："+strings.Join(sortedKeys(failed), "、"))
@@ -366,6 +410,7 @@ func CheckAll(ws *core.Workspace, store *core.Store, doFetch, doNotify bool, pro
 	if err := SaveStatus(ws, results, true); err != nil {
 		return "", nil, err
 	}
+	RecordFetches(ws, fetched, time.Now())
 	if doNotify {
 		where := core.Display(reportPath)
 		if len(bad) > 0 {
