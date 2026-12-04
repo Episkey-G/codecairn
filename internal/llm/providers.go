@@ -354,7 +354,7 @@ func CheckProvider(ctx context.Context, d ProviderDef) (string, error) {
 	if cerr != nil {
 		return "", cerr
 	}
-	r, aerr := cl.Ask(ctx, Request{System: "这是连通测试。", Prompt: "只回复 OK 两个字母。", MaxTokens: 1024})
+	r, aerr := cl.Ask(ctx, Request{System: "这是连通测试。", Prompt: "只回复 OK 两个字母。", MaxTokens: 4096})
 	if aerr != nil {
 		return "", core.Errorf("%s 连不上：%s", d.Name, core.Head(aerr.Error(), 300))
 	}

@@ -191,3 +191,18 @@ func TestHTTPErrorIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// 思考把输出额度用光、正文是空的：要报错，不能当成一个空回答
+func TestEmptyAnswerAtOutputCap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"content":[{"type":"thinking","thinking":"想了很久"}],"usage":{"input_tokens":10,"output_tokens":64}}`))
+	}))
+	defer srv.Close()
+	cl, err := FromConfig("t", core.ModelConfig{API: "anthropic", BaseURL: srv.URL}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.Ask(context.Background(), Request{Prompt: "p", MaxTokens: 64}); err == nil || !strings.Contains(err.Error(), "思考") {
+		t.Fatal("应报输出额度用光", err)
+	}
+}

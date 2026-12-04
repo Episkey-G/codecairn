@@ -315,7 +315,7 @@ func ask(cl, judge llm.Client, q Question, c Context, model, mode string) Answer
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	r, err := cl.Ask(ctx, llm.Request{System: systemPrompt, Prompt: prompt, MaxTokens: 2048})
+	r, err := cl.Ask(ctx, llm.Request{System: systemPrompt, Prompt: prompt, MaxTokens: 8192})
 	if err != nil {
 		a.Err = err.Error()
 		a.Hits = make([]bool, len(q.Points))
@@ -328,7 +328,7 @@ func ask(cl, judge llm.Client, q Question, c Context, model, mode string) Answer
 		for i, alts := range q.Points {
 			lines = append(lines, fmt.Sprintf("%d. %s", i+1, strings.Join(alts, " 或 ")))
 		}
-		jr, err := judge.Ask(ctx, llm.Request{System: judgeSys, Schema: judgeSchema, MaxTokens: 1024,
+		jr, err := judge.Ask(ctx, llm.Request{System: judgeSys, Schema: judgeSchema, MaxTokens: 4096,
 			Prompt: fmt.Sprintf("问题：%s\n\n参考要点：\n%s\n\n回答：\n%s", q.Text, strings.Join(lines, "\n"), r.Text)})
 		if err == nil && jr.JSON != nil {
 			raw, _ := jr.JSON["hits"].([]any)

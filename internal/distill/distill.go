@@ -173,7 +173,7 @@ func Model(ws *core.Workspace, name string) (Asker, error) {
 	return func(system, prompt string, schema map[string]any) (map[string]any, Usage) {
 		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 		defer cancel()
-		r, err := cl.Ask(ctx, llm.Request{System: system, Prompt: prompt, Schema: schema, MaxTokens: 2048})
+		r, err := cl.Ask(ctx, llm.Request{System: system, Prompt: prompt, Schema: schema, MaxTokens: 8192})
 		if err != nil || r == nil {
 			return nil, Usage{}
 		}

@@ -378,6 +378,10 @@ func (c *httpClient) Ask(ctx context.Context, req Request) (*Response, error) {
 	}
 	r.Latency = time.Since(start)
 	r.Usage.CostUSD = Cost(c.cfg.Price, r.Usage)
+	// 关不掉思考的模型（MiniMax）可能把输出额度全花在思考上，正文是空的：报错，别当成一个空回答
+	if strings.TrimSpace(r.Text) == "" && r.Usage.OutputTokens >= maxTok {
+		return r, fmt.Errorf("%s 用满了 %d 个输出 token 还没写出正文（多半都花在思考上了）：调大 max_tokens 或关掉思考", c.name, maxTok)
+	}
 	if req.Schema != nil {
 		r.JSON = ExtractJSON(r.Text)
 	}
@@ -604,5 +608,5 @@ func Ping(ctx context.Context, ws *core.Workspace, name string) (*Response, erro
 	if err != nil {
 		return nil, err
 	}
-	return cl.Ask(ctx, Request{System: "这是连通测试。", Prompt: "只回复 OK 两个字母。", MaxTokens: 1024})
+	return cl.Ask(ctx, Request{System: "这是连通测试。", Prompt: "只回复 OK 两个字母。", MaxTokens: 4096})
 }
