@@ -165,3 +165,26 @@ func lock(path string) (release func(), held bool) {
 	}
 	return func() {}, true
 }
+
+// CatchUpSlack 是判断“到点了没有”“今天跑过没有”时的容差：定时器可能比设定时间早几秒触发。
+const CatchUpSlack = 2 * time.Minute
+
+// Due 判断开机或登录时要不要补跑今天这一次：今天的 at 已经过了，安装早于这个时间，且 lastAt 早于这个时间
+// （lastAt 为空表示没跑过）。只补今天的，不补前几天的；返回不补的原因。
+func Due(at, installedAt, lastAt string, now time.Time) (bool, string) {
+	hh, mm, err := ParseAt(at)
+	if err != nil {
+		return false, "安装记录里的时间不对：" + at
+	}
+	slot := time.Date(now.Year(), now.Month(), now.Day(), hh, mm, 0, 0, now.Location()).Add(-CatchUpSlack)
+	if now.Before(slot) {
+		return false, fmt.Sprintf("还没到今天的 %s", at)
+	}
+	if t, err := time.Parse(time.RFC3339, installedAt); err == nil && !t.Before(slot) {
+		return false, fmt.Sprintf("今天 %s 之后才安装，从明天开始", at)
+	}
+	if t, err := time.Parse(time.RFC3339, lastAt); err == nil && !t.Before(slot) {
+		return false, fmt.Sprintf("今天 %s 之后已经跑过", at)
+	}
+	return true, ""
+}

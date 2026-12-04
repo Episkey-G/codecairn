@@ -107,7 +107,8 @@ func TestLaunchdInstallUninstall(t *testing.T) {
 	plist := testkit.ReadFile(t, cfg.File)
 	for _, want := range []string{
 		"<string>" + Label + "</string>",
-		"<string>/home/u/.local/bin/codecairn</string>\n\t\t<string>schedule</string>\n\t\t<string>run</string>\n\t\t<string>--distill</string>",
+		"<string>/home/u/.local/bin/codecairn</string>\n\t\t<string>schedule</string>\n\t\t<string>run</string>\n\t\t<string>--catch-up</string>\n\t\t<string>--distill</string>",
+		"<key>RunAtLoad</key>\n\t<true/>",
 		"<key>Hour</key>\n\t\t<integer>8</integer>", "<key>Minute</key>\n\t\t<integer>30</integer>",
 		"<key>PATH</key>\n\t\t<string>/usr/bin:/bin:/opt/homebrew/bin</string>",
 		"<key>XDG_CONFIG_HOME</key>\n\t\t<string>/cfg dir</string>", s.LogPath(),
@@ -172,7 +173,7 @@ func TestSystemdInstallUninstall(t *testing.T) {
 	if !strings.Contains(svc, `Environment="XDG_CONFIG_HOME=/cfg dir"`) {
 		t.Fatal(svc)
 	}
-	if !strings.Contains(svc, `ExecStart="/home/u/.local/bin/codecairn" "--root" "/data/kb with space" "schedule" "run"`) {
+	if !strings.Contains(svc, `ExecStart="/home/u/.local/bin/codecairn" "--root" "/data/kb with space" "schedule" "run" "--catch-up"`) {
 		t.Fatal(svc)
 	}
 	tm := testkit.ReadFile(t, cfg.File)
@@ -202,7 +203,7 @@ func TestCronKeepsOtherLines(t *testing.T) {
 	if strings.Count(f.cron, CronBegin) != 1 || !strings.HasPrefix(f.cron, "MAILTO=me\n0 * * * * /usr/bin/backup\n") {
 		t.Fatalf("%q", f.cron)
 	}
-	if !strings.Contains(f.cron, "30 8 * * * PATH='/usr/bin:/bin:/opt/homebrew/bin' HOME='"+s.Home+"' XDG_CONFIG_HOME='/cfg dir' '/home/u/.local/bin/codecairn' 'schedule' 'run' >> '") {
+	if !strings.Contains(f.cron, "30 8 * * * PATH='/usr/bin:/bin:/opt/homebrew/bin' HOME='"+s.Home+"' XDG_CONFIG_HOME='/cfg dir' '/home/u/.local/bin/codecairn' 'schedule' 'run' '--catch-up' >> '") {
 		t.Fatalf("%q", f.cron)
 	}
 	if _, err := s.Uninstall(); err != nil {
@@ -263,5 +264,42 @@ func TestLock(t *testing.T) {
 	}
 	if _, held3 := lock(p); held3 {
 		t.Fatal("超过 TTL 的锁要接管")
+	}
+}
+
+func TestCronRebootCatchUp(t *testing.T) {
+	f := &fake{hasCron: true}
+	if _, err := f.sys(t, "linux").Install(opts(Cron)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.cron, "\n@reboot PATH=") || strings.Count(f.cron, "'--catch-up'") != 2 {
+		t.Fatalf("关机错过时开机补跑：%q", f.cron)
+	}
+}
+
+func TestDue(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 4, h, m, 0, 0, loc) }
+	rfc := func(t time.Time) string { return t.Format(time.RFC3339) }
+	installed := rfc(at(10, 0).AddDate(0, 0, -3))
+	yesterday := rfc(at(10, 0).AddDate(0, 0, -1))
+	cases := []struct {
+		name       string
+		inst, last string
+		now        time.Time
+		want       bool
+	}{
+		{"到点、今天没跑", installed, yesterday, at(10, 0), true},
+		{"定时器早几秒触发", installed, yesterday, at(9, 59), true},
+		{"关机错过，下午登录补跑", installed, yesterday, at(15, 30), true},
+		{"从没跑过", installed, "", at(11, 0), true},
+		{"还没到点", installed, yesterday, at(8, 0), false},
+		{"今天已经跑过", installed, rfc(at(10, 1)), at(15, 0), false},
+		{"今天到点后才安装", rfc(at(12, 0)), "", at(12, 0), false},
+	}
+	for _, c := range cases {
+		if got, why := Due("10:00", c.inst, c.last, c.now); got != c.want {
+			t.Errorf("%s：got %v（%s）", c.name, got, why)
+		}
 	}
 }

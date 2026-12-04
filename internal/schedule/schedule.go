@@ -149,7 +149,7 @@ func Argv(o Options) []string {
 	if o.Root != "" {
 		argv = append(argv, "--root", o.Root)
 	}
-	argv = append(argv, "schedule", "run")
+	argv = append(argv, "schedule", "run", "--catch-up")
 	if o.Distill {
 		argv = append(argv, "--distill")
 	}
@@ -216,7 +216,9 @@ func (s *Sys) Install(o Options) (*Config, error) {
 			env = append(env, kv[0]+"="+shq(kv[1]))
 		}
 		line := fmt.Sprintf("%d %d * * * %s %s >> %s 2>&1", mm, hh, strings.Join(env, " "), shJoin(argv), shq(s.LogPath()))
-		line = strings.ReplaceAll(line, "%", `\%`) // cron 把 % 当换行
+		// @reboot：设定时间电脑关着，开机后补跑（--catch-up 判断今天跑过没有）
+		boot := fmt.Sprintf("@reboot %s %s >> %s 2>&1", strings.Join(env, " "), shJoin(argv), shq(s.LogPath()))
+		line = strings.ReplaceAll(line+"\n"+boot, "%", `\%`) // cron 把 % 当换行
 		next := stripRegion(cur) + CronBegin + "\n" + line + "\n" + CronEnd + "\n"
 		if out, err := s.Run(next, "crontab", "-"); err != nil {
 			return nil, core.Errorf("写 crontab 失败：%s", strings.TrimSpace(out))
@@ -373,6 +375,8 @@ func (s *Sys) plist(argv []string, hh, mm int) string {
 		<key>Minute</key>
 		<integer>` + strconv.Itoa(mm) + `</integer>
 	</dict>
+	<key>RunAtLoad</key>
+	<true/>
 	<key>EnvironmentVariables</key>
 	<dict>
 ` + env.String() + `	</dict>
@@ -404,7 +408,8 @@ StandardError=append:` + s.LogPath() + `
 `
 }
 
-// timer 用 Persistent=true：电脑在设定时间关着或睡着，开机后补跑一次（launchd 的日历任务本身就会补跑）。
+// timer 用 Persistent=true：电脑在设定时间关着或睡着，开机后补跑一次。launchd 的日历任务只补睡眠错过的，
+// 关机错过的靠 RunAtLoad（登录时）；cron 靠 @reboot。后两种都带 --catch-up，今天跑过就不再跑。
 func timer(hh, mm int) string {
 	return fmt.Sprintf(`# 由 codecairn schedule install 生成；重新安装会覆盖，codecairn schedule uninstall 删除
 [Unit]
