@@ -62,6 +62,10 @@ func (f *fake) ask(system, prompt string, schema map[string]any, repos []string)
 			if len(repos) != 1 {
 				panic("verify should get the anchored repo")
 			}
+			// 模型读的是远端主分支的快照，不是本地检出（本地检出还停在 init，没有 Retry）
+			if data, err := os.ReadFile(filepath.Join(repos[0], "app", "handler.go")); err != nil || !strings.Contains(string(data), "func Retry()") {
+				panic("verify should read a snapshot of origin/main")
+			}
 			return v, 0.01
 		}
 	}

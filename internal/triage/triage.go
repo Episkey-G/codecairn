@@ -17,11 +17,13 @@
 package triage
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -160,11 +162,13 @@ type Triager struct {
 	Ask    Asker
 	Now    func() time.Time
 	DryRun bool
+	tmp    string            // 远端主分支快照的临时目录
+	snaps  map[string]string // 仓库名 → 快照目录
 }
 
 // New 构造 Triager；ask 为 nil 时用 claude -p。
 func New(ws *core.Workspace, store *core.Store, ask Asker) *Triager {
-	t := &Triager{WS: ws, Store: store, Ask: ask, Now: time.Now}
+	t := &Triager{WS: ws, Store: store, Ask: ask, Now: time.Now, snaps: map[string]string{}}
 	if t.Ask == nil {
 		t.Ask = t.askClaude
 	}
@@ -213,7 +217,7 @@ const verifySys = `你在核实一条候选事实是否和代码一致。用 Rea
 - refuted：代码明确与它矛盾；
 - unverifiable：代码里找不到依据（例如生产环境现状、操作步骤、外部系统），或者你不确定。
 不确定时一律答 unverifiable。supported 和 refuted 必须在 quotes 里给出 1–3 段代码原文作依据：repo 填给定的仓库名，
-path 是仓库内相对路径，text 从文件里逐字复制 1–3 行（不要改写、不要省略号、不要加行号）。程序会逐字核对，对不上就作废。
+path 是仓库内相对路径（相对给定的快照目录），text 从文件里逐字复制 1–3 行（不要改写、不要省略号、不要加行号）。程序会逐字核对，对不上就作废。
 只输出 JSON。`
 
 var verifySchema = map[string]any{"type": "object", "properties": map[string]any{
@@ -265,6 +269,7 @@ func (s Summary) Count(action string) int {
 func (t *Triager) Run(out func(string)) (Summary, error) {
 	cfg := t.WS.Settings.Triage
 	var sum Summary
+	defer t.cleanup()
 	items := t.dedupe(Load(t.WS), &sum)
 	now := t.Now()
 	verified := 0
@@ -340,15 +345,98 @@ func (t *Triager) record(sum *Summary, a Action) {
 	ledger.Append(t.WS, inbox.TriageLog, r)
 }
 
-// repoDirs 是条目锚定、而且本地登记了的仓库：名字 → 路径。
-func (t *Triager) repoDirs(e *core.Entry) map[string]string {
+// repoDirs 是这次核实要查的仓库：条目锚定的，加上候选原文或证据里点名的其他登记仓库（最多 6 个）。名字 → 路径。
+func (t *Triager) repoDirs(e *core.Entry, it Item) map[string]string {
 	out := map[string]string{}
 	for _, a := range e.Anchors {
 		if p, ok := t.WS.Repos[a.Repo]; ok && gitx.IsRepo(p) {
 			out[a.Repo] = p
 		}
 	}
+	text := it.Claim + " " + it.Evidence
+	names := make([]string, 0, len(t.WS.Repos))
+	for n := range t.WS.Repos {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if len(out) >= 6 {
+			break
+		}
+		p := t.WS.Repos[n]
+		if _, ok := out[n]; !ok && len(n) >= 3 && (strings.Contains(text, n) || strings.Contains(text, filepath.Base(p))) && gitx.IsRepo(p) {
+			out[n] = p
+		}
+	}
 	return out
+}
+
+// snapshot 把仓库远端主分支的文件导出到临时目录（不动仓库本身），模型只读这份快照：
+// 本地检出可能落后或在别的分支上，读它会引用到远端主分支上没有的代码。同一次运行里每个仓库只导出一次。
+func (t *Triager) snapshot(name, repo string) (string, string) {
+	ref := gitx.DefaultBranch(repo)
+	if ref == "" {
+		ref = "HEAD"
+	}
+	if d, ok := t.snaps[name]; ok {
+		return d, ref
+	}
+	if t.tmp == "" {
+		t.tmp, _ = os.MkdirTemp("", "codecairn-triage-")
+	}
+	dir := filepath.Join(t.tmp, name)
+	if t.tmp == "" || os.MkdirAll(dir, 0o755) != nil || exportTree(repo, ref, dir) != nil {
+		dir = repo // 导出失败就退回本地检出；引用照样在远端主分支上核对
+	}
+	t.snaps[name] = dir
+	return dir, ref
+}
+
+// exportTree 用 git archive 导出 ref 的文件树到 dir。
+func exportTree(repo, ref, dir string) error {
+	cmd := exec.Command("git", "-C", repo, "archive", "--format=tar", ref)
+	r, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	tr := tar.NewReader(r)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			_ = cmd.Wait()
+			return err
+		}
+		p := filepath.Join(dir, filepath.FromSlash(h.Name))
+		if !strings.HasPrefix(p, dir+string(os.PathSeparator)) {
+			continue
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			_ = os.MkdirAll(p, 0o755)
+		case tar.TypeReg:
+			_ = os.MkdirAll(filepath.Dir(p), 0o755)
+			f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			if err != nil {
+				continue
+			}
+			_, _ = io.Copy(f, tr)
+			f.Close()
+		}
+	}
+	return cmd.Wait()
+}
+
+func (t *Triager) cleanup() {
+	if t.tmp != "" {
+		_ = os.RemoveAll(t.tmp)
+		t.tmp, t.snaps = "", map[string]string{}
+	}
 }
 
 func (t *Triager) verify(it Item) (Action, float64) {
@@ -357,7 +445,7 @@ func (t *Triager) verify(it Item) (Action, float64) {
 	if err != nil {
 		return human("目标条目找不到："+err.Error(), nil), 0
 	}
-	repos := t.repoDirs(e)
+	repos := t.repoDirs(e, it)
 	if len(repos) == 0 {
 		return human("条目没有本地可查的仓库", nil), 0
 	}
@@ -367,12 +455,9 @@ func (t *Triager) verify(it Item) (Action, float64) {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		ref := gitx.DefaultBranch(repos[n])
-		if ref == "" {
-			ref = "HEAD"
-		}
-		dirs = append(dirs, repos[n])
-		lines = append(lines, fmt.Sprintf("- %s：%s（以 %s 为准）", n, repos[n], ref))
+		dir, ref := t.snapshot(n, repos[n])
+		dirs = append(dirs, dir)
+		lines = append(lines, fmt.Sprintf("- %s：%s（%s 的快照，只读这里）", n, dir, ref))
 	}
 	kind := "补充：条目里没写这条，判断它是否成立；supported 时在 sentence 里写一句要并进条目的话（≤120 字，写清主体）。"
 	if it.Conflict {
