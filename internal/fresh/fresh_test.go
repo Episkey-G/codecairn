@@ -299,7 +299,7 @@ func TestCheckAllCountsTouchedWithoutNotifying(t *testing.T) {
 	u.Push("app/handler.go", handler+"\n// x\n", "comment")
 	var sent []string
 	orig := fresh.Notify
-	fresh.Notify = func(title, msg string) { sent = append(sent, title) }
+	fresh.Notify = func(title, msg string, ws *core.Workspace, view string) { sent = append(sent, title) }
 	defer func() { fresh.Notify = orig }()
 	report, _, err := fresh.CheckAll(ws, st, false, true, "codecairn")
 	if err != nil || !strings.Contains(report, "TOUCHED 1") || len(sent) != 0 {

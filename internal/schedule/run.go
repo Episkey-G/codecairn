@@ -96,7 +96,7 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 			out("  " + f.String())
 		}
 		if n := lint.Errors(fs); n > 0 {
-			fresh.Notify(fmt.Sprintf("%s 体检：%d 个错误", prog, n), fmt.Sprintf("运行 %s --root %s lint 查看", prog, core.Display(root)))
+			fresh.Notify(fmt.Sprintf("%s 体检：%d 个错误", prog, n), fmt.Sprintf("点开看体检结果（或运行 %s --root %s lint）", prog, core.Display(root)), ws, "lint")
 		}
 	}
 

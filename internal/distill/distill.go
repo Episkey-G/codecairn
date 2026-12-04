@@ -626,10 +626,10 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 	}
 	out(fmt.Sprintf("处理 %d 个来源，生成 %d 张候选卡，花费 $%.4f（输入 %d、输出 %d、缓存读 %d tokens）", len(sources), cards, total.CostUSD, total.InputTokens, total.OutputTokens, total.CacheRead))
 	if paused && doNotify {
-		fresh.Notify(prog+" 沉淀", fmt.Sprintf("本月沉淀花费到了上限 $%.2f，已暂停", cfg.MonthlyBudgetUSD))
+		fresh.Notify(prog+" 沉淀", fmt.Sprintf("本月沉淀花费到了上限 $%.2f，已暂停", cfg.MonthlyBudgetUSD), d.WS, "obs")
 	}
 	if doNotify && cards > 0 {
-		fresh.Notify(prog+" 沉淀", fmt.Sprintf("新增 %d 张候选卡，周整理时处理（%s inbox）", cards, prog))
+		fresh.Notify(prog+" 沉淀", fmt.Sprintf("新增 %d 张候选卡，点开逐条核实", cards), d.WS, "inbox")
 	}
 	return cards, nil
 }
