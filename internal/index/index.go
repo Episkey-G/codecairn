@@ -5,6 +5,7 @@ package index
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -201,8 +202,49 @@ func WriteRoute(store *core.Store) (*Route, error) {
 	return r, nil
 }
 
-// LoadRoute 读路由表；读不到时返回空表。
+// LoadRoute 读路由表；读不到时返回空表。路由表比条目旧（条目被手改、git pull 进来新的、还没跑 index）时先重新生成，
+// 否则新加的触发词要等下次 index 才生效，hook、bench、eval 都会悄悄漏掉。
 func LoadRoute(ws *core.Workspace) *Route {
+	if RouteStale(ws) {
+		if r, err := WriteRoute(&core.Store{WS: ws}); err == nil {
+			return r
+		}
+	}
+	return readRoute(ws)
+}
+
+// RouteStale 说明路由表是不是缺了或比条目旧：比较 route.json 和各包下 .md 文件、目录（删文件会改目录时间）、
+// codecairn.yml、repos.conf 的修改时间。只 stat 不读内容，几百个条目也在 1 毫秒量级。
+func RouteStale(ws *core.Workspace) bool {
+	fi, err := os.Stat(ws.State("route.json"))
+	if err != nil {
+		return true
+	}
+	built := fi.ModTime()
+	newer := func(p string) bool {
+		st, err := os.Stat(p)
+		return err == nil && st.ModTime().After(built)
+	}
+	if newer(filepath.Join(ws.Root, "codecairn.yml")) || newer(filepath.Join(ws.Root, ws.Settings.ReposFile)) {
+		return true
+	}
+	stale := false
+	_ = filepath.WalkDir(ws.PacksDir(), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || stale {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || strings.HasSuffix(d.Name(), ".md") {
+			if info, e := d.Info(); e == nil && info.ModTime().After(built) {
+				stale = true
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	return stale
+}
+
+func readRoute(ws *core.Workspace) *Route {
 	data, err := os.ReadFile(ws.State("route.json"))
 	if err != nil {
 		return &Route{}
