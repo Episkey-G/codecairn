@@ -50,11 +50,18 @@ type fake struct {
 	verify     map[string]map[string]any
 	recheck    string
 	claimCheck string
+	practice   map[string]any
 	calls      int
 }
 
 func (f *fake) ask(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
 	f.calls++
+	if strings.Contains(system, "会话里被实际验证过") {
+		if f.practice != nil {
+			return f.practice, 0.001
+		}
+		return map[string]any{"answer": "not_verified", "records": []any{}, "reason": "没执行"}, 0.001
+	}
 	if strings.Contains(system, "独立复核一条候选事实") {
 		ans := f.claimCheck
 		if ans == "" {
@@ -287,5 +294,87 @@ func TestTriageArchiveNeedsConfirmedContradictionAndMergedCode(t *testing.T) {
 	sum, _ = triage.New(ws, st, f.ask).Run(nil)
 	if sum.Count("archive") != 0 || !strings.Contains(sum.Actions[0].Reason, "还没合进主分支") {
 		t.Fatalf("unmerged local work should go to a human: %+v", sum.Actions)
+	}
+}
+
+func cardFrom(created, session string, lines ...string) string {
+	return strings.Replace(card(created, lines...), "source: 会话 x\n", "source: 会话 x\nsource_key: "+session+"\n", 1)
+}
+
+func TestTriageNotInCode(t *testing.T) {
+	ws, st := setup(t)
+	dir := inbox.CardsDir(ws)
+	now := time.Now()
+	day := now.Format("2006-01-02T15:04:05")
+	transcript := filepath.Join(t.TempDir(), "s1.jsonl")
+	tk.WriteFile(t, transcript, strings.Join([]string{
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"curl --resolve sts.test:80:10.0.0.1 http://sts.test/"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"HTTP/1.1 200 OK"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"curl http://10.0.0.1/"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"400 Bad Request"}]}}`,
+	}, "\n")+"\n")
+	tk.WriteFile(t, ws.State("capture.jsonl"), `{"time":"2026-12-03T00:00:00Z","session_id":"s1","cwd":"/x","transcript_path":"`+transcript+`"}`+"\n")
+	if ex := triage.Execs(transcript); len(ex) != 2 || ex[0].Output != "HTTP/1.1 200 OK" || !ex[1].IsError {
+		t.Fatalf("execs: %+v", ex)
+	}
+	tk.WriteFile(t, filepath.Join(dir, "a.md"), cardFrom(day, "s1",
+		item("测 STS 要用 curl --resolve", "gw", "补充", "high", ""),
+		item("直接用 IP 测会 400", "gw", "补充", "high", ""),
+		item("证书 2027-01-01 到期", "gw", "补充", "high", ""),
+	))
+	unv := func(kind string) map[string]any {
+		return map[string]any{"verdict": "unverifiable", "quotes": []any{}, "reason": "代码里没有", "kind": kind, "sentence": "句子"}
+	}
+	f := &fake{verify: map[string]map[string]any{
+		"测 STS 要用 curl --resolve": unv("procedure"),
+		"直接用 IP 测会 400":           unv("procedure"),
+		"证书 2027-01-01 到期":        unv("runtime"),
+	}}
+	// 实操验证：第一条指认成功的记录 1；第二条指认报错的记录 2（程序要拒绝）
+	f.practice = map[string]any{"answer": "verified", "records": []any{1.0}, "reason": "执行成功", "sentence": "测 STS 用 curl --resolve 指定入口"}
+	tr := triage.New(ws, st, f.ask)
+	ask := tr.Ask
+	tr.Ask = func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
+		if strings.Contains(system, "会话里被实际验证过") && strings.Contains(prompt, "直接用 IP") {
+			return map[string]any{"answer": "verified", "records": []any{2.0}, "reason": "看起来"}, 0
+		}
+		return ask(system, prompt, schema, repos)
+	}
+	sum, _ := tr.Run(nil)
+	if sum.Count("merge") != 2 || sum.Count("human") != 1 {
+		t.Fatalf("%+v", sum.Actions)
+	}
+	body := tk.ReadFile(t, filepath.Join(ws.Root, "packs/demo/references/gw.md"))
+	if !strings.Contains(body, "测 STS 用 curl --resolve 指定入口（依据：实操验证，会话 s1") || !strings.Contains(body, "`curl --resolve sts.test:80:10.0.0.1 http://sts.test/`") {
+		t.Errorf("practice merge:\n%s", body)
+	}
+	if !strings.Contains(body, "句子（依据：截至 "+now.Format("2006-01-02")+"，代码无法核实") {
+		t.Errorf("runtime merge:\n%s", body)
+	}
+	for _, a := range sum.Actions {
+		if a.Action == "human" && !strings.Contains(a.Reason, "操作步骤：模型指认的执行记录") {
+			t.Errorf("error record must not count as verified: %s", a.Reason)
+		}
+	}
+}
+
+func TestTriageRuntimeHumanExpires(t *testing.T) {
+	ws, st := setup(t)
+	ws.Settings.Triage.Runtime = "human"
+	dir := inbox.CardsDir(ws)
+	tk.WriteFile(t, filepath.Join(dir, "a.md"), card(time.Now().Format("2006-01-02T15:04:05"), item("证书 2027-01-01 到期", "gw", "补充", "high", "")))
+	f := &fake{verify: map[string]map[string]any{"证书 2027-01-01 到期": {"verdict": "unverifiable", "quotes": []any{}, "reason": "现状", "kind": "runtime"}}}
+	sum, _ := triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("human") != 1 || !strings.HasPrefix(sum.Actions[0].Reason, "运行时现状：") {
+		t.Fatalf("%+v", sum.Actions)
+	}
+	tr := triage.New(ws, st, f.ask)
+	tr.Now = func() time.Time { return time.Now().AddDate(0, 0, 31) }
+	sum, _ = tr.Run(nil)
+	if sum.Count("expire") != 1 {
+		t.Fatalf("runtime facts nobody handled should expire: %+v", sum.Actions)
+	}
+	if _, _, total := inbox.Pending(ws); total != 0 {
+		t.Errorf("expired runtime fact still pending: %d", total)
 	}
 }

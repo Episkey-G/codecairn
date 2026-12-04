@@ -78,6 +78,10 @@ type Settings struct {
 		MaxUSDPerRun  float64 `yaml:"max_usd_per_run"`
 		// 低置信、只出现过一次的补充，这么多天没有别的会话再提到就过期归档。0 不过期
 		ExpireDays int `yaml:"expire_days"`
+		// 代码证明不了的运行时现状（证书到期日、索引保留、压测数字……）：merge 写成“截至某日”并入；
+		// human 交给人，RuntimeDays 天没人处理就过期归档
+		Runtime     string `yaml:"runtime"`
+		RuntimeDays int    `yaml:"runtime_days"`
 	} `yaml:"triage"`
 	// 知识库的变更日志（进 git、只追加）：新建条目、核实结论都记一行，人能直接读、能 grep
 	LogFile string `yaml:"log_file"`
@@ -100,6 +104,7 @@ func DefaultSettings() Settings {
 	s.LogFile = "log.md"
 	s.Triage.Auto, s.Triage.Model, s.Triage.BudgetPerCall = true, "haiku", "0.3"
 	s.Triage.MaxItems, s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 20, 1.0, 14
+	s.Triage.Runtime, s.Triage.RuntimeDays = "merge", 30
 	return s
 }
 

@@ -158,9 +158,11 @@ It needs the `codecairn` binary (above). If you already pasted `codecairn hooks 
 | the code supports an addition | appended to the entry under "补充（自动核实）" with its source | cheap model, read-only tools |
 | the code supports a correction | the old sentence is replaced only if a second, independent check agrees; the old sentence stays in `log.md` | two calls |
 | the code refutes it | candidate archived with the reason | one call |
-| the code can't tell (production state, procedures), a new entry, an entry with uncommitted edits | stays in your inbox with the reason | — |
+| a procedure (how to test, what to do on a 401) or a tool whose code you don't have | appended only if the session it came from actually ran it and the output shows success; codecairn reads the tool calls and results from the transcript itself and cites the command | one call |
+| a runtime fact (certificate expiry, index retention, a benchmark number) | appended as "as of <date>, not checkable in code" (`triage.runtime: merge`), or left for you and expired after `triage.runtime_days` (30) with `runtime: human` | — |
+| the code can't tell otherwise, a new entry, an entry with uncommitted edits, quoted files with unmerged local commits | stays in your inbox with the reason | — |
 
-Nothing is written on the model's word alone: every supported or refuted verdict must quote the code, and codecairn checks each quote verbatim against the remote main branch before acting. Each write is its own commit in the knowledge base (entry + `log.md`); `codecairn triage undo <commit>` reverts it and puts the candidate back for you. Limits: `triage.max_items` per run (20) and `triage.max_usd_per_run` (1.0).
+Nothing is written on the model's word alone: every supported or refuted verdict must quote the code, and codecairn checks each quote verbatim against the remote main branch before acting (the model reads a snapshot of that branch, not your checkout). Archiving needs a second, independent check that the code contradicts the candidate; "not mentioned in the code" is not enough. Each write is its own commit in the knowledge base (entry + `log.md`); `codecairn triage undo <commit>` reverts it and puts the candidate back for you. Limits: `triage.max_items` per run (20) and `triage.max_usd_per_run` (1.0).
 
 ### Daily check
 

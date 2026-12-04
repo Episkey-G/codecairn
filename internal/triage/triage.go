@@ -44,13 +44,15 @@ type Item struct {
 	ID, File, Claim, Target, Evidence, Confidence, Note string
 	Conflict                                            bool
 	Created                                             time.Time
-	Sightings                                           int // 同一目标下被几次会话提到（去重后合并计数）
+	Sightings                                           int    // 同一目标下被几次会话提到（去重后合并计数）
+	SourceKey                                           string // 候选卡的来源：会话 id 或记忆文件
 }
 
 var (
 	itemRe    = regexp.MustCompile("(?m)^- \\*\\*结论\\*\\*：(.+)\n  - 目标：`([^`]+)`（([^，）]+)(?:，置信度 ([a-z]+))?）(.*)$")
 	evRe      = regexp.MustCompile(`(?m)\A\n  - 证据：(.*)$`)
 	createdRe = regexp.MustCompile(`(?m)^created:\s*(\S+)`)
+	sourceRe  = regexp.MustCompile(`(?m)^source_key:\s*(.+)$`)
 )
 
 // Load 读所有待处理卡片里还没被分诊处理过的结论（交给人的也跳过：不重复花 token）。
@@ -75,6 +77,10 @@ func Load(ws *core.Workspace) []Item {
 				created = fi.ModTime()
 			}
 		}
+		srcKey := ""
+		if m := sourceRe.FindStringSubmatch(text); m != nil {
+			srcKey = strings.TrimSpace(m[1])
+		}
 		for _, loc := range itemRe.FindAllStringSubmatchIndex(text, -1) {
 			g := func(i int) string {
 				if loc[2*i] < 0 {
@@ -83,7 +89,7 @@ func Load(ws *core.Workspace) []Item {
 				return text[loc[2*i]:loc[2*i+1]]
 			}
 			it := Item{File: filepath.Base(f), Claim: strings.TrimSpace(g(1)), Target: g(2), Confidence: g(4),
-				Conflict: strings.Contains(g(3), "冲突"), Created: created, Sightings: 1}
+				Conflict: strings.Contains(g(3), "冲突"), Created: created, Sightings: 1, SourceKey: srcKey}
 			it.Note = strings.TrimPrefix(strings.TrimSpace(g(5)), "：")
 			if m := evRe.FindStringSubmatch(text[loc[1]:]); m != nil {
 				it.Evidence = strings.TrimSpace(m[1])
@@ -103,17 +109,25 @@ func Load(ws *core.Workspace) []Item {
 
 func handled(ws *core.Workspace) map[string]bool {
 	out := map[string]bool{}
+	for _, r := range readLog(ws) {
+		out[r.ID] = true // 撤回过的也不再自动处理：留给人
+	}
+	return out
+}
+
+func readLog(ws *core.Workspace) []Record {
 	f, err := os.Open(ws.State(inbox.TriageLog))
 	if err != nil {
-		return out
+		return nil
 	}
 	defer f.Close()
+	var out []Record
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		var r Record
 		if json.Unmarshal(sc.Bytes(), &r) == nil && r.ID != "" {
-			out[r.ID] = true // 撤回过的也不再自动处理：留给人
+			out = append(out, r)
 		}
 	}
 	return out
@@ -134,6 +148,10 @@ type Verdict struct {
 	Sentence string  `json:"sentence"` // 补充：要并进条目的一句话
 	Old      string  `json:"old"`      // 冲突：条目里要换掉的原句（原样）
 	New      string  `json:"new"`      // 冲突：换成的句子
+	// Kind 是代码查不到时的类别：procedure（操作步骤 / SOP）、runtime（某个时间点的运行时现状）、
+	// external（代码在本机没有的仓库或工具里）、code（本该在代码里却没找到）
+	Kind  string `json:"kind"`
+	Basis string `json:"-"` // 不是代码引用时的依据说明（实操验证的会话、截至日期）
 }
 
 // Record 是 triage-log.jsonl 的一行。
@@ -218,6 +236,9 @@ const verifySys = `你在核实一条候选事实是否和代码一致。用 Rea
 - unverifiable：代码里找不到依据（例如生产环境现状、操作步骤、外部系统），或者你不确定。
 不确定时一律答 unverifiable。supported 和 refuted 必须在 quotes 里给出 1–3 段代码原文作依据：repo 填给定的仓库名，
 path 是仓库内相对路径（相对给定的快照目录），text 从文件里逐字复制 1–3 行（不要改写、不要省略号、不要加行号）。程序会逐字核对，对不上就作废。
+unverifiable 时在 kind 里说明原因类别：procedure = 操作步骤 / SOP（怎么测、怎么查、出错时找谁）；runtime = 某个时间点的运行时现状
+（证书到期日、索引保留、压测数字、IP、资源用量）；external = 依据在给定仓库以外的代码或工具里；code = 本该在给定仓库里却没找到。
+不论哪种 verdict，sentence 都写一句要并进条目的话（≤120 字，写清主体）。
 只输出 JSON。`
 
 var verifySchema = map[string]any{"type": "object", "properties": map[string]any{
@@ -226,6 +247,7 @@ var verifySchema = map[string]any{"type": "object", "properties": map[string]any
 		"repo": map[string]any{"type": "string"}, "path": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}},
 		"required": []string{"repo", "path", "text"}}},
 	"reason":   map[string]any{"type": "string"},
+	"kind":     map[string]any{"type": "string", "enum": []string{"code", "procedure", "runtime", "external"}},
 	"sentence": map[string]any{"type": "string"},
 	"old":      map[string]any{"type": "string"},
 	"new":      map[string]any{"type": "string"},
@@ -296,6 +318,7 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 			out(fmt.Sprintf("%s %s → %s：%s", it.Target, core.Head(it.Claim, 40), label[a.Action], core.Head(a.Reason, 60)))
 		}
 	}
+	t.expireRuntime(&sum, now)
 	if !t.DryRun {
 		t.archiveDone()
 	}
@@ -472,7 +495,8 @@ func (t *Triager) verify(it Item) (Action, float64) {
 		return human("模型没给出结果", nil), cost
 	}
 	if v.Verdict == "unverifiable" {
-		return human("代码里查不到依据："+v.Reason, v), cost
+		a, c := t.notInCode(it, e, v)
+		return a, cost + c
 	}
 	good := t.checkQuotes(v.Quotes, repos)
 	if len(good) == 0 {
@@ -666,6 +690,9 @@ func (t *Triager) apply(a Action, e *core.Entry) Action {
 	}
 	text := readFile(e.Path)
 	cite := citeOf(a.V.Quotes)
+	if a.V.Basis != "" {
+		cite = a.V.Basis
+	}
 	var note string
 	switch a.Action {
 	case "merge":
