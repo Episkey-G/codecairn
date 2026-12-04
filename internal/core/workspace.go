@@ -67,6 +67,18 @@ type Settings struct {
 		// 条目里 unverifiable 的前提（代码查不到的生产现状、操作步骤）超过这么多天没复核就提醒。0 不提醒
 		UnverifiableDays int `yaml:"unverifiable_days"`
 	} `yaml:"fresh"`
+	// Triage 是候选卡的自动分诊（见 internal/triage）
+	Triage struct {
+		// 定时任务开了沉淀时，沉淀后自动分诊；false 时只能手动 codecairn triage
+		Auto  bool   `yaml:"auto"`
+		Model string `yaml:"model"`
+		// 单次调用上限（美元）、每次运行最多核实几条、每次运行最多花多少（美元，0 不限）
+		BudgetPerCall string  `yaml:"budget_per_call"`
+		MaxItems      int     `yaml:"max_items"`
+		MaxUSDPerRun  float64 `yaml:"max_usd_per_run"`
+		// 低置信、只出现过一次的补充，这么多天没有别的会话再提到就过期归档。0 不过期
+		ExpireDays int `yaml:"expire_days"`
+	} `yaml:"triage"`
 	// 知识库的变更日志（进 git、只追加）：新建条目、核实结论都记一行，人能直接读、能 grep
 	LogFile string `yaml:"log_file"`
 }
@@ -86,6 +98,8 @@ func DefaultSettings() Settings {
 	s.Report.SkipDirs = []string{"private-var", "private-tmp"}
 	s.Fresh.SessionFetchMinutes, s.Fresh.UnverifiableDays = 30, 180
 	s.LogFile = "log.md"
+	s.Triage.Auto, s.Triage.Model, s.Triage.BudgetPerCall = true, "haiku", "0.3"
+	s.Triage.MaxItems, s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 20, 1.0, 14
 	return s
 }
 

@@ -85,6 +85,8 @@ codecairn install                link packs into agent skill dirs; generate fall
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
 codecairn hooks --print          print the Claude Code hooks snippet
 codecairn distill                cheap-model extraction of candidate facts into an inbox (never edits packs)
+codecairn triage [--dry-run]     auto-triage candidates against the code: merge what the code supports into the entry,
+                                 archive what it refutes, leave only what code can't answer for you (`triage undo <commit>`)
 codecairn inbox                  review candidates
 codecairn report                 how sessions used the knowledge, and hint efficacy: hinted → opened,
                                  hinted but never opened (noisy triggers), opened without a hint (routing gaps)
@@ -145,6 +147,20 @@ The plugin wires all hooks for every project and adds a skill that teaches agent
 ```
 
 It needs the `codecairn` binary (above). If you already pasted `codecairn hooks --print` into a project's settings, remove those hooks there, or both will fire. If you use `hooks --print` instead, print it again after upgrading: it now includes the async `SessionStart` check.
+
+### What still needs you
+
+`distill` turns sessions into candidate facts; `triage` (run after it by the daily job when distill is on, `triage.auto: true`) decides most of them without you:
+
+| | What happens | Cost |
+|---|---|---|
+| duplicates, stale low-confidence one-offs | merged or expired (`triage.expire_days`, 14) | 0 tokens |
+| the code supports an addition | appended to the entry under "补充（自动核实）" with its source | cheap model, read-only tools |
+| the code supports a correction | the old sentence is replaced only if a second, independent check agrees; the old sentence stays in `log.md` | two calls |
+| the code refutes it | candidate archived with the reason | one call |
+| the code can't tell (production state, procedures), a new entry, an entry with uncommitted edits | stays in your inbox with the reason | — |
+
+Nothing is written on the model's word alone: every supported or refuted verdict must quote the code, and codecairn checks each quote verbatim against the remote main branch before acting. Each write is its own commit in the knowledge base (entry + `log.md`); `codecairn triage undo <commit>` reverts it and puts the candidate back for you. Limits: `triage.max_items` per run (20) and `triage.max_usd_per_run` (1.0).
 
 ### Daily check
 

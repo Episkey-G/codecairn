@@ -32,6 +32,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/report"
 	"github.com/Episkey-G/codecairn/internal/scaffold"
 	"github.com/Episkey-G/codecairn/internal/status"
+	"github.com/Episkey-G/codecairn/internal/triage"
 	"github.com/Episkey-G/codecairn/internal/ui"
 	"gopkg.in/yaml.v3"
 )
@@ -73,6 +74,9 @@ const usage = `codecairn 命令行。
   inbox [done <文件…>]               列出待处理的候选卡和待确认的核实提议；done 归档处理完的卡
   distill [--since D] [--limit N] [--dry-run] [--notify]
                                      从新会话和自动记忆里抽候选事实（便宜模型），生成候选卡
+  triage [--dry-run] | triage undo <提交号>
+                                     候选卡自动分诊：对照代码核实，能判定的直接并入条目或归档（进 git、可撤回），
+                                     只把代码查不到的留给人；--dry-run 只看会怎么处理（仍会调模型）
   report [起始日期]                   各会话对知识包的使用和沉淀统计
   hook <prompt|tool|stop|instructions|session> [--agent claude]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
@@ -456,6 +460,38 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			}
 			env.out(fmt.Sprintf("\n待确认的核实提议 %d 条（`%s confirm` 逐条确认）：%s", len(props), env.Prog, strings.Join(ids, "、")))
 		}
+		return 0, nil
+
+	case "triage":
+		a, err := parse(rest, []string{"dry-run"}, nil)
+		if err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		if len(a.pos) == 2 && a.pos[0] == "undo" {
+			r, err := triage.Undo(ws, a.pos[1])
+			if err != nil {
+				return 0, err
+			}
+			env.out(fmt.Sprintf("已撤回对 %s 的自动处理（%s），这条结论回到待处理，以后不再自动处理", r.Target, r.Action))
+			return 0, nil
+		}
+		if len(a.pos) > 0 {
+			return 0, core.Errorf("用法：triage [--dry-run] | triage undo <提交号或结论编号>")
+		}
+		if distill.ClaudeBin() == "" {
+			return 0, core.Errorf("triage：找不到 claude 命令")
+		}
+		t := triage.New(ws, store, nil)
+		t.DryRun = a.bools["dry-run"]
+		sum, err := t.Run(env.out)
+		if err != nil {
+			return 0, err
+		}
+		env.out(triage.Format(sum, t.DryRun))
 		return 0, nil
 
 	case "distill":

@@ -132,6 +132,8 @@ type candItem struct {
 	Confidence string `json:"confidence"`
 	Note       string `json:"note"`
 	Evidence   string `json:"evidence"`
+	// Why 是自动分诊把它交给人的原因（代码查不到依据、建议新建条目……）；没分诊过为空
+	Why string `json:"why,omitempty"`
 }
 
 type cardView struct {
@@ -150,6 +152,13 @@ func cards(ws *core.Workspace) []cardView {
 	d := inbox.CardsDir(ws)
 	des, _ := os.ReadDir(d)
 	out := []cardView{}
+	resolved := inbox.Resolved(ws)
+	why := map[string]string{}
+	eachJSON(ws.State(inbox.TriageLog), func(r map[string]any) {
+		if id, _ := r["id"].(string); id != "" && r["action"] == "human" {
+			why[id], _ = r["reason"].(string)
+		}
+	})
 	for _, de := range des {
 		if de.IsDir() || !strings.HasSuffix(de.Name(), ".md") {
 			continue
@@ -168,8 +177,12 @@ func cards(ws *core.Workspace) []cardView {
 		}
 		cv := cardView{File: de.Name(), Source: meta["source"], Created: meta["created"], Items: []candItem{}}
 		for _, m := range itemRe.FindAllStringSubmatch(text, -1) {
+			id := inbox.ClaimID(de.Name(), m[1])
+			if resolved[id] != "" { // 自动分诊已经处理掉了
+				continue
+			}
 			cv.Items = append(cv.Items, candItem{Claim: m[1], Target: m[2], Tag: strings.TrimSpace(strings.TrimPrefix(m[3], "⚠")),
-				Conflict: strings.Contains(m[3], "冲突"), Confidence: m[4], Note: m[5], Evidence: m[6]})
+				Conflict: strings.Contains(m[3], "冲突"), Confidence: m[4], Note: m[5], Evidence: m[6], Why: why[id]})
 		}
 		if len(cv.Items) > 0 {
 			out = append(out, cv)
