@@ -71,6 +71,22 @@ type Settings struct {
 		// 条目里 unverifiable 的前提（代码查不到的生产现状、操作步骤）超过这么多天没复核就提醒。0 不提醒
 		UnverifiableDays int `yaml:"unverifiable_days"`
 	} `yaml:"fresh"`
+	// Triage 是候选卡的自动分诊（见 internal/triage）
+	Triage struct {
+		// 定时任务开了沉淀时，沉淀后自动分诊；false 时只能手动 codecairn triage
+		Auto  bool   `yaml:"auto"`
+		Model string `yaml:"model"`
+		// 单次调用上限（美元）、每次运行最多核实几条、每次运行最多花多少（美元，0 不限）
+		BudgetPerCall string  `yaml:"budget_per_call"`
+		MaxItems      int     `yaml:"max_items"`
+		MaxUSDPerRun  float64 `yaml:"max_usd_per_run"`
+		// 低置信、只出现过一次的补充，这么多天没有别的会话再提到就过期归档。0 不过期
+		ExpireDays int `yaml:"expire_days"`
+		// 代码证明不了的运行时现状（证书到期日、索引保留、压测数字……）：merge 写成“截至某日”并入；
+		// human 交给人，RuntimeDays 天没人处理就过期归档
+		Runtime     string `yaml:"runtime"`
+		RuntimeDays int    `yaml:"runtime_days"`
+	} `yaml:"triage"`
 	// 知识库的变更日志（进 git、只追加）：新建条目、核实结论都记一行，人能直接读、能 grep
 	LogFile string `yaml:"log_file"`
 }
@@ -90,6 +106,9 @@ func DefaultSettings() Settings {
 	s.Report.SkipDirs = []string{"private-var", "private-tmp"}
 	s.Fresh.SessionFetchMinutes, s.Fresh.UnverifiableDays = 30, 180
 	s.LogFile = "log.md"
+	s.Triage.Auto, s.Triage.Model, s.Triage.BudgetPerCall = true, "haiku", "0.3"
+	s.Triage.MaxItems, s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 20, 1.0, 14
+	s.Triage.Runtime, s.Triage.RuntimeDays = "merge", 30
 	return s
 }
 
@@ -142,7 +161,10 @@ func UserConfigPath() string {
 type WorkspaceRef struct {
 	Name  string
 	Root  string
-	Match []string // 目录前缀：在这些目录下工作时用这个库
+	Match []string // 目录前缀：在这些目录下工作时用这个库（可选，一般不用写，见 Attribute）
+	// Remotes 是手写的“主机/组织”（如 github.com/acme）：remote 在这些组织下的仓库归这个库。
+	// 可选：已登记仓库的组织会自动认
+	Remotes []string
 }
 
 // UserConfig 是用户配置（~/.config/codecairn/config.yml）：
@@ -150,17 +172,20 @@ type WorkspaceRef struct {
 //	workspaces:
 //	  - name: work
 //	    root: ~/codecairn
-//	    match: [~/code/]
 //	  - name: personal
 //	    root: ~/notes/kb
-//	    match: [~/side-projects/]
-//	fallback: none        # 目录哪个库都不匹配时：none（不用任何库）或某个库的名字
+//	    match: [~/side-projects/]   # 可选：手写的目录前缀优先
+//	    remotes: [github.com/me]    # 可选：这些组织下的仓库归它
+//	exclude: [~/Downloads]          # 可选：这些目录永远不用任何库
+//	fallback: none        # 哪个库都认不出时：none（不用任何库）或某个库的名字
 //
+// 一般只需列出库：会话所在仓库登记在哪个库的 repos.conf、或和哪个库的仓库同属一个组织，就用哪个库（见 Attribute）。
 // 旧写法只有一行 `root: <目录>`：当成一个名叫 default、没有 match 的库，并作为 fallback，行为和以前一样。
 type UserConfig struct {
 	Path       string
 	Workspaces []WorkspaceRef
-	Fallback   string // 空或 "none" 表示不兜底
+	Fallback   string   // 空或 "none" 表示不兜底
+	Exclude    []string // 真实路径：这些目录下永远不用任何库
 }
 
 // LoadUserConfig 读用户配置；文件不存在或解析失败时返回空配置。
@@ -196,7 +221,13 @@ func LoadUserConfig() UserConfig {
 					ref.Match = append(ref.Match, RealPath(ExpandUser(d)))
 				}
 			}
+			ref.Remotes = AsList(wm.Get("remotes"))
 			uc.Workspaces = append(uc.Workspaces, ref)
+		}
+	}
+	for _, d := range AsList(m.Get("exclude")) {
+		if d = strings.TrimSpace(d); d != "" {
+			uc.Exclude = append(uc.Exclude, RealPath(ExpandUser(d)))
 		}
 	}
 	fb, hasFallback := Str(m.Get("fallback"))
@@ -240,30 +271,11 @@ func Within(p, dir string) bool {
 	return within(RealPath(p), RealPath(dir))
 }
 
-// Resolve 按目录选库：最长的 match 前缀胜出；都不匹配时用 fallback。
-// 返回选中的库和原因（"match" 或 "fallback"）；ok=false 表示不该用任何库。
+// Resolve 按目录选库（顺序见 Attribute），返回选中的库和原因（match / repo / remote / fallback）；
+// ok=false 表示不该用任何库。
 func (uc UserConfig) Resolve(cwd string) (ref WorkspaceRef, why string, ok bool) {
-	d := RealPath(cwd)
-	best := -1
-	for _, w := range uc.Workspaces {
-		for _, m := range w.Match {
-			if within(d, m) && len(m) > best {
-				ref, best = w, len(m)
-			}
-		}
-	}
-	if best >= 0 {
-		return ref, "match", true
-	}
-	if uc.Fallback == "" || uc.Fallback == "none" {
-		return WorkspaceRef{}, "", false
-	}
-	for _, w := range uc.Workspaces {
-		if w.Name == uc.Fallback {
-			return w, "fallback", true
-		}
-	}
-	return WorkspaceRef{}, "", false
+	a := uc.Attribute(cwd)
+	return a.Ref, a.Why, a.OK()
 }
 
 // DiscoverRoot 找知识库根目录：显式传入 → 环境变量 → 从 cwd 往上找 codecairn.yml →
@@ -271,11 +283,17 @@ func (uc UserConfig) Resolve(cwd string) (ref WorkspaceRef, why string, ok bool)
 // hook 运行时的当前目录是用户的项目，所以 hook 一般靠用户配置按目录选库；
 // 目录不属于任何库且没有 fallback 时找不到库，hook 什么都不做。
 func DiscoverRoot(explicit, cwd string) (string, error) {
+	root, _, err := DiscoverRootFor(explicit, cwd)
+	return root, err
+}
+
+// DiscoverRootFor 和 DiscoverRoot 一样，另外返回按用户配置选库的过程（显式指定、环境变量、在知识库目录里时 Why 为空）。
+func DiscoverRootFor(explicit, cwd string) (string, Attribution, error) {
 	if explicit != "" {
-		return RealPath(explicit), nil
+		return RealPath(explicit), Attribution{}, nil
 	}
 	if env := os.Getenv(EnvRoot); env != "" {
-		return RealPath(env), nil
+		return RealPath(env), Attribution{}, nil
 	}
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -283,7 +301,7 @@ func DiscoverRoot(explicit, cwd string) (string, error) {
 	d := RealPath(cwd)
 	for {
 		if fi, err := os.Stat(filepath.Join(d, ConfigName)); err == nil && !fi.IsDir() {
-			return d, nil
+			return d, Attribution{}, nil
 		}
 		parent := filepath.Dir(d)
 		if parent == d {
@@ -292,10 +310,11 @@ func DiscoverRoot(explicit, cwd string) (string, error) {
 		d = parent
 	}
 	uc := LoadUserConfig()
-	if ref, _, ok := uc.Resolve(cwd); ok {
-		return ref.Root, nil
+	a := uc.Attribute(cwd)
+	if a.OK() {
+		return a.Ref.Root, a, nil
 	}
-	return "", Errorf("找不到知识库：%s 不属于任何已登记的知识库。设置 %s、在知识库目录里运行，或在 %s 的 workspaces 里给它配 match", RealPath(cwd), EnvRoot, uc.Path)
+	return "", a, Errorf("找不到知识库：%s 不属于任何已登记的知识库。把它的仓库登记进某个库（codecairn claim %s --to <库名>）、设置 %s，或在知识库目录里运行", RealPath(cwd), Display(RealPath(cwd)), EnvRoot)
 }
 
 // ParseReposFile 读 `名字 = 路径`，# 后是注释；名字以 @ 开头的是项目根目录（install 在那里生成路径规则）。

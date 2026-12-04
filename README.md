@@ -85,6 +85,8 @@ codecairn lint                   model-free structural check: unregistered repos
 codecairn schedule install       daily `check --all` + `lint` via launchd / systemd / cron (`--time HH:MM`,
                                  `--distill` to also extract candidates, which costs tokens); `status`,
                                  `uninstall`, `run` (what the timer calls, also handy by hand)
+codecairn claim [DIR --to KB | --ignore]   repositories you worked in that no knowledge base claims yet;
+                                 assign one to a knowledge base or ignore it
 codecairn install                link packs into agent skill dirs; generate fallback path rules
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
 codecairn hooks --print          print the Claude Code hooks snippet
@@ -92,6 +94,8 @@ codecairn distill                cheap-model extraction of candidate facts into 
                                  every call's cost and input/output/cache tokens go to .state/distill-log.jsonl;
                                  `distill.monthly_budget_usd` caps a calendar month (pauses until next month,
                                  or `on_budget_exceeded: warn` to only warn)
+codecairn triage [--dry-run]     auto-triage candidates against the code: merge what the code supports into the entry,
+                                 archive what it refutes, leave only what code can't answer for you (`triage undo <commit>`)
 codecairn inbox                  review candidates
 codecairn report                 how sessions used the knowledge, and hint efficacy: hinted → opened,
                                  hinted but never opened (noisy triggers), opened without a hint (routing gaps)
@@ -122,18 +126,24 @@ codecairn install                              # link packs into agent skill dir
 codecairn hooks --print                        # paste into your project's .claude/settings.local.json
 ```
 
-Tell codecairn which knowledge base belongs to which directories in `~/.config/codecairn/config.yml`. Hooks pick the knowledge base by the session's directory (longest match wins), so work and personal knowledge never mix:
+List your knowledge bases in `~/.config/codecairn/config.yml`. You don't list directories: hooks pick the knowledge base by the git repository the session is in, so work and personal knowledge never mix:
 
 ```yaml
 workspaces:
   - name: work
     root: ~/team-kb
-    match: [~/code/]
   - name: personal
     root: ~/notes/kb
-    match: [~/side-projects/]
-fallback: none          # a directory no knowledge base matches gets no hints
+fallback: none          # a repository no knowledge base claims gets no hints
 ```
+
+How a session finds its knowledge base (`codecairn root` prints which one and why):
+
+1. **A registered repository**: the session is inside a repository listed in that knowledge base's `repos.conf`, or in another clone of one.
+2. **The same owner**: the repository's remote has the same host and organization as repositories that knowledge base already has (for example `git.example.com/platform`), and no other knowledge base claims that owner. It is registered in `repos.conf` automatically and the change is noted in `log.md`. Your personal GitHub repositories never land in a work knowledge base this way, because the owner differs.
+3. **Nobody claims it**: no hints and no tokens spent. The session is only noted in `~/.local/state/codecairn/unclaimed.jsonl`. `codecairn claim` lists these repositories; `codecairn claim ~/side-projects/blog --to personal` registers one (its earlier sessions are then distilled), `--ignore` stops noting it.
+
+Optional keys: `match: [~/code/]` (directory prefixes, checked first, as before), `remotes: [github.com/acme]` (owners a knowledge base claims before it has any of their repositories), and a top-level `exclude: [~/Downloads]`.
 
 Inside a knowledge base, an entry anchored to repos is only hinted from prompts when you work inside one of those repos; mark it `scope: global` to hint it everywhere the knowledge base applies. A single `root: ~/team-kb` line (what `codecairn root` writes) still works and acts as the fallback.
 
@@ -147,6 +157,22 @@ The plugin wires all hooks for every project and adds a skill that teaches agent
 ```
 
 It needs the `codecairn` binary (above). If you already pasted `codecairn hooks --print` into a project's settings, remove those hooks there, or both will fire. If you use `hooks --print` instead, print it again after upgrading: it now includes the async `SessionStart` check.
+
+### What still needs you
+
+`distill` turns sessions into candidate facts; `triage` (run after it by the daily job when distill is on, `triage.auto: true`) decides most of them without you:
+
+| | What happens | Cost |
+|---|---|---|
+| duplicates, stale low-confidence one-offs | merged or expired (`triage.expire_days`, 14) | 0 tokens |
+| the code supports an addition | appended to the entry under "补充（自动核实）" with its source | cheap model, read-only tools |
+| the code supports a correction | the old sentence is replaced only if a second, independent check agrees; the old sentence stays in `log.md` | two calls |
+| the code refutes it | candidate archived with the reason | one call |
+| a procedure (how to test, what to do on a 401) or a tool whose code you don't have | appended only if the session it came from actually ran it and the output shows success; codecairn reads the commands and their output from the transcript itself (editing or reading a file doesn't count) and cites the command | one call |
+| a runtime fact (certificate expiry, index retention, a benchmark number) | appended as "runtime state, as measured on <date>" only if a command in the source session actually printed it (`triage.runtime: merge`); otherwise left for you and expired after `triage.runtime_days` (30) | one call |
+| the code can't tell otherwise, a new entry, an entry with uncommitted edits, quoted files with unmerged local commits | stays in your inbox with the reason | — |
+
+Nothing is written on the model's word alone: every supported or refuted verdict must quote the code, and codecairn checks each quote verbatim against the remote main branch before acting (the model reads a snapshot of that branch, not your checkout). Archiving needs a second, independent check that the code contradicts the candidate; "not mentioned in the code" is not enough. Each write is its own commit in the knowledge base (entry + `log.md`); `codecairn triage undo <commit>` reverts it and puts the candidate back for you. Limits: `triage.max_items` per run (20) and `triage.max_usd_per_run` (1.0).
 
 ### Daily check
 

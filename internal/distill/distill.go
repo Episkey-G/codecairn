@@ -289,7 +289,7 @@ func (d *Distiller) sessionSources(s *state, since string) []Source {
 		if json.Unmarshal(sc.Bytes(), &c) != nil || len(c.Time) < 10 || c.Time[:10] < since {
 			continue
 		}
-		hit := len(markers) == 0
+		hit := len(markers) == 0 || d.ownsDir(c.Cwd)
 		for _, m := range markers {
 			if strings.Contains(c.Cwd, m) {
 				hit = true
@@ -321,6 +321,19 @@ func (d *Distiller) sessionSources(s *state, since string) []Source {
 			Label: fmt.Sprintf("会话 %s（%s）", core.Head(sid, 8), filepath.Base(c.Cwd))})
 	}
 	return out
+}
+
+// ownsDir 判断目录在不在这个库登记的仓库或项目根下：这些会话本来就归这个库，不受 project_markers 限制
+// （按仓库归属自动登记的新仓库不用再去改 project_markers）。
+func (d *Distiller) ownsDir(cwd string) bool {
+	for _, m := range []map[string]string{d.WS.Repos, d.WS.Projects} {
+		for _, p := range m {
+			if core.Within(cwd, p) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // TranscriptText 只取用户和助手的文字，加上工具调用的一行摘要；不取工具输出。取末尾 limit 个字符。

@@ -2,6 +2,10 @@
 package inbox
 
 import (
+	"bufio"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,6 +30,43 @@ type Group struct {
 	Items  []Item
 }
 
+// ClaimID 是候选卡里一条结论的稳定编号：卡片文件名 + 结论原文。
+func ClaimID(file, claim string) string {
+	sum := sha1.Sum([]byte(filepath.Base(file) + "\n" + strings.TrimSpace(claim)))
+	return hex.EncodeToString(sum[:6])
+}
+
+// TriageLog 是自动分诊的记录文件（state 目录下）。
+const TriageLog = "triage-log.jsonl"
+
+// Resolved 返回已被自动分诊处理掉（并入、作废旧说法、归档、过期、重复）的结论编号；
+// 交给人的（human）不算，它们照样留在待处理里。
+func Resolved(ws *core.Workspace) map[string]string {
+	out := map[string]string{}
+	f, err := os.Open(ws.State(TriageLog))
+	if err != nil {
+		return out
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		var r struct {
+			ID, Action string
+		}
+		if json.Unmarshal(sc.Bytes(), &r) != nil || r.ID == "" {
+			continue
+		}
+		switch {
+		case r.Action == "undo":
+			delete(out, r.ID)
+		case r.Action != "human" && r.Action != "":
+			out[r.ID] = r.Action
+		}
+	}
+	return out
+}
+
 var evidenceRe = regexp.MustCompile("(?m)^  - 证据：(.*)$")
 
 // Pending 返回待处理的候选（按目标条目分组：已有条目在前、数量多的在前），以及冲突数和总数。
@@ -41,6 +82,7 @@ func Pending(ws *core.Workspace) (groups []Group, conflicts, total int) {
 		}
 	}
 	sort.Strings(names)
+	resolved := Resolved(ws)
 	for _, f := range names {
 		data, err := os.ReadFile(filepath.Join(d, f))
 		if err != nil || !strings.Contains(string(data), "status: pending") {
@@ -52,6 +94,9 @@ func Pending(ws *core.Workspace) (groups []Group, conflicts, total int) {
 			ev := ""
 			if m := evidenceRe.FindStringSubmatch(text[loc[1]:]); m != nil {
 				ev = m[1]
+			}
+			if resolved[ClaimID(f, claim)] != "" {
+				continue
 			}
 			if _, ok := by[target]; !ok {
 				order = append(order, target)

@@ -1,0 +1,389 @@
+package triage_test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/inbox"
+	tk "github.com/Episkey-G/codecairn/internal/testkit"
+	"github.com/Episkey-G/codecairn/internal/triage"
+)
+
+const handler = `package app
+
+// Timeout 是网关调用后端的超时。
+const Timeout = 30 * time.Second
+
+func Retry() int { return 3 }
+`
+
+const entry = `---
+title: 网关超时
+anchors:
+  - repo: svc
+    paths: [app/**]
+    verified: SHA
+---
+网关调用后端的超时是 10 秒。
+
+重试由调用方负责。
+`
+
+func card(created string, lines ...string) string {
+	return "---\nstatus: pending\nsource: 会话 x\ncreated: " + created + "\ntargets: [gw]\n---\n\n# 候选\n\n" + strings.Join(lines, "\n") + "\n"
+}
+
+func item(claim, target, tag, conf, note string) string {
+	if note != "" {
+		note = "：" + note
+	}
+	return fmt.Sprintf("- **结论**：%s\n  - 目标：`%s`（%s，置信度 %s）%s\n  - 证据：app/handler.go", claim, target, tag, conf, note)
+}
+
+// fake 按候选原文给出预设的核实结果。
+type fake struct {
+	verify     map[string]map[string]any
+	recheck    string
+	claimCheck string
+	practice   map[string]any
+	calls      int
+}
+
+func (f *fake) ask(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
+	f.calls++
+	if strings.Contains(system, "会话里被实际验证过") {
+		if f.practice != nil {
+			return f.practice, 0.001
+		}
+		return map[string]any{"answer": "not_verified", "records": []any{}, "reason": "没执行"}, 0.001
+	}
+	if strings.Contains(system, "独立复核一条候选事实") {
+		ans := f.claimCheck
+		if ans == "" {
+			ans = "contradicts"
+		}
+		return map[string]any{"answer": ans, "reason": "片段"}, 0.001
+	}
+	if strings.Contains(system, "独立复核") {
+		return map[string]any{"answer": f.recheck, "reason": "片段"}, 0.001
+	}
+	for claim, v := range f.verify {
+		if strings.Contains(prompt, "候选事实："+claim) {
+			if len(repos) != 1 {
+				panic("verify should get the anchored repo")
+			}
+			// 模型读的是远端主分支的快照，不是本地检出（本地检出还停在 init，没有 Retry）
+			if data, err := os.ReadFile(filepath.Join(repos[0], "app", "handler.go")); err != nil || !strings.Contains(string(data), "func Retry()") {
+				panic("verify should read a snapshot of origin/main")
+			}
+			return v, 0.01
+		}
+	}
+	return map[string]any{"verdict": "unverifiable", "quotes": []any{}, "reason": "没找到"}, 0.01
+}
+
+func quote(text string) []any {
+	return []any{map[string]any{"repo": "svc", "path": "app/handler.go", "text": text}}
+}
+
+func setup(t *testing.T) (*core.Workspace, *core.Store) {
+	u := tk.NewUpstream(t)
+	sha := u.Push("app/handler.go", handler, "timeout")
+	root := tk.MakeKB(t, filepath.Join(t.TempDir(), "kb"), map[string]string{"svc": u.Local},
+		map[tk.PackKey]string{{Pack: "demo", ID: "gw"}: strings.ReplaceAll(entry, "SHA", sha)}, "")
+	tk.WriteFile(t, filepath.Join(root, ".gitignore"), ".state/\n_inbox/\n")
+	tk.Sh(t, root, "git", "init", "-q", "-b", "main")
+	tk.Sh(t, root, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "add", "-A")
+	tk.Sh(t, root, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init")
+	tk.Sh(t, root, "git", "config", "user.name", "t")
+	tk.Sh(t, root, "git", "config", "user.email", "t@example.com")
+	return tk.Open(t, root)
+}
+
+func TestTriage(t *testing.T) {
+	ws, st := setup(t)
+	now := time.Now()
+	old := now.AddDate(0, 0, -30).Format("2006-01-02T15:04:05")
+	fresh := now.Format("2006-01-02T15:04:05")
+	dir := inbox.CardsDir(ws)
+	tk.WriteFile(t, filepath.Join(dir, "a.md"), card(fresh,
+		item("网关会重试 3 次", "gw", "补充", "medium", ""),
+		item("网关超时是 30 秒", "gw", "⚠ 与条目冲突", "high", "条目说 10 秒"),
+		item("重试次数写在配置里", "gw", "补充", "high", ""),
+		item("返回码 170 表示签名错", "gw", "补充", "medium", ""),
+	))
+	tk.WriteFile(t, filepath.Join(dir, "b.md"), card(old,
+		item("网关会重试 3 次。", "gw", "补充", "medium", ""), // 和 a.md 的重复
+		item("后端超时可以按 API 配", "gw", "补充", "low", ""),
+		item("应该新建一个限流条目", "new", "补充", "medium", ""),
+	))
+	tk.WriteFile(t, filepath.Join(dir, "c.md"), card(fresh,
+		item("偶尔会有人说起的低置信补充", "gw", "补充", "low", ""),
+	))
+	f := &fake{recheck: "new", verify: map[string]map[string]any{
+		"网关会重试 3 次": {"verdict": "supported", "quotes": quote("func Retry() int { return 3 }"), "reason": "Retry 返回 3",
+			"sentence": "网关失败后重试 3 次（`Retry`）。"},
+		"网关超时是 30 秒": {"verdict": "supported", "quotes": quote("const Timeout = 30 * time.Second"), "reason": "常量是 30 秒",
+			"old": "网关调用后端的超时是 10 秒。", "new": "网关调用后端的超时是 30 秒。"},
+		"重试次数写在配置里":     {"verdict": "supported", "quotes": quote("retries: 3 # 写在配置里"), "reason": "编造的引用"},
+		"返回码 170 表示签名错": {"verdict": "refuted", "quotes": quote("package app"), "reason": "代码里没有 170"},
+	}}
+
+	tk.WriteFile(t, filepath.Join(dir, "d.md"), card(fresh, item("网关 170 是限流", "gw", "补充", "high", "")))
+	f.verify["网关 170 是限流"] = map[string]any{"verdict": "refuted", "quotes": quote("func Retry() int { return 3 }"), "reason": "没有 170"}
+	entryPath := filepath.Join(ws.Root, "packs/demo/references/gw.md")
+	before := tk.ReadFile(t, entryPath)
+
+	// 预演：不写任何东西
+	tr := triage.New(ws, st, f.ask)
+	tr.DryRun = true
+	sum, err := tr.Run(nil)
+	if err != nil || sum.Count("merge") != 1 || sum.Count("supersede") != 1 {
+		t.Fatalf("dry run: %+v %v", sum, err)
+	}
+	if tk.ReadFile(t, entryPath) != before {
+		t.Fatal("dry run must not write")
+	}
+	if _, err := os.Stat(ws.State(inbox.TriageLog)); err == nil {
+		t.Fatal("dry run must not log")
+	}
+
+	sum, err = triage.New(ws, st, f.ask).Run(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"merge": 1, "supersede": 1, "archive": 2, "expire": 1, "dedupe": 1, "human": 2}
+	for k, n := range want {
+		if sum.Count(k) != n {
+			t.Errorf("%s: got %d want %d (%+v)", k, sum.Count(k), n, sum.Actions)
+		}
+	}
+	body := tk.ReadFile(t, filepath.Join(ws.Root, "packs/demo/references/gw.md"))
+	if !strings.Contains(body, "## 补充（自动核实）\n- 网关失败后重试 3 次（`Retry`）。（依据：`svc:app/handler.go`）") {
+		t.Errorf("merge not written:\n%s", body)
+	}
+	if !strings.Contains(body, "超时是 30 秒") || strings.Contains(body, "10 秒") || !strings.HasPrefix(body, "---\ntitle: 网关超时") {
+		t.Errorf("supersede not written:\n%s", body)
+	}
+	if strings.Contains(body, "配置里") {
+		t.Error("a claim whose quote is not in the code must not be written")
+	}
+	logmd := tk.ReadFile(t, filepath.Join(ws.Root, "log.md"))
+	if !strings.Contains(logmd, "triage-supersede | gw | agent") || !strings.Contains(logmd, "旧说法：网关调用后端的超时是 10 秒。") {
+		t.Errorf("journal:\n%s", logmd)
+	}
+	if n := strings.Count(tk.Sh(t, ws.Root, "git", "log", "--oneline"), "codecairn triage"); n != 2 {
+		t.Errorf("each write should be its own commit: %d", n)
+	}
+	if s := tk.Sh(t, ws.Root, "git", "status", "--porcelain"); s != "" {
+		t.Errorf("KB should be clean after triage: %q", s)
+	}
+
+	// inbox 只剩交给人的和还在等的低置信补充；全部处理掉的卡归档
+	groups, _, _ := inbox.Pending(ws)
+	var pending []string
+	for _, g := range groups {
+		for _, it := range g.Items {
+			pending = append(pending, it.Claim)
+		}
+	}
+	if strings.Join(pending, "|") != "重试次数写在配置里|偶尔会有人说起的低置信补充|应该新建一个限流条目" {
+		t.Errorf("pending after triage: %v", pending)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "done", "d.md")); err != nil {
+		t.Error("a card whose claims were all handled should be archived")
+	}
+
+	// 第二次运行：不重复处理，不花钱
+	calls := f.calls
+	sum, _ = triage.New(ws, st, f.ask).Run(nil)
+	if f.calls != calls || sum.Count("merge")+sum.Count("supersede")+sum.Count("human") != 0 {
+		t.Errorf("second run should be a no-op: %+v calls %d→%d", sum.Actions, calls, f.calls)
+	}
+
+	// 撤回：git revert，结论回到待处理
+	var commit string
+	for _, line := range strings.Split(tk.ReadFile(t, ws.State(inbox.TriageLog)), "\n") {
+		if strings.Contains(line, `"action":"supersede"`) {
+			commit = line[strings.Index(line, `"commit":"`)+10:]
+			commit = commit[:12]
+		}
+	}
+	if _, err := triage.Undo(ws, commit); err != nil {
+		t.Fatal(err)
+	}
+	body = tk.ReadFile(t, filepath.Join(ws.Root, "packs/demo/references/gw.md"))
+	if !strings.Contains(body, "超时是 10 秒") || !strings.Contains(body, "重试 3 次") {
+		t.Errorf("undo should revert only that change:\n%s", body)
+	}
+	found := false
+	groups, _, _ = inbox.Pending(ws)
+	for _, g := range groups {
+		for _, it := range g.Items {
+			found = found || strings.Contains(it.Claim, "30 秒")
+		}
+	}
+	if !found {
+		t.Error("undone claim should be pending again")
+	}
+	sum, _ = triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("supersede") != 0 {
+		t.Error("undone claim must not be re-applied automatically")
+	}
+}
+
+func TestTriageConflictNeedsAgreementAndCleanEntry(t *testing.T) {
+	ws, st := setup(t)
+	dir := inbox.CardsDir(ws)
+	now := time.Now().Format("2006-01-02T15:04:05")
+	tk.WriteFile(t, filepath.Join(dir, "a.md"), card(now, item("网关超时是 30 秒", "gw", "⚠ 与条目冲突", "high", "")))
+	v := map[string]any{"verdict": "supported", "quotes": quote("const Timeout = 30 * time.Second"), "reason": "常量",
+		"old": "网关调用后端的超时是 10 秒。", "new": "网关调用后端的超时是 30 秒。"}
+	f := &fake{recheck: "unclear", verify: map[string]map[string]any{"网关超时是 30 秒": v}}
+	sum, _ := triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("human") != 1 || !strings.Contains(sum.Actions[0].Reason, "独立复核") {
+		t.Fatalf("disagreeing recheck should go to a human: %+v", sum.Actions)
+	}
+
+	// 条目有未提交的改动：不动它
+	tk.WriteFile(t, filepath.Join(dir, "b.md"), card(now, item("网关会重试 3 次", "gw", "补充", "high", "")))
+	p := filepath.Join(ws.Root, "packs/demo/references/gw.md")
+	tk.WriteFile(t, p, tk.ReadFile(t, p)+"\n人正在改。\n")
+	f.verify["网关会重试 3 次"] = map[string]any{"verdict": "supported", "quotes": quote("func Retry() int { return 3 }"), "reason": "Retry", "sentence": "重试 3 次"}
+	sum, _ = triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("human") != 1 || !strings.Contains(sum.Actions[0].Reason, "未提交") || strings.Contains(tk.ReadFile(t, p), "补充（自动核实）") {
+		t.Fatalf("dirty entry must not be touched: %+v", sum.Actions)
+	}
+}
+
+func TestTriageArchiveNeedsConfirmedContradictionAndMergedCode(t *testing.T) {
+	ws, st := setup(t)
+	dir := inbox.CardsDir(ws)
+	now := time.Now().Format("2006-01-02T15:04:05")
+	tk.WriteFile(t, filepath.Join(dir, "a.md"), card(now, item("网关 170 是限流", "gw", "补充", "high", "")))
+	refuted := map[string]any{"verdict": "refuted", "quotes": quote("func Retry() int { return 3 }"), "reason": "没有 170"}
+	f := &fake{claimCheck: "unclear", verify: map[string]map[string]any{"网关 170 是限流": refuted}}
+	sum, _ := triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("archive") != 0 || sum.Count("human") != 1 {
+		t.Fatalf("archive needs the recheck to confirm a contradiction: %+v", sum.Actions)
+	}
+
+	// 本地有没合进主分支的提交：候选可能说的是这些改动，不归档
+	tk.WriteFile(t, filepath.Join(dir, "b.md"), card(now, item("网关 171 是熔断", "gw", "补充", "high", "")))
+	f.verify["网关 171 是熔断"] = refuted
+	f.claimCheck = "contradicts"
+	local := ws.Repos["svc"]
+	tk.Sh(t, local, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "wip")
+	tk.WriteFile(t, filepath.Join(local, "other.go"), "package other\n") // 和引用无关的本地改动不算
+	tk.Sh(t, local, "git", "add", "other.go")
+	tk.Sh(t, local, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "unrelated")
+	sum, _ = triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("archive") != 1 {
+		t.Fatalf("unrelated local commits should not block the archive: %+v", sum.Actions)
+	}
+	tk.WriteFile(t, filepath.Join(dir, "c.md"), card(now, item("网关 172 是降级", "gw", "补充", "high", "")))
+	f.verify["网关 172 是降级"] = refuted
+	tk.WriteFile(t, filepath.Join(local, "app", "handler.go"), handler+"\n// wip\n")
+	tk.Sh(t, local, "git", "add", "app/handler.go")
+	tk.Sh(t, local, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "wip on handler")
+	sum, _ = triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("archive") != 0 || !strings.Contains(sum.Actions[0].Reason, "还没合进主分支") {
+		t.Fatalf("unmerged local work should go to a human: %+v", sum.Actions)
+	}
+}
+
+func cardFrom(created, session string, lines ...string) string {
+	return strings.Replace(card(created, lines...), "source: 会话 x\n", "source: 会话 x\nsource_key: "+session+"\n", 1)
+}
+
+func TestTriageNotInCode(t *testing.T) {
+	ws, st := setup(t)
+	dir := inbox.CardsDir(ws)
+	now := time.Now()
+	day := now.Format("2006-01-02T15:04:05")
+	transcript := filepath.Join(t.TempDir(), "s1.jsonl")
+	tk.WriteFile(t, transcript, strings.Join([]string{
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"curl --resolve sts.test:80:10.0.0.1 http://sts.test/"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"HTTP/1.1 200 OK"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"curl http://10.0.0.1/"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"400 Bad Request"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"Edit","input":{"file_path":"/x/export.py"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"The file has been updated"}]}}`,
+	}, "\n")+"\n")
+	tk.WriteFile(t, ws.State("capture.jsonl"), `{"time":"2026-12-03T00:00:00Z","session_id":"s1","cwd":"/x","transcript_path":"`+transcript+`"}`+"\n")
+	if ex := triage.Execs(transcript); len(ex) != 3 || ex[0].Output != "HTTP/1.1 200 OK" || !ex[1].IsError {
+		t.Fatalf("execs: %+v", ex)
+	}
+	tk.WriteFile(t, filepath.Join(dir, "a.md"), cardFrom(day, "s1",
+		item("测 STS 要用 curl --resolve", "gw", "补充", "high", ""),
+		item("直接用 IP 测会 400", "gw", "补充", "high", ""),
+		item("证书 2027-01-01 到期", "gw", "补充", "high", ""),
+		item("导出脚本改用 es_headers", "gw", "补充", "high", ""),
+	))
+	unv := func(kind string) map[string]any {
+		return map[string]any{"verdict": "unverifiable", "quotes": []any{}, "reason": "代码里没有", "kind": kind, "sentence": "句子"}
+	}
+	f := &fake{verify: map[string]map[string]any{
+		"测 STS 要用 curl --resolve": unv("procedure"),
+		"直接用 IP 测会 400":           unv("procedure"),
+		"证书 2027-01-01 到期":        unv("runtime"),
+	}}
+	// 实操验证：第一条指认成功的记录 1；第二条指认报错的记录 2（程序要拒绝）
+	f.practice = map[string]any{"answer": "verified", "records": []any{1.0}, "reason": "执行成功", "sentence": "测 STS 用 curl --resolve 指定入口"}
+	tr := triage.New(ws, st, f.ask)
+	ask := tr.Ask
+	tr.Ask = func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
+		if strings.Contains(system, "会话里被实际验证过") && strings.Contains(prompt, "直接用 IP") {
+			return map[string]any{"answer": "verified", "records": []any{2.0}, "reason": "看起来"}, 0
+		}
+		if strings.Contains(system, "会话里被实际验证过") && strings.Contains(prompt, "es_headers") {
+			if strings.Contains(prompt, "/x/export.py") {
+				panic("edits must not be offered as execution records")
+			}
+			return map[string]any{"answer": "verified", "records": []any{3.0}, "reason": "改了代码"}, 0
+		}
+		return ask(system, prompt, schema, repos)
+	}
+	sum, _ := tr.Run(nil)
+	if sum.Count("merge") != 2 || sum.Count("human") != 2 {
+		t.Fatalf("%+v", sum.Actions)
+	}
+	body := tk.ReadFile(t, filepath.Join(ws.Root, "packs/demo/references/gw.md"))
+	if !strings.Contains(body, "测 STS 用 curl --resolve 指定入口（依据：实操验证，会话 s1") || !strings.Contains(body, "`curl --resolve sts.test:80:10.0.0.1 http://sts.test/`") {
+		t.Errorf("practice merge:\n%s", body)
+	}
+	if !strings.Contains(body, "（依据：运行时现状，以当日实测为准；会话 s1") {
+		t.Errorf("runtime merge:\n%s", body)
+	}
+	for _, a := range sum.Actions {
+		if a.Action == "human" && !strings.Contains(a.Reason, "操作步骤：模型指认的执行记录") && !strings.Contains(a.Reason, "es_headers") && a.Item.Claim != "导出脚本改用 es_headers" {
+			t.Errorf("error record must not count as verified: %s", a.Reason)
+		}
+	}
+}
+
+func TestTriageRuntimeHumanExpires(t *testing.T) {
+	ws, st := setup(t)
+	ws.Settings.Triage.Runtime = "human"
+	dir := inbox.CardsDir(ws)
+	tk.WriteFile(t, filepath.Join(dir, "a.md"), card(time.Now().Format("2006-01-02T15:04:05"), item("证书 2027-01-01 到期", "gw", "补充", "high", "")))
+	f := &fake{verify: map[string]map[string]any{"证书 2027-01-01 到期": {"verdict": "unverifiable", "quotes": []any{}, "reason": "现状", "kind": "runtime"}}}
+	sum, _ := triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("human") != 1 || !strings.HasPrefix(sum.Actions[0].Reason, "运行时现状：") {
+		t.Fatalf("%+v", sum.Actions)
+	}
+	tr := triage.New(ws, st, f.ask)
+	tr.Now = func() time.Time { return time.Now().AddDate(0, 0, 31) }
+	sum, _ = tr.Run(nil)
+	if sum.Count("expire") != 1 {
+		t.Fatalf("runtime facts nobody handled should expire: %+v", sum.Actions)
+	}
+	if _, _, total := inbox.Pending(ws); total != 0 {
+		t.Errorf("expired runtime fact still pending: %d", total)
+	}
+}

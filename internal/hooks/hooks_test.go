@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/agent"
+	"github.com/Episkey-G/codecairn/internal/claim"
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/hooks"
@@ -352,5 +353,66 @@ func TestSessionHookChecksInBackground(t *testing.T) {
 	}
 	if log := tk.ReadFile(t, ws.State("session-check.jsonl")); !strings.Contains(log, `"repos":["svc"]`) {
 		t.Fatal(log)
+	}
+}
+
+func TestHookAttributesByRepoAndLogsUnclaimed(t *testing.T) {
+	ws, _, gw, base := setup(t)
+	tk.WriteFile(t, filepath.Join(gw, ".git", "config"), "[remote \"origin\"]\n\turl = git@git.corp.example:platform/gateway.git\n")
+	cfg, state := t.TempDir(), t.TempDir()
+	t.Setenv(core.EnvRoot, "")
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", state)
+	tk.WriteFile(t, filepath.Join(cfg, "codecairn", "config.yml"), "workspaces:\n  - name: work\n    root: "+ws.Root+"\nfallback: none\n")
+
+	// 同组织的新仓库：自动归到 work，并登记进 repos.conf
+	billing := filepath.Join(base, "billing")
+	tk.WriteFile(t, filepath.Join(billing, ".git", "config"), "[remote \"origin\"]\n\turl = https://git.corp.example/platform/billing.git\n")
+	hook(t, "stop", map[string]any{"session_id": "s1", "cwd": billing, "transcript_path": "/t/1.jsonl"}, "")
+	if !strings.Contains(tk.ReadFile(t, ws.State("capture.jsonl")), `"session_id":"s1"`) {
+		t.Fatal("same-org repo should be captured in the work KB")
+	}
+	if !strings.Contains(tk.ReadFile(t, filepath.Join(ws.Root, "repos.conf")), "billing = ") {
+		t.Fatal("same-org repo should be registered")
+	}
+	if !strings.Contains(tk.ReadFile(t, filepath.Join(ws.Root, "log.md")), "自动登记仓库") {
+		t.Fatal("auto registration should be journaled")
+	}
+
+	// 认不出的仓库：不出提示，会话记进待认领区
+	side := filepath.Join(base, "side")
+	tk.WriteFile(t, filepath.Join(side, ".git", "config"), "[remote \"origin\"]\n\turl = git@github.com:me/side.git\n")
+	if out := hook(t, "prompt", map[string]any{"session_id": "s2", "prompt": "接口返回 170 签名错误怎么办", "cwd": side}, ""); out != "" {
+		t.Fatalf("unclaimed repo should get no hints: %s", out)
+	}
+	hook(t, "stop", map[string]any{"session_id": "s2", "cwd": side, "transcript_path": "/t/2.jsonl"}, "")
+	hook(t, "stop", map[string]any{"session_id": "s3", "cwd": t.TempDir(), "transcript_path": "/t/3.jsonl"}, "") // 不是仓库：不记
+	pending := claim.Pending(core.LoadUserConfig())
+	if len(pending) != 1 || pending[0].Path != core.RealPath(side) || pending[0].Sessions != 1 || pending[0].Owner != "github.com/me" {
+		t.Fatalf("pending: %+v", pending)
+	}
+
+	// 认领：登记进库，会话补进沉淀队列
+	name, moved, err := claim.To(ws, filepath.Join(side, "sub"))
+	if err != nil || name != "side" || moved != 1 {
+		t.Fatalf("claim: %q %d %v", name, moved, err)
+	}
+	if !strings.Contains(tk.ReadFile(t, ws.State("capture.jsonl")), `"session_id":"s2"`) {
+		t.Fatal("claimed sessions should move into the KB")
+	}
+	if p := claim.Pending(core.LoadUserConfig()); len(p) != 0 {
+		t.Fatalf("nothing should be pending after claim: %+v", p)
+	}
+
+	// 忽略：以后不再记
+	other := filepath.Join(base, "other")
+	tk.WriteFile(t, filepath.Join(other, ".git", "config"), "[remote \"origin\"]\n\turl = git@github.com:someone/other.git\n")
+	hook(t, "stop", map[string]any{"session_id": "s4", "cwd": other, "transcript_path": "/t/4.jsonl"}, "")
+	if n, err := claim.Ignore(other); err != nil || n != 1 {
+		t.Fatalf("ignore: %d %v", n, err)
+	}
+	hook(t, "stop", map[string]any{"session_id": "s5", "cwd": other, "transcript_path": "/t/5.jsonl"}, "")
+	if p := claim.Pending(core.LoadUserConfig()); len(p) != 0 {
+		t.Fatalf("ignored repo should not be pending: %+v", p)
 	}
 }

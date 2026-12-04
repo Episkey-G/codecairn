@@ -12,6 +12,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/distill"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/lint"
+	"github.com/Episkey-G/codecairn/internal/triage"
 )
 
 // Target 是一次巡检要处理的知识库。
@@ -39,6 +40,7 @@ type Last struct {
 	Check   string `json:"check,omitempty"`
 	Lint    string `json:"lint,omitempty"`
 	Distill string `json:"distill,omitempty"`
+	Triage  string `json:"triage,omitempty"`
 	Error   string `json:"error,omitempty"`
 }
 
@@ -110,6 +112,15 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 			} else {
 				last.Distill = fmt.Sprintf("distill：处理了 %d 个来源", n)
 				out(last.Distill)
+			}
+			if ws.Settings.Triage.Auto {
+				sum, err := triage.New(ws, store, nil).Run(out)
+				if err != nil {
+					errs = append(errs, "triage："+err.Error())
+				} else {
+					last.Triage = triage.Format(sum, false)
+					out(last.Triage)
+				}
 			}
 		}
 	}

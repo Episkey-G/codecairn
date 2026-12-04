@@ -16,6 +16,12 @@ let TOKEN = "";
 try { TOKEN = new URLSearchParams(location.search).get("t") || sessionStorage.getItem("cc.t") || ""; if (TOKEN) sessionStorage.setItem("cc.t", TOKEN); } catch (e) {}
 if (location.search) history.replaceState(null, "", location.pathname + location.hash);
 
+// 知识库管哪些代码：手写的目录，加上按仓库归属自动认的组织
+function wsScope(w) {
+  const parts = [...(w.match || []), ...(w.owners || []).map(o => o + " 的仓库")];
+  return parts.length ? " · 用于 " + parts.map(esc).join("、") : "";
+}
+
 async function api(path) {
   const sep = path.includes("?") ? "&" : "?";
   const r = await fetch(`/api/${path}${S.ws ? sep + "ws=" + encodeURIComponent(S.ws) : ""}`);
@@ -59,7 +65,7 @@ function side() {
   const cur = wsl.find(w => S.ws ? w.name === S.ws : w.current) || wsl[0] || {};
   $("wsName").textContent = cur.name || "codecairn";
   $("wsRoot").textContent = "\u200e" + (ov.root || "") + "\u200e"; $("wsRoot").title = ov.root || "";
-  $("wsMenu").innerHTML = wsl.map(w => `<a data-ws="${esc(w.name)}" class="${w === cur ? "on" : ""}">${esc(w.name)}<small>${esc(w.root)}${w.match.length ? " · 用于 " + w.match.map(esc).join("、") : ""}</small></a>`).join("") || "<a>只有一个知识库</a>";
+  $("wsMenu").innerHTML = wsl.map(w => `<a data-ws="${esc(w.name)}" class="${w === cur ? "on" : ""}">${esc(w.name)}<small>${esc(w.root)}${wsScope(w)}</small></a>`).join("") || "<a>只有一个知识库</a>";
   const need = es.filter(e => e.fresh === "CHANGED" || e.fresh === "GONE").length;
   const items2 = [["overview","home","总览",0],["inbox","inbox","待核实",items.length],["entries","book","知识",need],["lint","alert","体检",lint.length],["obs","pulse","可观测性",0]];
   $("nav").innerHTML = items2.map(x => `<a href="#${x[0]}" class="${S.view === x[0] ? "on" : ""}">${ic(x[1])}${x[2]}<span class="cnt ${x[3] ? "hot" : ""}">${x[3] || ""}</span></a>`).join("");
@@ -183,7 +189,7 @@ function inbox() {
 function candDetail(c) {
   const target = S.data.es.find(e => e.id === c.target);
   return `<div class="dw"><button class="btn back" data-back style="margin-bottom:12px">${ic("back")}返回</button><div class="meta"><span class="chip ${c.conflict ? "c-bad" : c.target === "new" ? "c-ok" : "c-acc"}">${esc(c.tag)}</span><span class="chip">置信度 ${esc(c.confidence)}</span></div><h2>${esc(c.claim)}</h2>
-  <dl class="props"><dt>目标条目</dt><dd>${target ? `<a class="wl" data-goto="${esc(target.id)}">${esc(target.title)}</a>` : c.target === "new" ? "新建一条" : `<code>${esc(c.target)}</code>`}</dd><dt>来源</dt><dd>${esc(c.source)} · ${esc(when(c.created))}</dd><dt>证据</dt><dd>${esc(c.evidence)}</dd>${c.note ? `<dt>说明</dt><dd>${esc(c.note)}</dd>` : ""}<dt>候选卡</dt><dd class="mono">${esc(c.file)}</dd></dl>
+  <dl class="props"><dt>目标条目</dt><dd>${target ? `<a class="wl" data-goto="${esc(target.id)}">${esc(target.title)}</a>` : c.target === "new" ? "新建一条" : `<code>${esc(c.target)}</code>`}</dd><dt>来源</dt><dd>${esc(c.source)} · ${esc(when(c.created))}</dd><dt>证据</dt><dd>${esc(c.evidence)}</dd>${c.note ? `<dt>说明</dt><dd>${esc(c.note)}</dd>` : ""}${c.why ? `<dt>为什么要你看</dt><dd>${esc(c.why)}</dd>` : ""}<dt>候选卡</dt><dd class="mono">${esc(c.file)}</dd></dl>
   ${c.confidence === "低" ? `<div class="note">${ic("alert")}<span>置信度低，先在代码里确认再采纳。</span></div>` : ""}
   ${target ? `<h4>目标条目的速览</h4><article class="mdv box" style="padding:4px 16px">${md((target.body.split("\n").find(l => l.startsWith("> ")) || target.body.split("\n").find(l => l.trim()) || ""))}</article>` : ""}</div>
   ${S.rw ? (() => { const n = S.data.items.filter(i => i.file === c.file).length; return `<div class="bar">${abtn("打开候选卡", "edit", "open", {file: c.file}, "", "", "E")}${target ? `<button class="btn" data-goto="${esc(target.id)}">${ic("book")}去改目标条目</button>` : ""}<span class="sp" style="flex:1"></span>${abtn(n > 1 ? `处理完了，归档这张卡（${n} 条）` : "处理完了，归档", "check", "archive", {file: c.file}, "pri", n > 1 ? `再点一次：这张卡的 ${n} 条一起归档` : "", "A")}</div>`; })()

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Episkey-G/codecairn/internal/agent"
 	"github.com/Episkey-G/codecairn/internal/brief"
+	"github.com/Episkey-G/codecairn/internal/claim"
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/distill"
 	"github.com/Episkey-G/codecairn/internal/evals"
@@ -31,6 +32,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/report"
 	"github.com/Episkey-G/codecairn/internal/scaffold"
 	"github.com/Episkey-G/codecairn/internal/status"
+	"github.com/Episkey-G/codecairn/internal/triage"
 	"github.com/Episkey-G/codecairn/internal/ui"
 	"gopkg.in/yaml.v3"
 )
@@ -72,6 +74,9 @@ const usage = `codecairn 命令行。
   inbox [done <文件…>]               列出待处理的候选卡和待确认的核实提议；done 归档处理完的卡
   distill [--since D] [--limit N] [--dry-run] [--notify]
                                      从新会话和自动记忆里抽候选事实（便宜模型），生成候选卡
+  triage [--dry-run] [--limit N] | triage undo <提交号>
+                                     候选卡自动分诊：对照代码核实，能判定的直接并入条目或归档（进 git、可撤回），
+                                     只把代码查不到的留给人；--dry-run 只看会怎么处理（仍会调模型）
   report [起始日期]                   各会话对知识包的使用和沉淀统计
   hook <prompt|tool|stop|instructions|session> [--agent claude]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
@@ -79,6 +84,8 @@ const usage = `codecairn 命令行。
   ui [--port N] [--no-open] [--read-only] [--view inbox|entries|lint|obs]
                                      打开本机网页：浏览知识库、看待核实和需复核的条目、看运行状态；
                                      在终端里启动时可以在页面上归档候选、确认或驳回提议、核实条目
+  claim [目录 --to 库名 | --ignore]  认不出归属的仓库：不带参数列出（有会话但哪个库都不认的仓库）；
+                                     --to 归到某个库（登记进 repos.conf，之前的会话补进沉淀）；--ignore 以后不再记
   root [路径]                         显示当前用哪个知识库；带路径时设为默认（hook 在项目目录里运行，靠它找到知识库）
 
 全局：--root <知识库目录>（也可用环境变量 CODECAIRN_ROOT）。
@@ -455,6 +462,44 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		}
 		return 0, nil
 
+	case "triage":
+		a, err := parse(rest, []string{"dry-run"}, []string{"limit"})
+		if err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		if v := a.vals["limit"]; v != "" {
+			if _, err := fmt.Sscanf(v, "%d", &ws.Settings.Triage.MaxItems); err != nil {
+				return 0, core.Errorf("--limit 要是整数")
+			}
+			ws.Settings.Triage.MaxUSDPerRun = 0 // 显式给了条数，就不再按每次花费截断
+		}
+		if len(a.pos) == 2 && a.pos[0] == "undo" {
+			r, err := triage.Undo(ws, a.pos[1])
+			if err != nil {
+				return 0, err
+			}
+			env.out(fmt.Sprintf("已撤回对 %s 的自动处理（%s），这条结论回到待处理，以后不再自动处理", r.Target, r.Action))
+			return 0, nil
+		}
+		if len(a.pos) > 0 {
+			return 0, core.Errorf("用法：triage [--dry-run] | triage undo <提交号或结论编号>")
+		}
+		if distill.ClaudeBin() == "" {
+			return 0, core.Errorf("triage：找不到 claude 命令")
+		}
+		t := triage.New(ws, store, nil)
+		t.DryRun = a.bools["dry-run"]
+		sum, err := t.Run(env.out)
+		if err != nil {
+			return 0, err
+		}
+		env.out(triage.Format(sum, t.DryRun))
+		return 0, nil
+
 	case "distill":
 		a, err := parse(rest, []string{"dry-run", "notify"}, []string{"since", "limit"})
 		if err != nil {
@@ -714,6 +759,13 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 	case "schedule":
 		return scheduleCmd(rest, root, env)
 
+	case "claim":
+		a, err := parse(rest, []string{"ignore"}, []string{"to"})
+		if err != nil {
+			return 0, err
+		}
+		return 0, claimCmd(a, env)
+
 	case "root":
 		a, err := parse(rest, nil, nil)
 		if err != nil {
@@ -791,13 +843,85 @@ func fingerprint(root, target, text string, env *Env) (int, error) {
 	return 2, nil
 }
 
-func rootCmd(root string, pos []string, env *Env) error {
-	if len(pos) == 0 {
-		r, err := core.DiscoverRoot(root, env.Cwd)
+func claimCmd(a *args, env *Env) error {
+	uc := core.LoadUserConfig()
+	if len(a.pos) == 0 {
+		pending := claim.Pending(uc)
+		if len(pending) == 0 {
+			env.out("没有待认领的仓库：最近的会话都归到了某个知识库，或者在不是 git 仓库的目录里。")
+			return nil
+		}
+		env.out("这些仓库里有会话，但哪个知识库都不认（会话已记下，没出提示、没花 token）：")
+		for _, r := range pending {
+			who := r.Owner
+			if who == "" {
+				who = "没有 remote"
+			}
+			last := r.Last
+			if len(last) >= 10 {
+				last = last[:10]
+			}
+			env.out(fmt.Sprintf("  %-40s %d 次会话，最近 %s（%s）", core.Display(r.Path), r.Sessions, last, who))
+		}
+		var names []string
+		for _, w := range uc.Workspaces {
+			names = append(names, w.Name)
+		}
+		env.out(fmt.Sprintf("\n归到某个库：codecairn claim <目录> --to <%s>；不再记：codecairn claim <目录> --ignore", strings.Join(names, "|")))
+		return nil
+	}
+	dir := a.pos[0]
+	if env.Cwd != "" && !filepath.IsAbs(core.ExpandUser(dir)) {
+		dir = filepath.Join(env.Cwd, dir)
+	}
+	switch {
+	case a.bools["ignore"]:
+		n, err := claim.Ignore(dir)
 		if err != nil {
 			return err
 		}
-		env.out(r)
+		env.out(fmt.Sprintf("已忽略 %s，删掉了 %d 条待认领的会话", core.Display(core.RealPath(dir)), n))
+	case a.vals["to"] != "":
+		var ref *core.WorkspaceRef
+		for i, w := range uc.Workspaces {
+			if w.Name == a.vals["to"] {
+				ref = &uc.Workspaces[i]
+			}
+		}
+		if ref == nil {
+			return core.Errorf("没有叫 %s 的知识库（%s 的 workspaces 里登记）", a.vals["to"], uc.Path)
+		}
+		ws, err := core.NewWorkspace(ref.Root, nil)
+		if err != nil {
+			return err
+		}
+		name, moved, err := claim.To(ws, dir)
+		if err != nil {
+			return err
+		}
+		env.out(fmt.Sprintf("已归到 %s：repos.conf 里登记为 %s，之前的 %d 次会话下次沉淀时处理", ref.Name, name, moved))
+	default:
+		return core.Errorf("用法：claim [<目录> --to <库名> | <目录> --ignore]")
+	}
+	return nil
+}
+
+func rootCmd(root string, pos []string, env *Env) error {
+	if len(pos) == 0 {
+		r, attr, err := core.DiscoverRootFor(root, env.Cwd)
+		if err != nil {
+			return err
+		}
+		why := map[string]string{
+			"match":    "目录在 match 里",
+			"repo":     "所在仓库登记在这个库",
+			"remote":   "所在仓库和库里的仓库同属 " + attr.Owner,
+			"fallback": "哪个库都不认，用 fallback",
+		}[attr.Why]
+		env.out(r) // 标准输出只有路径，脚本可以直接用 $(codecairn root)
+		if why != "" && attr.Ref.Name != "" {
+			fmt.Fprintf(env.Stderr, "（%s：%s）\n", attr.Ref.Name, why)
+		}
 		return nil
 	}
 	p := core.RealPath(pos[0])
