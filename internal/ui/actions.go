@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -107,9 +108,10 @@ func (s *Server) actData(fn func(ws *core.Workspace, store *core.Store, q actReq
 // pendingCard 只接受候选目录里、状态还是 pending 的卡的文件名，挡住路径穿越。
 func pendingCard(ws *core.Workspace, name string) (string, error) {
 	base := filepath.Base(name)
-	for _, c := range cards(ws) {
-		if c.File == base && base == name {
-			return filepath.Join(inbox.CardsDir(ws), base), nil
+	if base == name && strings.HasSuffix(base, ".md") {
+		p := filepath.Join(inbox.CardsDir(ws), base)
+		if data, err := os.ReadFile(p); err == nil && frontKey.FindString(string(data)) != "" && strings.Contains(string(data), "status: pending") {
+			return p, nil
 		}
 	}
 	return "", core.Errorf("没有这张待处理的候选卡：%s", name)

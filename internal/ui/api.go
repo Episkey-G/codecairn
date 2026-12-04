@@ -152,7 +152,7 @@ func cards(ws *core.Workspace) []cardView {
 	d := inbox.CardsDir(ws)
 	des, _ := os.ReadDir(d)
 	out := []cardView{}
-	resolved := inbox.Resolved(ws)
+	resolved, triaged := inbox.Resolved(ws), inbox.Triaged(ws)
 	why := map[string]string{}
 	eachJSON(ws.State(inbox.TriageLog), func(r map[string]any) {
 		if id, _ := r["id"].(string); id != "" && r["action"] == "human" {
@@ -178,7 +178,7 @@ func cards(ws *core.Workspace) []cardView {
 		cv := cardView{File: de.Name(), Source: meta["source"], Created: meta["created"], Items: []candItem{}}
 		for _, m := range itemRe.FindAllStringSubmatch(text, -1) {
 			id := inbox.ClaimID(de.Name(), m[1])
-			if resolved[id] != "" { // 自动分诊已经处理掉了
+			if resolved[id] != "" || !inbox.NeedsHuman(ws, triaged, id) { // 自动分诊已经处理掉了，或者还在等它处理
 				continue
 			}
 			cv.Items = append(cv.Items, candItem{Claim: m[1], Target: m[2], Tag: strings.TrimSpace(strings.TrimPrefix(m[3], "⚠")),

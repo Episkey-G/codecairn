@@ -174,8 +174,13 @@ It needs the `codecairn` binary (above). If you already pasted `codecairn hooks 
 | the code supports a correction | the old sentence is replaced only if a second, independent check agrees; the old sentence stays in `log.md` | two calls |
 | the code refutes it | candidate archived with the reason | one call |
 | a procedure (how to test, what to do on a 401) or a tool whose code you don't have | appended only if the session it came from actually ran it and the output shows success; codecairn reads the commands and their output from the transcript itself (editing or reading a file doesn't count) and cites the command | one call |
-| a runtime fact (certificate expiry, index retention, a benchmark number) | appended as "runtime state, as measured on <date>" only if a command in the source session actually printed it (`triage.runtime: merge`); otherwise left for you and expired after `triage.runtime_days` (30) | one call |
-| the code can't tell otherwise, a new entry, an entry with uncommitted edits, quoted files with unmerged local commits | stays in your inbox with the reason | — |
+| a runtime fact (certificate expiry, index retention, a benchmark number) | appended as "runtime state, as measured on <date>" only if a command in the source session actually printed it (`triage.runtime: merge`) | one call |
+| a suggested new entry | routed to an existing entry that covers the topic (the id must exist), then verified like an addition; no fitting entry → held | one more call |
+| an addition nothing above could prove | **held**: not written and not put in front of you; low-confidence one-offs wait for another session to mention them | — |
+| an entry with uncommitted edits | retried on the next run, after you commit | — |
+| a contradiction the code can't settle, or quoted files with unmerged local commits | **the only thing left in your inbox**, with the reason | — |
+
+Your inbox only holds what triage handed to you; candidates it hasn't reached yet are shown as "waiting for triage", not as your to-do.
 
 Nothing is written on the model's word alone: every supported or refuted verdict must quote the code, and codecairn checks each quote verbatim against the remote main branch before acting (the model reads a snapshot of that branch, not your checkout). Archiving needs a second, independent check that the code contradicts the candidate; "not mentioned in the code" is not enough. Each write is its own commit in the knowledge base (entry + `log.md`); `codecairn triage undo <commit>` reverts it and puts the candidate back for you. Limits: `triage.max_items` per run (20) and `triage.max_usd_per_run` (1.0).
 
