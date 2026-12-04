@@ -63,6 +63,12 @@ scope: global                               # 可选：按提问提示时不限�
 
 所以正文里把关键函数、字段、配置项用反引号写出来，判断就更准；最重要的几条说法再加 `claims`。
 
+`unverifiable` 里的前提（生产现状、手工操作的步骤）git 判断不了，只能按时间老化：`verified_at` 超过 `fresh.unverifiable_days`（默认 180 天）时，提示、`check` 和每日巡检都会说“代码查不到的前提很久没复核”，Agent 应该请用户确认。人确认后 `codecairn stamp <id>` 刷新日期。
+
+什么时候判断：每日巡检（`codecairn schedule`）全量判断；会话开始时，异步 hook 只对当前项目相关的仓库再判断一次（同一仓库 30 分钟内只 fetch 一次，`fresh.session_fetch_minutes`），这个会话后面的提示用的就是最新状态。
+
+用时修正：提示里说某条 CHANGED 时会给出 `codecairn check <id>` 和 `stamp <id> --note` 的用法。Agent 正好要用这条时顺手复核，只修用到的那条，修完下一个会话直接受益。
+
 ## 入包和复核
 
 0. 用 `codecairn new <包>/<id> --kind <类别> --repo <仓库> --path <路径>` 生成模板：frontmatter 和对应类别的小节都给好，`verified` 自动填远端主分支的当前提交，状态是 draft。
@@ -70,3 +76,5 @@ scope: global                               # 可选：按提问提示时不限�
 2. 填好 `anchors`；要加说法锚点时，先用 `codecairn fingerprint 仓库:路径 "原文"` 确认这段原文唯一。
 3. Agent 复核完运行 `codecairn stamp <id> --note "看了哪些改动、结论"`：直接生效，`verified_by: agent`，结论和提交范围记进 `stamp-log.jsonl`，要撤回就在知识库的 git 里回退。说法指纹在新提交上找不到或不唯一时拒绝，要先改条目。知识库设 `stamp.mode: human` 时只记提议，由人在终端里 `codecairn confirm`（提议之后条目再改，确认会被拒绝）。人自己核实时可以直接 `codecairn stamp <id>`（要在终端里执行）。
 4. `codecairn index` 重建索引，用 `codecairn find` 试一下触发词能不能命中。
+
+新建条目和每次核实都会往知识库根目录的 `log.md` 追加一条（`## [日期] 动作 | 条目 | 谁`，下面是复核结论和提交范围）。它进 git，多人共用知识库时，谁在哪天核实了什么，拉下来就能看到；`state/` 下的 `stamp-log.jsonl` 不进 git，只在本机。`log_file: -` 关闭。

@@ -24,6 +24,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/install"
+	"github.com/Episkey-G/codecairn/internal/ledger"
 	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/match"
 	"github.com/Episkey-G/codecairn/internal/proposal"
@@ -72,7 +73,7 @@ const usage = `codecairn 命令行。
   distill [--since D] [--limit N] [--dry-run] [--notify]
                                      从新会话和自动记忆里抽候选事实（便宜模型），生成候选卡
   report [起始日期]                   各会话对知识包的使用和沉淀统计
-  hook <prompt|tool|stop|instructions> [--agent claude]
+  hook <prompt|tool|stop|instructions|session> [--agent claude]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
   hooks --print [--command CMD]      打印 Claude Code settings.json 的 hooks 片段（命令默认用绝对路径）
   ui [--port N] [--no-open] [--read-only]
@@ -274,6 +275,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		if err != nil {
 			return 0, err
 		}
+		ledger.Journal(ws, "", "verify", e.ID, "human", a.vals["note"])
 		for _, m := range msgs {
 			env.out(m)
 		}
@@ -583,6 +585,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		if err != nil {
 			return 0, err
 		}
+		ledger.Journal(ws, "", "new", id, "", strings.TrimSpace(a.vals["title"]+"（包 "+pack+"）"))
 		env.out("新建 " + core.Display(p))
 		for _, n := range notes {
 			env.out("  " + n)

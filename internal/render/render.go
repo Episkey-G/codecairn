@@ -9,6 +9,7 @@ package render
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Episkey-G/codecairn/internal/fresh"
@@ -29,9 +30,11 @@ type Item struct {
 	Note  string
 }
 
-// FreshnessNote 根据巡检结果给出一句新鲜度说明；FRESH 或没有记录时为空。
-func FreshnessNote(st *fresh.EntryStatus) string {
-	if st == nil || st.Status == "" || st.Status == fresh.Fresh {
+// FreshnessNote 根据巡检结果给出一句新鲜度说明；FRESH 且前提没过期时为空。
+// CHANGED 时给出复核的范围和记录方法（用时修正：只修用到的这条，修完下一个会话直接受益）。
+// 写事实、不写命令：避免被当成提示注入。
+func FreshnessNote(id string, st *fresh.EntryStatus, now time.Time) string {
+	if st == nil {
 		return ""
 	}
 	when := st.CheckedAt
@@ -42,13 +45,20 @@ func FreshnessNote(st *fresh.EntryStatus) string {
 	for _, a := range st.Anchors {
 		commits += a.Commits
 	}
-	if st.Status == fresh.Touched {
-		return fmt.Sprintf("；%s 巡检：核实后相关代码有改动，但条目依据的代码还在", when)
+	note := ""
+	switch {
+	case st.Status == "" || st.Status == fresh.Fresh:
+	case st.Status == fresh.Touched:
+		note = fmt.Sprintf("；%s 巡检：核实后相关代码有改动，但条目依据的代码还在", when)
+	case st.Status == fresh.Changed && commits > 0:
+		note = fmt.Sprintf("；%s 巡检：核实后有 %d 个提交改了它依据的代码，还没复核。`codecairn check %s` 列出要读的 diff，复核结论用 `codecairn stamp %s --note \"…\"` 记下", when, commits, id, id)
+	default:
+		note = fmt.Sprintf("；%s 巡检：%s", when, st.Status)
 	}
-	if st.Status == fresh.Changed && commits > 0 {
-		return fmt.Sprintf("；%s 巡检：核实后有 %d 个提交触及相关代码，用前先对照代码", when, commits)
+	if days := fresh.UnverifiableAge(st, now); days > 0 {
+		note += fmt.Sprintf("；条目里代码查不到的前提已 %d 天没复核，用前和用户确认", days)
 	}
-	return fmt.Sprintf("；%s 巡检：%s", when, st.Status)
+	return note
 }
 
 // DevFooter 在 Agent 要修改锚定的代码时，提示可以主动看全部相关的坑；不改代码时不加，省字数。
@@ -74,7 +84,7 @@ func Hint(items []Item, reason string, statuses map[string]fresh.EntryStatus, li
 		if s, ok := statuses[it.Entry.ID]; ok {
 			st = &s
 		}
-		line := fmt.Sprintf("- skill `%s` 的 `references/%s.md`：%s（%s%s）", it.Entry.Pack, it.Entry.ID, it.Entry.Title, it.Note, FreshnessNote(st))
+		line := fmt.Sprintf("- skill `%s` 的 `references/%s.md`：%s（%s%s）", it.Entry.Pack, it.Entry.ID, it.Entry.Title, it.Note, FreshnessNote(it.Entry.ID, st, time.Now()))
 		if runes(line)+1 > budget {
 			if len(lines) == 0 { // 第一条就放不下：截断这一条，总比什么都不给好
 				n := budget - 1

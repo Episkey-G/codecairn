@@ -65,6 +65,14 @@ type Settings struct {
 		Relevance string   `yaml:"relevance"`
 		SkipDirs  []string `yaml:"skip_dirs"`
 	} `yaml:"report"`
+	Fresh struct {
+		// 会话开始时后台巡检当前项目的仓库；同一仓库这么多分钟内只 fetch 一次。0 关闭会话开始时的巡检
+		SessionFetchMinutes int `yaml:"session_fetch_minutes"`
+		// 条目里 unverifiable 的前提（代码查不到的生产现状、操作步骤）超过这么多天没复核就提醒。0 不提醒
+		UnverifiableDays int `yaml:"unverifiable_days"`
+	} `yaml:"fresh"`
+	// 知识库的变更日志（进 git、只追加）：新建条目、核实结论都记一行，人能直接读、能 grep
+	LogFile string `yaml:"log_file"`
 }
 
 // DefaultSettings 返回默认配置。
@@ -80,6 +88,8 @@ func DefaultSettings() Settings {
 	s.Distill.Model, s.Distill.BudgetPerCall = "haiku", "0.2"
 	s.Distill.SinceDays, s.Distill.Limit, s.Distill.MaxSourceChars = 3, 30, 9000
 	s.Report.SkipDirs = []string{"private-var", "private-tmp"}
+	s.Fresh.SessionFetchMinutes, s.Fresh.UnverifiableDays = 30, 180
+	s.LogFile = "log.md"
 	return s
 }
 

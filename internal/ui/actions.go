@@ -12,6 +12,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/inbox"
+	"github.com/Episkey-G/codecairn/internal/ledger"
 	"github.com/Episkey-G/codecairn/internal/proposal"
 )
 
@@ -122,6 +123,9 @@ func (s *Server) actions() map[string]actFn {
 				return "", err
 			}
 			msgs, err := fresh.Stamp(ws, e, "", nil, "human")
+			if err == nil {
+				ledger.Journal(ws, "", "verify", e.ID, "human", "在 codecairn ui 里核实")
+			}
 			return strings.Join(msgs, "\n"), err
 		},
 		"check": func(ws *core.Workspace, store *core.Store, q actReq) (string, error) {
