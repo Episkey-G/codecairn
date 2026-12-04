@@ -11,6 +11,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/distill"
 	"github.com/Episkey-G/codecairn/internal/inbox"
+	"github.com/Episkey-G/codecairn/internal/ledger"
 	tk "github.com/Episkey-G/codecairn/internal/testkit"
 	"github.com/Episkey-G/codecairn/internal/triage"
 )
@@ -454,5 +455,31 @@ func TestTriageRoutesNewToExistingEntry(t *testing.T) {
 	}
 	if _, _, total := inbox.Pending(ws); total != 0 {
 		t.Errorf("nothing should be left for the human: %d", total)
+	}
+}
+
+func TestTriageResettlesOldHumanRecords(t *testing.T) {
+	ws, st := setup(t)
+	dir := inbox.CardsDir(ws)
+	now := time.Now().Format("2006-01-02T15:04:05")
+	tk.WriteFile(t, filepath.Join(dir, "a.md"), card(now,
+		item("网关会重试 3 次", "gw", "补充", "high", ""),
+		item("网关超时是 30 秒", "gw", "⚠ 与条目冲突", "high", ""),
+		item("网关 v2 走新鉴权", "gw", "补充", "high", ""),
+	))
+	for claim, reason := range map[string]string{
+		"网关会重试 3 次": "代码里查不到依据：没找到", "网关超时是 30 秒": "代码支持新说法，但独立复核没有同意（unclear）",
+		"网关 v2 走新鉴权": "条目有未提交的改动，没有自动写入（核实通过：x）"} {
+		ledger.Append(ws, inbox.TriageLog, map[string]any{"time": ledger.UTC(), "id": inbox.ClaimID("a.md", claim), "card": "a.md", "target": "gw", "claim": claim, "action": "human", "reason": reason})
+	}
+	f := &fake{verify: map[string]map[string]any{
+		"网关 v2 走新鉴权": {"verdict": "supported", "quotes": quote("func Retry() int { return 3 }"), "reason": "x", "sentence": "v2 走新鉴权"}}}
+	sum, _ := triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("hold") != 1 || sum.Count("merge") != 1 {
+		t.Fatalf("old additions should be held, the dirty one retried: %+v", sum.Actions)
+	}
+	groups, _, total := inbox.Pending(ws)
+	if total != 1 || groups[0].Items[0].Claim != "网关超时是 30 秒" {
+		t.Errorf("only the conflict should stay with the human: %+v", groups)
 	}
 }

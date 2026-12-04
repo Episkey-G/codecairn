@@ -110,7 +110,9 @@ func Load(ws *core.Workspace) []Item {
 func handled(ws *core.Workspace) map[string]bool {
 	out := map[string]bool{}
 	for _, r := range readLog(ws) {
-		out[r.ID] = true // 撤回过的也不再自动处理：留给人
+		// 撤回过的也不再自动处理：留给人。只因条目有未提交改动而没写的，下次再试
+		// 以前“建议新建”直接交给人，现在会先找已有条目：也再处理一次
+		out[r.ID] = !(r.Action == "human" && (strings.HasPrefix(r.Reason, dirtyReason) || strings.HasPrefix(r.Reason, oldNewReason)))
 	}
 	return out
 }
@@ -334,6 +336,7 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 			out(fmt.Sprintf("%s %s → %s：%s", it.Target, core.Head(it.Claim, 40), label[a.Action], core.Head(a.Reason, 120)))
 		}
 	}
+	t.resettle(&sum)
 	t.expireRuntime(&sum, now)
 	if !t.DryRun {
 		t.archiveDone()
@@ -353,7 +356,10 @@ func (t *Triager) overBudget(now time.Time, thisRun float64) bool {
 var label = map[string]string{"merge": "并入条目", "supersede": "改掉旧说法", "archive": "归档", "expire": "过期归档",
 	"dedupe": "重复合并", "hold": "搁置（没核实，不写入）", "defer": "条目有未提交改动，下次再处理", "human": "交给人"}
 
-const dirtyReason = "条目有未提交的改动"
+const (
+	dirtyReason  = "条目有未提交的改动"
+	oldNewReason = "建议新建条目，需要人决定" // 旧版本交给人的说法
+)
 
 // settle 决定核实不了的结论去哪：只有“和条目矛盾、又没法判断谁对”的才交给人——条目可能已经错了，需要人看。
 // 补充类的核实不了就搁置：不写入（保证写进去的都核实过），也不打扰人。条目有未提交改动的下次再处理。
@@ -373,6 +379,39 @@ func (t *Triager) settle(a Action) Action {
 		a.Action = "hold"
 	}
 	return a
+}
+
+// resettle 把以前交给人、按现在的规则应该搁置的结论（不是和条目矛盾的）改成搁置，不花 token。
+func (t *Triager) resettle(sum *Summary) {
+	latest := map[string]Record{}
+	for _, r := range readLog(t.WS) {
+		latest[r.ID] = r
+	}
+	conflict := map[string]bool{}
+	names, _ := filepath.Glob(filepath.Join(inbox.CardsDir(t.WS), "*.md"))
+	for _, f := range names {
+		text := readFile(f)
+		for _, m := range itemRe.FindAllStringSubmatch(text, -1) {
+			conflict[inbox.ClaimID(f, strings.TrimSpace(m[1]))] = strings.Contains(m[3], "冲突")
+		}
+	}
+	ids := make([]string, 0, len(latest))
+	for id := range latest {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	done := handled(t.WS)
+	for _, id := range ids {
+		r := latest[id]
+		c, onCard := conflict[id]
+		if r.Action != "human" || !onCard || c || !done[id] {
+			continue
+		}
+		it := Item{ID: r.ID, File: r.Card, Target: r.Target, Claim: r.Claim}
+		if a := t.settle(Action{Item: it, Action: "human", Reason: r.Reason}); a.Action == "hold" {
+			t.record(sum, a)
+		}
+	}
 }
 
 const routeSys = `你在给一条候选事实找归属。给你知识库里所有条目的 id 和标题，以及这条候选事实。
