@@ -55,7 +55,7 @@ const reverifySys = `你在复核一个知识库条目：它依据的代码在�
   （逐字复制，不含 frontmatter），new 是改正后的句子；quotes 给出支持新说法的代码原文。只改代码能证明的句子，别的不动。
 - unclear：判断不了、改动太大需要重写条目、依据在给定仓库以外，或者你不确定。
 不确定一律答 unclear。quotes 里 repo 填给定的仓库名，path 是仓库内相对路径，text 从文件里逐字复制 1–3 行
-（不要改写、不要省略号、不要加行号）。程序会在远端主分支上逐字核对，对不上就作废。只输出 JSON。`
+（不要改写、不要省略号、不要加行号）。程序会在远端主分支上逐字核对，对不上就作废。reason 用中文写一两句。只输出 JSON。`
 
 var reverifySchema = map[string]any{"type": "object", "properties": map[string]any{
 	"verdict": map[string]any{"type": "string", "enum": []string{"valid", "outdated", "unclear"}},
