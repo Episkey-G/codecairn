@@ -72,7 +72,18 @@ type Settings struct {
 		SessionFetchMinutes int `yaml:"session_fetch_minutes"`
 		// 条目里 unverifiable 的前提（代码查不到的生产现状、操作步骤）超过这么多天没复核就提醒。0 不提醒
 		UnverifiableDays int `yaml:"unverifiable_days"`
+		// 过期（CHANGED、TOUCHED、GONE）又这么多天没被用到的条目算休眠：不弹通知、不花 token 复核，
+		// 提示里照样带复核提醒，一被用到就醒。0 不休眠。条目永远不会被自动删除
+		DormantDays int `yaml:"dormant_days"`
 	} `yaml:"fresh"`
+	// Reverify 是对过期条目的后台复核（见 internal/triage/reverify.go）：模型对照代码改动判断条目还对不对，
+	// 还对就刷新核实点，不对就按代码改正（逐字引用核对 + 独立复核），每次写入单独提交、可撤回
+	Reverify struct {
+		// 定时任务开了沉淀时，沉淀后自动复核；false 时只能手动 codecairn reverify
+		Auto bool `yaml:"auto"`
+		// 每次运行最多复核几条（按最近使用次数排序，常用的先复核）
+		MaxItems int `yaml:"max_items"`
+	} `yaml:"reverify"`
 	// 第三方模型：名字 → 接入方式。distill.model、bench --models 可以写这里的名字、服务商/模型（deepseek/deepseek-flash，见 llm.Resolve）
 	// 或 Claude 的别名（haiku、sonnet，走本机 claude 命令）。密钥从环境变量或系统钥匙串读（api_key_env 是名字），不写进配置
 	Models map[string]ModelConfig `yaml:"models"`
@@ -153,7 +164,8 @@ func DefaultSettings() Settings {
 	s.Distill.Model, s.Distill.BudgetPerCall = "haiku", "0.2"
 	s.Distill.SinceDays, s.Distill.Limit, s.Distill.MaxSourceChars = 3, 30, 9000
 	s.Report.SkipDirs = []string{"private-var", "private-tmp"}
-	s.Fresh.SessionFetchMinutes, s.Fresh.UnverifiableDays = 30, 180
+	s.Fresh.SessionFetchMinutes, s.Fresh.UnverifiableDays, s.Fresh.DormantDays = 30, 180, 90
+	s.Reverify.Auto, s.Reverify.MaxItems = true, 10
 	s.LogFile = "log.md"
 	s.Triage.Auto, s.Triage.Model, s.Triage.BudgetPerCall = true, "haiku", "0.3"
 	s.Triage.MaxItems, s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 20, 1.0, 14

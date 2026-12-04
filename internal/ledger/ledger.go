@@ -151,3 +151,44 @@ func Journal(ws *core.Workspace, date, action, id, who, note string) {
 	defer f.Close()
 	_, _ = f.WriteString(head + line)
 }
+
+// Usage 是条目最近被用到（提示命中）的情况，从 route-log.jsonl 统计。
+type Usage struct {
+	Last  map[string]time.Time // 条目 → 最近一次命中
+	Count map[string]int       // 条目 → since 之后命中的次数
+	Since time.Time            // route-log 最早一条记录的时间：观察期从这里开始
+}
+
+// LoadUsage 读 route-log.jsonl；count 只统计 since 之后的命中。读不到时返回空的 Usage。
+func LoadUsage(ws *core.Workspace, since time.Time) Usage {
+	u := Usage{Last: map[string]time.Time{}, Count: map[string]int{}}
+	data, err := os.ReadFile(ws.State("route-log.jsonl"))
+	if err != nil {
+		return u
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		var rec struct {
+			Time string   `json:"time"`
+			IDs  []string `json:"ids"`
+		}
+		if line == "" || json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		t, err := time.Parse("2006-01-02T15:04:05Z", rec.Time)
+		if err != nil {
+			continue
+		}
+		if u.Since.IsZero() || t.Before(u.Since) {
+			u.Since = t
+		}
+		for _, id := range rec.IDs {
+			if t.After(u.Last[id]) {
+				u.Last[id] = t
+			}
+			if !t.Before(since) {
+				u.Count[id]++
+			}
+		}
+	}
+	return u
+}

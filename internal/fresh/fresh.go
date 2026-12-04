@@ -22,6 +22,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/gitx"
 	"github.com/Episkey-G/codecairn/internal/index"
+	"github.com/Episkey-G/codecairn/internal/ledger"
 )
 
 // 状态。
@@ -289,6 +290,25 @@ type EntryStatus struct {
 	Unverifiable     int    `json:"unverifiable,omitempty"`
 	UnverifiableDays int    `json:"unverifiable_days,omitempty"`
 	VerifiedBy       string `json:"verified_by,omitempty"`
+	// Dormant：过期了，又 fresh.dormant_days 天没被用到。不弹通知、不自动复核；一被用到下次巡检就醒
+	Dormant bool `json:"dormant,omitempty"`
+}
+
+// IsDormant 判断一个过期条目是否休眠：最近一次被提示命中在 days 天前；从没命中过时，
+// 要求命中记录已经攒够 days 天、且条目核实日期也在 days 天前（新功能刚上、新写的条目不算）。
+func IsDormant(id, status, verifiedAt string, u ledger.Usage, days int, now time.Time) bool {
+	if days <= 0 || (status != Changed && status != Touched && status != Gone) {
+		return false
+	}
+	cutoff := now.AddDate(0, 0, -days)
+	if last, ok := u.Last[id]; ok {
+		return last.Before(cutoff)
+	}
+	if u.Since.IsZero() || !u.Since.Before(cutoff) || len(verifiedAt) < 10 {
+		return false
+	}
+	t, err := time.ParseInLocation("2006-01-02", verifiedAt[:10], now.Location())
+	return err == nil && t.Before(cutoff)
 }
 
 // UnverifiableAge 返回代码查不到的前提超期了几天（超过阈值才算，按 verified_at 算）；没超期或不适用时为 0。
@@ -329,7 +349,9 @@ func SaveStatus(ws *core.Workspace, results []*Result, replace bool) error {
 	if !replace {
 		sf = LoadStatus(ws)
 	}
-	sf.CheckedAt = time.Now().Format("2006-01-02T15:04:05")
+	now := time.Now()
+	sf.CheckedAt = now.Format("2006-01-02T15:04:05")
+	usage := ledger.LoadUsage(ws, now)
 	for _, r := range results {
 		va := ""
 		if v := r.Entry.Get("verified_at"); v != nil {
@@ -341,7 +363,8 @@ func SaveStatus(ws *core.Workspace, results []*Result, replace bool) error {
 		}
 		by, _ := core.Str(r.Entry.Get("verified_by"))
 		sf.Entries[r.Entry.ID] = EntryStatus{Status: r.Status(), VerifiedAt: va, Anchors: as, CheckedAt: sf.CheckedAt,
-			Unverifiable: len(core.AsList(r.Entry.Get("unverifiable"))), UnverifiableDays: ws.Settings.Fresh.UnverifiableDays, VerifiedBy: by}
+			Unverifiable: len(core.AsList(r.Entry.Get("unverifiable"))), UnverifiableDays: ws.Settings.Fresh.UnverifiableDays, VerifiedBy: by,
+			Dormant: IsDormant(r.Entry.ID, r.Status(), va, usage, ws.Settings.Fresh.DormantDays, now)}
 	}
 	return index.WriteJSONAtomic(ws.State("freshness.json"), sf)
 }
@@ -362,13 +385,8 @@ func CheckAll(ws *core.Workspace, store *core.Store, doFetch, doNotify bool, pro
 		results = append(results, r)
 	}
 	counts := map[string]int{}
-	var bad []string
 	for _, r := range results {
-		s := r.Status()
-		counts[s]++
-		if s != Fresh && s != Touched {
-			bad = append(bad, r.Entry.ID)
-		}
+		counts[r.Status()]++
 	}
 	head := fmt.Sprintf("%s 巡检 %s：%d 条，FRESH %d，CHANGED %d，UNKNOWN %d", prog, time.Now().Format("2006-01-02 15:04"),
 		len(results), counts[Fresh], counts[Changed], counts[Unknown])
@@ -409,15 +427,50 @@ func CheckAll(ws *core.Workspace, store *core.Store, doFetch, doNotify bool, pro
 		return "", nil, err
 	}
 	RecordFetches(ws, fetched, time.Now())
+	if n := len(dormantIDs(ws)); n > 0 {
+		report = strings.Replace(report, head, head+fmt.Sprintf("；其中 %d 条过期又 %d 天没用到，休眠（不提醒、不自动复核）", n, ws.Settings.Fresh.DormantDays), 1)
+		_ = os.WriteFile(reportPath, []byte(report+"\n"), 0o644)
+	}
 	if doNotify {
-		where := core.Display(reportPath)
-		if len(bad) > 0 {
-			Notify(fmt.Sprintf("%s 巡检：%d 条需要复核", prog, len(bad)), strings.Join(bad, "、")+"。点开看需要复核的条目（详情也在 "+where+"）", ws, "entries")
-		} else if len(failed) > 0 && len(failed) == len(fetched) {
-			Notify(prog+" 巡检没能联网", "所有仓库 fetch 失败（VPN？），结果基于本地引用。详情见 "+where, ws, "")
+		if !NotifyStale(ws, prog) && len(failed) > 0 && len(failed) == len(fetched) {
+			Notify(prog+" 巡检没能联网", "所有仓库 fetch 失败（VPN？），结果基于本地引用。详情见 "+core.Display(reportPath), ws, "")
 		}
 	}
 	return report, results, nil
+}
+
+func dormantIDs(ws *core.Workspace) []string {
+	var out []string
+	for id, st := range LoadStatus(ws).Entries {
+		if st.Dormant {
+			out = append(out, id)
+		}
+	}
+	sortStrings(out)
+	return out
+}
+
+// NeedsHuman 是 freshness.json 里还要人复核的条目：CHANGED、GONE、UNKNOWN，休眠的不算（TOUCHED 依据还在，也不算）。
+func NeedsHuman(ws *core.Workspace) []string {
+	var out []string
+	for id, st := range LoadStatus(ws).Entries {
+		if st.Status != Fresh && st.Status != Touched && !st.Dormant {
+			out = append(out, id)
+		}
+	}
+	sortStrings(out)
+	return out
+}
+
+// NotifyStale 按 freshness.json 当前状态弹“需要复核”的通知（定时任务在自动复核之后再调用，只提醒剩下的）。
+// 有要提醒的返回 true。
+func NotifyStale(ws *core.Workspace, prog string) bool {
+	bad := NeedsHuman(ws)
+	if len(bad) == 0 {
+		return false
+	}
+	Notify(fmt.Sprintf("%s 巡检：%d 条需要复核", prog, len(bad)), strings.Join(bad, "、")+"。点开看需要复核的条目（详情也在 "+core.Display(ws.State("last-check.txt"))+"）", ws, "entries")
+	return true
 }
 
 func sortedKeys(m map[string]bool) []string {

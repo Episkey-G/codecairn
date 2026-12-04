@@ -35,13 +35,14 @@ const LockTTL = time.Hour
 
 // Last 是一个知识库最近一次定时巡检的结果，写在它的 state/schedule-last.json。
 type Last struct {
-	At      string `json:"at"`
-	OK      bool   `json:"ok"`
-	Check   string `json:"check,omitempty"`
-	Lint    string `json:"lint,omitempty"`
-	Distill string `json:"distill,omitempty"`
-	Triage  string `json:"triage,omitempty"`
-	Error   string `json:"error,omitempty"`
+	At       string `json:"at"`
+	OK       bool   `json:"ok"`
+	Check    string `json:"check,omitempty"`
+	Lint     string `json:"lint,omitempty"`
+	Distill  string `json:"distill,omitempty"`
+	Triage   string `json:"triage,omitempty"`
+	Reverify string `json:"reverify,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // LoadLast 读一个知识库最近一次定时巡检的结果；没有时返回 nil。
@@ -80,7 +81,9 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 	last := &Last{At: time.Now().Format(time.RFC3339), OK: true}
 	var errs []string
 
-	report, _, err := fresh.CheckAll(ws, store, true, true, prog)
+	// 会自动复核时，“需要复核”的通知等复核完再弹，只提醒剩下要人看的
+	reverify := withDistill && ws.Settings.Reverify.Auto
+	report, _, err := fresh.CheckAll(ws, store, true, !reverify, prog)
 	if err != nil {
 		errs = append(errs, "check："+err.Error())
 	} else {
@@ -122,7 +125,19 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 					out(last.Triage)
 				}
 			}
+			if reverify {
+				sum, err := triage.New(ws, store, nil).Reverify(nil, out)
+				if err != nil {
+					errs = append(errs, "reverify："+err.Error())
+				} else {
+					last.Reverify = strings.SplitN(triage.FormatReverify(sum, false), "\n", 2)[0]
+					out(last.Reverify)
+				}
+			}
 		}
+	}
+	if reverify {
+		fresh.NotifyStale(ws, prog)
 	}
 
 	if len(errs) > 0 {

@@ -33,6 +33,10 @@ const configTmpl = `# codecairn 知识库配置。只写要改的项，其余用
 # fresh:
 #   session_fetch_minutes: 30    # 会话开始时后台巡检当前项目的仓库，同一仓库这么多分钟内只 fetch 一次；0 关闭
 #   unverifiable_days: 180       # 条目里 unverifiable 的前提超过这么多天没复核就在提示里提醒；0 不提醒
+#   dormant_days: 90             # 过期又这么多天没被用到的条目休眠：不提醒、不花 token 复核，一被用到就醒；0 不休眠
+# reverify:
+#   auto: true                   # 定时任务开了 --distill 时，过期条目自动对照代码复核（还对就刷新，不对就改正，可撤回）
+#   max_items: 10                # 每次最多复核几条，常用的先；模型和花费上限沿用 triage 的配置
 # log_file: log.md               # 知识库日志（进 git，只追加）：新建条目、核实结论各记一行；写 - 关闭
 # distill:
 #   project_markers: []          # 只从 cwd 含这些片段的会话里抽候选事实；空表示全部
