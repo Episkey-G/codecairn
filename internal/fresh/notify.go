@@ -9,19 +9,23 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/Episkey-G/codecairn/internal/brand"
 	"github.com/Episkey-G/codecairn/internal/core"
 )
 
 // Notify 发桌面通知；ws 非空时，点通知打开这个知识库的 codecairn ui 并跳到 view
 // （inbox、entries、lint、obs）。测试里可替换。
 //
-// macOS 上优先用 terminal-notifier：点通知会在“终端”里运行 codecairn ui（有终端，页面上可以直接处理），
+// macOS 上优先用 terminal-notifier（带 codecairn 标志）：点通知会在“终端”里运行 codecairn ui（有终端，页面上可以直接处理），
 // 浏览器打开对应页面。没装时退回 osascript：能看不能点（通知显示为“脚本编辑器”，点开只会打开它）。
 // 其他平台打印到 stderr，不报错。
 var Notify = func(title, message string, ws *core.Workspace, view string) {
 	if runtime.GOOS == "darwin" {
 		if tn := TerminalNotifier(); tn != "" {
 			args := []string{"-title", title, "-message", message, "-group", "codecairn-" + view}
+			if icon, err := brand.IconPath(); err == nil {
+				args = append(args, "-contentImage", icon)
+			}
 			if ws != nil {
 				if cmd, err := openUICommand(ws, view); err == nil {
 					args = append(args, "-execute", "/usr/bin/open "+shellQuote(cmd))
