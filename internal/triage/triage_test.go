@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/distill"
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	tk "github.com/Episkey-G/codecairn/internal/testkit"
 	"github.com/Episkey-G/codecairn/internal/triage"
@@ -385,5 +386,21 @@ func TestTriageRuntimeHumanExpires(t *testing.T) {
 	}
 	if _, _, total := inbox.Pending(ws); total != 0 {
 		t.Errorf("expired runtime fact still pending: %d", total)
+	}
+}
+
+func TestTriageCountsTowardMonthlyBudget(t *testing.T) {
+	ws, st := setup(t)
+	ws.Settings.Distill.MonthlyBudgetUSD = 0.015 // 一次核实 0.01，第二条前就到上限
+	dir := inbox.CardsDir(ws)
+	now := time.Now().Format("2006-01-02T15:04:05")
+	tk.WriteFile(t, filepath.Join(dir, "a.md"), card(now, item("甲事实一二三", "gw", "补充", "high", ""), item("乙事实四五六", "gw", "补充", "high", "")))
+	f := &fake{verify: map[string]map[string]any{}}
+	sum, _ := triage.New(ws, st, f.ask).Run(nil)
+	if sum.Skipped != 1 || len(sum.Actions) != 1 {
+		t.Fatalf("budget should stop the second verification: skipped %d %+v", sum.Skipped, sum.Actions)
+	}
+	if got := distill.MonthSpent(ws, time.Now()); got < 0.009 {
+		t.Errorf("triage cost should count toward the month: %v", got)
 	}
 }

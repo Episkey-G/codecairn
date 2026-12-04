@@ -267,6 +267,7 @@ type Action struct {
 	Reason string
 	V      *Verdict
 	Commit string
+	Cost   float64
 }
 
 // Summary 是一次分诊的结果。
@@ -306,12 +307,13 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 			}
 			continue // 再等等：别的会话也提到时会升级
 		}
-		if verified >= cfg.MaxItems || (cfg.MaxUSDPerRun > 0 && sum.CostUSD >= cfg.MaxUSDPerRun) {
+		if verified >= cfg.MaxItems || (cfg.MaxUSDPerRun > 0 && sum.CostUSD >= cfg.MaxUSDPerRun) || t.overBudget(now, sum.CostUSD) {
 			sum.Skipped++
 			continue
 		}
 		verified++
 		a, cost := t.verify(it)
+		a.Cost = cost
 		sum.CostUSD += cost
 		t.record(&sum, a)
 		if out != nil {
@@ -323,6 +325,15 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 		t.archiveDone()
 	}
 	return sum, nil
+}
+
+// overBudget 是否到了 distill.monthly_budget_usd（沉淀和分诊共用；on_budget_exceeded: warn 时不拦）。
+func (t *Triager) overBudget(now time.Time, thisRun float64) bool {
+	d := t.WS.Settings.Distill
+	if d.MonthlyBudgetUSD <= 0 || d.OnBudgetExceeded == "warn" {
+		return false
+	}
+	return distill.MonthSpent(t.WS, now)+thisRun >= d.MonthlyBudgetUSD
 }
 
 var label = map[string]string{"merge": "并入条目", "supersede": "改掉旧说法", "archive": "归档", "expire": "过期归档",
@@ -358,7 +369,7 @@ func (t *Triager) record(sum *Summary, a Action) {
 		return
 	}
 	r := Record{Time: ledger.UTC(), ID: a.Item.ID, Card: a.Item.File, Target: a.Item.Target, Claim: a.Item.Claim,
-		Action: a.Action, Reason: a.Reason, Commit: a.Commit}
+		Action: a.Action, Reason: a.Reason, Commit: a.Commit, CostUSD: a.Cost}
 	if a.V != nil {
 		r.Quotes = a.V.Quotes
 		if a.Action == "supersede" {
