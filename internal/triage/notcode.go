@@ -186,7 +186,7 @@ func (t *Triager) notInCode(it Item, e *core.Entry, v *Verdict) (Action, float64
 			sentence = it.Claim
 		}
 		v.Sentence = sentence
-		v.Basis = strings.Replace(basis, "实操验证，", "截至当日的运行时现状，代码无法核实；", 1)
+		v.Basis = strings.Replace(basis, "实操验证，", "运行时现状，以当日实测为准；", 1)
 		return t.apply(Action{Item: it, Action: "merge", Reason: "运行时现状，会话中实际观测到：" + why, V: v}, e), cost
 	}
 	return human(v.Reason), 0

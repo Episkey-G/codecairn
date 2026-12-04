@@ -357,7 +357,7 @@ func TestTriageNotInCode(t *testing.T) {
 	if !strings.Contains(body, "测 STS 用 curl --resolve 指定入口（依据：实操验证，会话 s1") || !strings.Contains(body, "`curl --resolve sts.test:80:10.0.0.1 http://sts.test/`") {
 		t.Errorf("practice merge:\n%s", body)
 	}
-	if !strings.Contains(body, "（依据：截至当日的运行时现状，代码无法核实；会话 s1") {
+	if !strings.Contains(body, "（依据：运行时现状，以当日实测为准；会话 s1") {
 		t.Errorf("runtime merge:\n%s", body)
 	}
 	for _, a := range sum.Actions {

@@ -315,7 +315,7 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 		sum.CostUSD += cost
 		t.record(&sum, a)
 		if out != nil {
-			out(fmt.Sprintf("%s %s → %s：%s", it.Target, core.Head(it.Claim, 40), label[a.Action], core.Head(a.Reason, 60)))
+			out(fmt.Sprintf("%s %s → %s：%s", it.Target, core.Head(it.Claim, 40), label[a.Action], core.Head(a.Reason, 120)))
 		}
 	}
 	t.expireRuntime(&sum, now)
