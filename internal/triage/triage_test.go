@@ -47,13 +47,21 @@ func item(claim, target, tag, conf, note string) string {
 
 // fake 按候选原文给出预设的核实结果。
 type fake struct {
-	verify  map[string]map[string]any
-	recheck string
-	calls   int
+	verify     map[string]map[string]any
+	recheck    string
+	claimCheck string
+	calls      int
 }
 
 func (f *fake) ask(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
 	f.calls++
+	if strings.Contains(system, "独立复核一条候选事实") {
+		ans := f.claimCheck
+		if ans == "" {
+			ans = "contradicts"
+		}
+		return map[string]any{"answer": ans, "reason": "片段"}, 0.001
+	}
 	if strings.Contains(system, "独立复核") {
 		return map[string]any{"answer": f.recheck, "reason": "片段"}, 0.001
 	}
@@ -243,5 +251,29 @@ func TestTriageConflictNeedsAgreementAndCleanEntry(t *testing.T) {
 	sum, _ = triage.New(ws, st, f.ask).Run(nil)
 	if sum.Count("human") != 1 || !strings.Contains(sum.Actions[0].Reason, "未提交") || strings.Contains(tk.ReadFile(t, p), "补充（自动核实）") {
 		t.Fatalf("dirty entry must not be touched: %+v", sum.Actions)
+	}
+}
+
+func TestTriageArchiveNeedsConfirmedContradictionAndMergedCode(t *testing.T) {
+	ws, st := setup(t)
+	dir := inbox.CardsDir(ws)
+	now := time.Now().Format("2006-01-02T15:04:05")
+	tk.WriteFile(t, filepath.Join(dir, "a.md"), card(now, item("网关 170 是限流", "gw", "补充", "high", "")))
+	refuted := map[string]any{"verdict": "refuted", "quotes": quote("func Retry() int { return 3 }"), "reason": "没有 170"}
+	f := &fake{claimCheck: "unclear", verify: map[string]map[string]any{"网关 170 是限流": refuted}}
+	sum, _ := triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("archive") != 0 || sum.Count("human") != 1 {
+		t.Fatalf("archive needs the recheck to confirm a contradiction: %+v", sum.Actions)
+	}
+
+	// 本地有没合进主分支的提交：候选可能说的是这些改动，不归档
+	tk.WriteFile(t, filepath.Join(dir, "b.md"), card(now, item("网关 171 是熔断", "gw", "补充", "high", "")))
+	f.verify["网关 171 是熔断"] = refuted
+	f.claimCheck = "contradicts"
+	local := ws.Repos["svc"]
+	tk.Sh(t, local, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "wip")
+	sum, _ = triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("archive") != 0 || !strings.Contains(sum.Actions[0].Reason, "还没合进主分支") {
+		t.Fatalf("unmerged local work should go to a human: %+v", sum.Actions)
 	}
 }

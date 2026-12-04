@@ -480,10 +480,21 @@ func (t *Triager) verify(it Item) (Action, float64) {
 	}
 	v.Quotes = good
 	switch {
-	case v.Verdict == "refuted" && !it.Conflict:
-		return Action{Item: it, Action: "archive", Reason: "代码不支持：" + v.Reason, V: v}, cost
-	case v.Verdict == "refuted" && it.Conflict:
-		return Action{Item: it, Action: "archive", Reason: "代码支持条目原来的说法：" + v.Reason, V: v}, cost
+	case v.Verdict == "refuted":
+		// 归档也要稳：候选可能说的是还没合进主分支的本地改动；独立复核要确认代码确实和候选矛盾
+		if n := unmerged(repos); n != "" {
+			return human("代码主分支不支持，但 "+n+" 本地有还没合进主分支的提交，候选可能说的是这些改动", v), cost
+		}
+		ans, c2 := t.recheckClaim(it.Claim, good, repos)
+		cost += c2
+		if ans != "contradicts" {
+			return human("代码主分支看起来不支持，但独立复核没有确认矛盾（"+ans+"）", v), cost
+		}
+		why := "代码不支持："
+		if it.Conflict {
+			why = "代码支持条目原来的说法："
+		}
+		return Action{Item: it, Action: "archive", Reason: why + v.Reason, V: v}, cost
 	case !it.Conflict:
 		s := strings.TrimSpace(v.Sentence)
 		if s == "" {
@@ -523,6 +534,43 @@ func (t *Triager) recheck(old, new string, quotes []Quote, repos map[string]stri
 		ans = "unclear"
 	}
 	return ans, cost
+}
+
+const recheckClaimSys = `你在独立复核一条候选事实。给你从代码远端主分支上逐字取出的代码片段（已核对存在）。
+只根据这些片段判断：contradicts = 片段明确说明候选事实不成立；supports = 片段说明它成立；unclear = 片段不足以判断（例如只是没提到）。
+“代码里没写”不等于矛盾，这种情况答 unclear。只输出 JSON。`
+
+var recheckClaimSchema = map[string]any{"type": "object", "properties": map[string]any{
+	"answer": map[string]any{"type": "string", "enum": []string{"contradicts", "supports", "unclear"}},
+	"reason": map[string]any{"type": "string"}}, "required": []string{"answer", "reason"}}
+
+func (t *Triager) recheckClaim(claim string, quotes []Quote, repos map[string]string) (string, float64) {
+	var b strings.Builder
+	for _, q := range quotes {
+		fmt.Fprintf(&b, "### %s:%s\n%s\n\n", q.Repo, q.Path, context3(repos[q.Repo], q))
+	}
+	raw, cost := t.Ask(recheckClaimSys, fmt.Sprintf("候选事实：%s\n\n代码片段：\n%s", claim, b.String()), recheckClaimSchema, nil)
+	ans, _ := raw["answer"].(string)
+	if ans == "" {
+		ans = "unclear"
+	}
+	return ans, cost
+}
+
+// unmerged 返回本地 HEAD 上有、远端主分支上没有提交的仓库名（逗号分隔）；都没有返回空。
+func unmerged(repos map[string]string) string {
+	var out []string
+	for n, dir := range repos {
+		ref := gitx.DefaultBranch(dir)
+		if ref == "" {
+			continue
+		}
+		if c := strings.TrimSpace(gitx.Run(dir, "rev-list", "--count", ref+"..HEAD").Stdout); c != "" && c != "0" {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, "、")
 }
 
 func parseVerdict(raw map[string]any) *Verdict {
