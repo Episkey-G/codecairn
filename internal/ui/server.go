@@ -39,6 +39,7 @@ type wsInfo struct {
 	Name    string   `json:"name"`
 	Root    string   `json:"root"`
 	Match   []string `json:"match"`
+	Owners  []string `json:"owners"` // 自动认的组织（登记仓库的 remote 推出来的）
 	Current bool     `json:"current"`
 }
 
@@ -51,10 +52,14 @@ func (s *Server) workspaces() []wsInfo {
 		for _, d := range w.Match {
 			m = append(m, core.Display(d))
 		}
-		out = append(out, wsInfo{w.Name, w.Root, m, w.Root == s.Current})
+		owners := core.Owners(w)
+		if owners == nil {
+			owners = []string{}
+		}
+		out = append(out, wsInfo{w.Name, w.Root, m, owners, w.Root == s.Current})
 	}
 	if !seen[s.Current] {
-		out = append([]wsInfo{{filepath.Base(s.Current), s.Current, []string{}, true}}, out...)
+		out = append([]wsInfo{{filepath.Base(s.Current), s.Current, []string{}, []string{}, true}}, out...)
 	}
 	return out
 }

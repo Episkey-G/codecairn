@@ -16,6 +16,12 @@ let TOKEN = "";
 try { TOKEN = new URLSearchParams(location.search).get("t") || sessionStorage.getItem("cc.t") || ""; if (TOKEN) sessionStorage.setItem("cc.t", TOKEN); } catch (e) {}
 if (location.search) history.replaceState(null, "", location.pathname + location.hash);
 
+// 知识库管哪些代码：手写的目录，加上按仓库归属自动认的组织
+function wsScope(w) {
+  const parts = [...(w.match || []), ...(w.owners || []).map(o => o + " 的仓库")];
+  return parts.length ? " · 用于 " + parts.map(esc).join("、") : "";
+}
+
 async function api(path) {
   const sep = path.includes("?") ? "&" : "?";
   const r = await fetch(`/api/${path}${S.ws ? sep + "ws=" + encodeURIComponent(S.ws) : ""}`);
@@ -59,7 +65,7 @@ function side() {
   const cur = wsl.find(w => S.ws ? w.name === S.ws : w.current) || wsl[0] || {};
   $("wsName").textContent = cur.name || "codecairn";
   $("wsRoot").textContent = "\u200e" + (ov.root || "") + "\u200e"; $("wsRoot").title = ov.root || "";
-  $("wsMenu").innerHTML = wsl.map(w => `<a data-ws="${esc(w.name)}" class="${w === cur ? "on" : ""}">${esc(w.name)}<small>${esc(w.root)}${w.match.length ? " · 用于 " + w.match.map(esc).join("、") : ""}</small></a>`).join("") || "<a>只有一个知识库</a>";
+  $("wsMenu").innerHTML = wsl.map(w => `<a data-ws="${esc(w.name)}" class="${w === cur ? "on" : ""}">${esc(w.name)}<small>${esc(w.root)}${wsScope(w)}</small></a>`).join("") || "<a>只有一个知识库</a>";
   const need = es.filter(e => e.fresh === "CHANGED" || e.fresh === "GONE").length;
   const items2 = [["overview","home","总览",0],["inbox","inbox","待核实",items.length],["entries","book","知识",need],["lint","alert","体检",lint.length],["obs","pulse","可观测性",0]];
   $("nav").innerHTML = items2.map(x => `<a href="#${x[0]}" class="${S.view === x[0] ? "on" : ""}">${ic(x[1])}${x[2]}<span class="cnt ${x[3] ? "hot" : ""}">${x[3] || ""}</span></a>`).join("");

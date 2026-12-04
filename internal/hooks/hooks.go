@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/agent"
+	"github.com/Episkey-G/codecairn/internal/claim"
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/index"
@@ -185,9 +186,12 @@ func onTool(ws *core.Workspace, ev *agent.Event) string {
 	return render.Hint(items, reason, fresh.LoadStatus(ws).Entries, ws.Settings.Route.HintLimit, extra)
 }
 
+// distilling 表示当前是沉淀调用的模型会话，它的结束不算新内容。
+func distilling() bool { return os.Getenv("CODECAIRN_DISTILL") != "" || os.Getenv("KB_DISTILL") != "" }
+
 // onStop 只记录“这个会话有新内容”，不调模型；每日 distill 再去读会话记录。
 func onStop(ws *core.Workspace, ev *agent.Event) string {
-	if os.Getenv("CODECAIRN_DISTILL") != "" || os.Getenv("KB_DISTILL") != "" {
+	if distilling() {
 		return ""
 	}
 	if tp, _ := ev.Raw["transcript_path"].(string); tp != "" {
@@ -281,10 +285,25 @@ func Run(kind string, stdin io.Reader, stdout io.Writer, adapterName, root strin
 		}
 		return
 	}
-	// 按会话所在目录选库：不属于任何库（且没有 fallback）时什么都不做。
-	ws, err = core.OpenWorkspace(root, ev.Cwd)
+	// 按会话所在仓库选库（见 core.Attribute）。认不出归属时不出提示，只在会话结束时记进待认领区。
+	wsRoot, attr, err := core.DiscoverRootFor(root, ev.Cwd)
 	if err != nil {
+		if kind == "stop" && !distilling() {
+			tp, _ := ev.Raw["transcript_path"].(string)
+			claim.Log(attr, ev.SessionID, ev.Cwd, tp)
+		}
 		return
+	}
+	if ws, err = core.NewWorkspace(wsRoot, nil); err != nil {
+		return
+	}
+	if attr.Why == "remote" && attr.RepoTop != "" {
+		// 和库里的仓库同属一个组织的新仓库：登记进 repos.conf，条目锚定、按仓库限定提示都能用上。
+		if name, added, err := core.RegisterRepo(ws, attr.RepoTop, attr.Owner); err != nil {
+			logErr(err)
+		} else if added {
+			ledger.Journal(ws, "", "claim", name, "", "按组织 "+attr.Owner+" 自动登记仓库 "+core.Display(attr.RepoTop))
+		}
 	}
 	h, ok := handlers[kind]
 	if !ok {

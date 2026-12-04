@@ -79,6 +79,8 @@ codecairn lint                   model-free structural check: unregistered repos
 codecairn schedule install       daily `check --all` + `lint` via launchd / systemd / cron (`--time HH:MM`,
                                  `--distill` to also extract candidates, which costs tokens); `status`,
                                  `uninstall`, `run` (what the timer calls, also handy by hand)
+codecairn claim [DIR --to KB | --ignore]   repositories you worked in that no knowledge base claims yet;
+                                 assign one to a knowledge base or ignore it
 codecairn install                link packs into agent skill dirs; generate fallback path rules
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
 codecairn hooks --print          print the Claude Code hooks snippet
@@ -112,18 +114,24 @@ codecairn install                              # link packs into agent skill dir
 codecairn hooks --print                        # paste into your project's .claude/settings.local.json
 ```
 
-Tell codecairn which knowledge base belongs to which directories in `~/.config/codecairn/config.yml`. Hooks pick the knowledge base by the session's directory (longest match wins), so work and personal knowledge never mix:
+List your knowledge bases in `~/.config/codecairn/config.yml`. You don't list directories: hooks pick the knowledge base by the git repository the session is in, so work and personal knowledge never mix:
 
 ```yaml
 workspaces:
   - name: work
     root: ~/team-kb
-    match: [~/code/]
   - name: personal
     root: ~/notes/kb
-    match: [~/side-projects/]
-fallback: none          # a directory no knowledge base matches gets no hints
+fallback: none          # a repository no knowledge base claims gets no hints
 ```
+
+How a session finds its knowledge base (`codecairn root` prints which one and why):
+
+1. **A registered repository**: the session is inside a repository listed in that knowledge base's `repos.conf`, or in another clone of one.
+2. **The same owner**: the repository's remote has the same host and organization as repositories that knowledge base already has (for example `git.example.com/platform`), and no other knowledge base claims that owner. It is registered in `repos.conf` automatically and the change is noted in `log.md`. Your personal GitHub repositories never land in a work knowledge base this way, because the owner differs.
+3. **Nobody claims it**: no hints and no tokens spent. The session is only noted in `~/.local/state/codecairn/unclaimed.jsonl`. `codecairn claim` lists these repositories; `codecairn claim ~/side-projects/blog --to personal` registers one (its earlier sessions are then distilled), `--ignore` stops noting it.
+
+Optional keys: `match: [~/code/]` (directory prefixes, checked first, as before), `remotes: [github.com/acme]` (owners a knowledge base claims before it has any of their repositories), and a top-level `exclude: [~/Downloads]`.
 
 Inside a knowledge base, an entry anchored to repos is only hinted from prompts when you work inside one of those repos; mark it `scope: global` to hint it everywhere the knowledge base applies. A single `root: ~/team-kb` line (what `codecairn root` writes) still works and acts as the fallback.
 

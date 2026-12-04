@@ -169,3 +169,30 @@ func TestAgentVerifiesDirectlyByDefault(t *testing.T) {
 		t.Fatalf("fingerprint gone: %+v", r)
 	}
 }
+
+func TestClaimCommand(t *testing.T) {
+	cfg, state := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv(core.EnvRoot, "")
+	tmp := t.TempDir()
+	kb := tk.MakeKB(t, filepath.Join(tmp, "kb"), nil, nil, "")
+	tk.WriteFile(t, filepath.Join(cfg, "codecairn", "config.yml"), "workspaces:\n  - name: me\n    root: "+kb+"\nfallback: none\n")
+	repo := filepath.Join(tmp, "side")
+	tk.WriteFile(t, filepath.Join(repo, ".git", "config"), "[remote \"origin\"]\n\turl = git@github.com:me/side.git\n")
+	if r := run(tmp, false, "claim"); r.code != 0 || !strings.Contains(r.out, "没有待认领") {
+		t.Fatalf("%+v", r)
+	}
+	if r := run(repo, false, "hook", "stop"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if r := run(tmp, false, "claim", "side", "--to", "nope"); r.code != 2 {
+		t.Fatalf("unknown KB: %+v", r)
+	}
+	if r := run(tmp, false, "claim", "side", "--to", "me"); r.code != 0 || !strings.Contains(r.out, "登记为 side") {
+		t.Fatalf("%+v", r)
+	}
+	if r := run(repo, false, "root"); strings.TrimSpace(r.out) != core.RealPath(kb) || !strings.Contains(r.errOut, "所在仓库登记在这个库") {
+		t.Fatalf("root after claim: %+v", r)
+	}
+}
