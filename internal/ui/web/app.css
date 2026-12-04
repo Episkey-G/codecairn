@@ -225,3 +225,12 @@ h4 .cnt{margin-left:0}
 .btn.arm{background:var(--bad);border-color:var(--bad);color:#fff}.bar .btn{flex:none}
 .btn.pri.arm,.btn.arm{background:var(--bad);border-color:var(--bad);color:#fff}.toast{bottom:84px}
 .costs small{font-size:11px;white-space:nowrap}.costs em{white-space:nowrap}@media(max-width:760px){.log.wide{min-width:560px}.log.wide thead{display:table-header-group}.log.wide tr{display:table-row}.log.wide td{display:table-cell;padding:8px 10px;border-bottom:1px solid var(--line)}}
+.mform{display:grid;grid-template-columns:minmax(180px,260px) minmax(0,1fr);gap:14px 20px;padding:16px;align-items:start}
+.mform>label{font-size:13px;font-weight:500;padding-top:6px}.mform>label small{display:block;font-weight:400;color:var(--mute);font-size:12px;margin-top:2px}
+.mform input:not([type=checkbox]),.mform select,.mact input{font:inherit;font-size:13px;height:32px;padding:0 10px;border:1px solid var(--line2);border-radius:7px;background:var(--panel);color:var(--ink);min-width:0;width:100%;box-sizing:border-box}
+.mform input:focus,.mform select:focus,.mact input:focus{outline:2px solid var(--acc);outline-offset:-1px}
+.mform select:disabled,.mform input:disabled{opacity:.6}
+.mchk{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding-top:6px}.mchk label{display:inline-flex;align-items:center;gap:6px;font-size:13px}.mchk input[type=number]{width:110px}
+.mact{display:flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap}.mact input{width:180px}
+.mtbl td{vertical-align:middle;background:none!important}.mtbl tr{cursor:default!important}
+@media(max-width:760px){.mform{grid-template-columns:1fr;gap:6px}.mform>label{padding-top:10px}.mact{justify-content:flex-start}.mact input{width:100%}}

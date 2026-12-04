@@ -90,7 +90,12 @@ codecairn claim [DIR --to KB | --ignore]   repositories you worked in that no kn
 codecairn install                link packs into agent skill dirs; generate fallback path rules
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
 codecairn hooks --print          print the Claude Code hooks snippet
-codecairn distill                cheap-model extraction of candidate facts into an inbox (never edits packs)
+codecairn distill                cheap-model extraction of candidate facts into an inbox (never edits packs);
+                                 Claude via `claude -p`, or DeepSeek / MiniMax / any OpenAI- or Anthropic-compatible API
+codecairn bench --models M1,M2   answer eval: the same questions to several models with the knowledge base's context
+                                 (and without, `--baseline`), scored by key points; compares accuracy, tokens and cost
+codecairn models                 models you can use: presets, your own `models:` config, and whether each key is set
+                                 (keys can also be entered on the ui's 模型 page; stored in the OS keychain)
                                  every call's cost and input/output/cache tokens go to .state/distill-log.jsonl;
                                  `distill.monthly_budget_usd` caps a calendar month (pauses until next month,
                                  or `on_budget_exceeded: warn` to only warn)
@@ -190,6 +195,38 @@ It covers every knowledge base in `~/.config/codecairn/config.yml` (knowledge ba
 Between daily runs, a session-start hook (async, so it never delays the session) re-checks only the entries anchored to the current project's repositories, fetching each repository at most once per 30 minutes. When a hint then says an entry's code changed, it also says how to re-verify it (`codecairn check <id>`, then `codecairn stamp <id> --note`), so the agent fixes the one entry it is about to use and the next session gets it fresh. Every new entry and verification is appended to `log.md` in the knowledge base, which lives in git, so a team sees who verified what and why.
 
 The only runtime requirement is `git`. Hooks run in about 10 ms.
+
+### Other models: DeepSeek, MiniMax, OpenAI-compatible
+
+Hooks never call a model, so they work the same whichever model your agent runs on (including Claude Code pointed at DeepSeek's or MiniMax's Anthropic-compatible endpoint). Only `distill` and `bench` call a model. Name one in `codecairn.yml`:
+
+```yaml
+distill:
+  model: deepseek          # a preset, a name under models:, or a Claude alias (haiku, sonnet) that runs `claude -p`
+  judge_model: sonnet      # optional: a stronger model only for "is this candidate new or does it conflict"
+models:                    # optional: your own endpoints, or override a preset's fields
+  qwen:
+    api: openai            # openai (/chat/completions) or anthropic (/v1/messages)
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    model: qwen-plus
+    api_key_env: DASHSCOPE_API_KEY   # keys only come from the environment; `api_key:` in a config is rejected
+    json_mode: true
+    price: {input: 0.4, output: 1.2}   # USD per 1M tokens, for cost reports (example numbers: use your provider's)
+```
+
+**Or do it all in the page.** `codecairn ui` has a 模型 (Models) page: pick the models for distill and for `bench`, paste API keys, add your own endpoint, and press 测试 (Test) to send a tiny request that checks the address and key. Keys go to the macOS Keychain, to the Secret Service keyring on Linux (`secret-tool`), or otherwise to `~/.config/codecairn/credentials` (mode 0600); your model choices and endpoints go to `~/.config/codecairn/models.yml`. Neither is in the knowledge base, so nothing personal lands in git, and a choice made there overrides the knowledge base's `distill.model` for you only. An environment variable with the same name always wins. Like the page's other actions, editing works only when you start `codecairn ui` from your own terminal.
+
+Presets: `deepseek` (deepseek-flash, thinking off), `deepseek-pro`, `minimax` / `minimax-cn` (international / China endpoint), `anthropic-haiku` (direct API), `ollama` (local). Run `codecairn models` to see what is configured and which keys are missing. Preset prices and model ids are what the providers listed when this was written; override them in `models:` if they change. Personal endpoints can also go in `~/.config/codecairn/config.yml` under `models:`, so they stay out of a shared knowledge base.
+
+**Which model for what.** Measure it on your own knowledge base with `bench`: add a `| # | 类型 | 问题 | 条目 | 要点 |` table to a pack's `evals.md` (see [the example](examples/kb/packs/codecairn/evals.md)), then
+
+```bash
+codecairn bench --models haiku,deepseek,minimax --baseline --out bench.md   # --judge sonnet adds model-graded scores
+```
+
+Each question gets the same context a real session gets (the hook's hint, freshness included, plus the routed entries' text). Question types: `查找` (one entry answers it), `综合` (several entries), `过期` (the entry is marked CHANGED; does the model say to re-verify?), `未覆盖` (the knowledge base has no answer; does the model admit it?). Scores are key-point matches by default (free, reproducible); `--judge` asks a model per key point. Raw results go to `.state/bench/`.
+
+**Distill token use.** Each run sends only what is new: a session that continued since the last run sends just the new part (plus a short overlap), and a session with under 800 new characters waits for the next run. Rules and the entry catalogue sit in the system prompt, identical across calls, so providers with prefix caching (Anthropic, DeepSeek) bill them at the cache rate. Candidates are checked against their target entry in one call per entry rather than one per candidate, near-verbatim duplicates of an entry sentence are dropped without a model call, and the entry is sent without its frontmatter. `codecairn distill --dry-run` estimates the tokens before you spend them.
 
 Development: `make check` (gofmt, vet, race-enabled tests, denylist scan).
 

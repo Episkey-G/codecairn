@@ -1,20 +1,23 @@
 // Package distill 是沉淀：把新会话和新的自动记忆里“该进知识包的事实”抽成候选卡，交给人核实。从不改知识包本身。
 //
-// 两步，都用便宜模型（默认 `claude -p --model haiku`，精简系统提示、不给工具、不留会话记录）：
-//  1. 抽取：每个来源（一条自动记忆，或一个会话的文字部分）→ 至多 5 条候选事实，带证据和目标条目；
-//  2. 对照：每条候选和目标条目全文比对 → 已覆盖（丢弃）/ 新信息 / 与条目冲突。
+// 两步，默认用便宜模型（`claude -p --model haiku`，精简系统提示、不给工具、不留会话记录），
+// 也可以用第三方模型（distill.model 写 deepseek、minimax 或 models 里配的名字，见 internal/llm）：
+//  1. 抽取：每个来源（一条自动记忆，或一个会话里上次沉淀之后的新内容）→ 至多 5 条候选事实，带证据和目标条目；
+//  2. 对照：先不调模型，条目里已经有几乎一样的句子就算已覆盖；剩下的按目标条目分组，每个条目调一次，
+//     一次比对它名下的全部候选 → 已覆盖（丢弃）/ 新信息 / 与条目冲突。
+//
+// 省 token 的做法：规则和条目清单放在系统提示里、每次调用一字不差（服务端前缀缓存按缓存价计费）；
+// 会话只送新增的部分；对照按条目合并调用；条目全文去掉 frontmatter 再送。
 //
 // 结果写到 <inbox>/candidates/<日期>-<来源>.md（不进 git），成本记到 state/distill-log.jsonl。
 package distill
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -27,6 +30,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/ledger"
+	"github.com/Episkey-G/codecairn/internal/llm"
 	"github.com/Episkey-G/codecairn/internal/match"
 )
 
@@ -72,11 +76,11 @@ const extractRules = `只抽“以后排障、开发或操作还会用到、能�
 不要抽：一次性的任务进度、个人偏好、对话礼节、人名和联系方式、任何口令/密钥/token、纯猜测。
 每条事实一句话（≤120 字），写清主体；evidence 填能核实它的依据（仓库:路径、commit、命令、表名、页面），原文没有就留空；target 从给定条目清单里选最相关的 id，都不合适就填 new。最多 5 条，没有就返回空数组。只输出 JSON。`
 
-const judgeSys = `你在比对一条候选事实和知识库里的一篇条目。判断：
+const judgeSys = `你在比对几条候选事实和知识库里的一篇条目。对每条候选（按编号 i）判断：
 - covered：条目已经写了同样的意思（措辞不同也算）；
 - new：条目没写，是补充；
 - conflict：条目里有与它矛盾的说法（在 note 里引用条目原句，≤80 字）。
-只输出 JSON。`
+note 只在 conflict 时填。只输出 JSON。`
 
 var extractSchema = map[string]any{"type": "object", "properties": map[string]any{"items": map[string]any{"type": "array", "items": map[string]any{
 	"type": "object", "properties": map[string]any{
@@ -84,51 +88,33 @@ var extractSchema = map[string]any{"type": "object", "properties": map[string]an
 		"confidence": map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}}},
 	"required": []string{"claim", "evidence", "target", "confidence"}}}}, "required": []string{"items"}}
 
-var judgeSchema = map[string]any{"type": "object", "properties": map[string]any{
-	"verdict": map[string]any{"type": "string", "enum": []string{"covered", "new", "conflict"}},
-	"note":    map[string]any{"type": "string"}}, "required": []string{"verdict", "note"}}
+var judgeSchema = map[string]any{"type": "object", "properties": map[string]any{"verdicts": map[string]any{"type": "array", "items": map[string]any{
+	"type": "object", "properties": map[string]any{
+		"i":       map[string]any{"type": "integer"},
+		"verdict": map[string]any{"type": "string", "enum": []string{"covered", "new", "conflict"}},
+		"note":    map[string]any{"type": "string"}},
+	"required": []string{"i", "verdict", "note"}}}}, "required": []string{"verdicts"}}
 
-// ClaudeBin 找 claude 命令：PATH 里，或 nvm 装的。
-func ClaudeBin() string {
-	if p, err := exec.LookPath("claude"); err == nil {
-		return p
-	}
-	cands, _ := filepath.Glob(core.ExpandUser("~/.nvm/versions/node/*/bin/claude"))
-	if len(cands) > 0 {
-		sort.Strings(cands)
-		return cands[len(cands)-1]
-	}
-	return ""
-}
+// ClaudeBin 找 claude 命令。
+func ClaudeBin() string { return llm.ClaudeBin() }
 
-// Usage 是一次或多次模型调用的花费和 token 数（来自 claude -p 的 total_cost_usd 和 usage）。
-type Usage struct {
-	CostUSD      float64 `json:"total_cost_usd"`
-	InputTokens  int     `json:"input_tokens"`
-	OutputTokens int     `json:"output_tokens"`
-	CacheRead    int     `json:"cache_read_input_tokens"`
-	CacheWrite   int     `json:"cache_creation_input_tokens"`
-}
-
-// Add 累加另一次调用。
-func (u *Usage) Add(o Usage) {
-	u.CostUSD += o.CostUSD
-	u.InputTokens += o.InputTokens
-	u.OutputTokens += o.OutputTokens
-	u.CacheRead += o.CacheRead
-	u.CacheWrite += o.CacheWrite
-}
+// Usage 是一次或多次模型调用的花费和 token 数。
+type Usage = llm.Usage
 
 // Asker 调一次模型：返回结构化输出（可能为 nil）和用量。
 type Asker func(system, prompt string, schema map[string]any) (map[string]any, Usage)
 
 // Distiller 跑沉淀。
 type Distiller struct {
-	WS         *core.Workspace
-	Store      *core.Store
-	Ask        Asker
+	WS    *core.Workspace
+	Store *core.Store
+	Ask   Asker
+	// Judge 是对照用的模型；nil 时用 Ask
+	Judge      Asker
 	extractSys string
 	memoryDir  string
+	initErr    error
+	lastFailed bool
 }
 
 // ScopeText 是告诉模型“这个知识库收什么”的一段话。
@@ -149,53 +135,64 @@ func ScopeText(ws *core.Workspace, store *core.Store) string {
 	return "知识库收这些领域的事实：\n" + strings.Join(parts, "\n")
 }
 
-// New 构造 Distiller；ask 为 nil 时用 claude -p。
+// New 构造 Distiller；ask 为 nil 时按 distill.model / distill.judge_model 建模型（建不出来时 Run 报错）。
 func New(ws *core.Workspace, store *core.Store, ask Asker) *Distiller {
 	d := &Distiller{WS: ws, Store: store, Ask: ask, memoryDir: filepath.Join(ws.InboxDir(), "memory")}
 	d.extractSys = "你是团队知识库的候选事实抽取器。" + ScopeText(ws, store) + "\n" + extractRules
 	if d.Ask == nil {
-		d.Ask = d.askClaude
+		cfg := ws.Settings.Distill
+		d.Ask, d.initErr = Model(ws, cfg.Model)
+		if d.initErr == nil && cfg.JudgeModel != "" && cfg.JudgeModel != cfg.Model {
+			d.Judge, d.initErr = Model(ws, cfg.JudgeModel)
+		}
 	}
 	return d
 }
 
-func (d *Distiller) askClaude(system, prompt string, schema map[string]any) (map[string]any, Usage) {
-	cfg := d.WS.Settings.Distill
-	sch, _ := json.Marshal(schema)
-	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ClaudeBin(), "-p", "--model", cfg.Model, "--tools", "", "--system-prompt", system,
-		"--no-session-persistence", "--setting-sources", "", "--json-schema", string(sch),
-		"--output-format", "json", "--max-budget-usd", cfg.BudgetPerCall)
-	cmd.Env = append(os.Environ(), "CODECAIRN_DISTILL=1", "KB_DISTILL=1")
-	cmd.Dir = d.WS.Root
-	cmd.Stdin = strings.NewReader(prompt)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if cmd.Run() != nil && out.Len() == 0 {
-		return nil, Usage{}
+// Check 检查沉淀用的模型能不能用（claude 命令在不在、密钥在不在），不调模型。
+func Check(ws *core.Workspace) error {
+	cfg := ws.Settings.Distill
+	for _, name := range []string{cfg.Model, cfg.JudgeModel} {
+		if name == "" {
+			continue
+		}
+		if _, err := llm.New(ws, name); err != nil {
+			return err
+		}
 	}
-	return parseResult(out.Bytes())
+	return nil
 }
 
-// parseResult 读 claude -p --output-format json 的结果：结构化输出、total_cost_usd、usage 里的 token 数。
-func parseResult(data []byte) (map[string]any, Usage) {
-	var res struct {
-		Structured map[string]any `json:"structured_output"`
-		Cost       float64        `json:"total_cost_usd"`
-		Usage      Usage          `json:"usage"`
+// Model 把一个模型名包成 Asker。
+func Model(ws *core.Workspace, name string) (Asker, error) {
+	cl, err := llm.New(ws, name)
+	if err != nil {
+		return nil, err
 	}
-	if json.Unmarshal(data, &res) != nil {
-		return nil, Usage{}
+	llm.SetBudget(cl, ws.Settings.Distill.BudgetPerCall)
+	return func(system, prompt string, schema map[string]any) (map[string]any, Usage) {
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		r, err := cl.Ask(ctx, llm.Request{System: system, Prompt: prompt, Schema: schema, MaxTokens: 2048})
+		if err != nil || r == nil {
+			return nil, Usage{}
+		}
+		return r.JSON, r.Usage
+	}, nil
+}
+
+func (d *Distiller) judge() Asker {
+	if d.Judge != nil {
+		return d.Judge
 	}
-	u := res.Usage
-	u.CostUSD = res.Cost
-	return res.Structured, u
+	return d.Ask
 }
 
 type state struct {
 	Memory   map[string]float64 `json:"memory"`
 	Sessions map[string]float64 `json:"sessions"`
+	// SessionChars 是每个会话上次沉淀时文字部分有多长（字符）：会话接着聊之后只送新增的部分
+	SessionChars map[string]int `json:"session_chars,omitempty"`
 }
 
 func (d *Distiller) loadState() *state {
@@ -209,6 +206,9 @@ func (d *Distiller) loadState() *state {
 	if s.Sessions == nil {
 		s.Sessions = map[string]float64{}
 	}
+	if s.SessionChars == nil {
+		s.SessionChars = map[string]int{}
+	}
 	return s
 }
 
@@ -219,11 +219,18 @@ func (d *Distiller) saveState(s *state) {
 	}
 }
 
-// Source 是一个待处理的来源。
+// Source 是一个待处理的来源。Chars 是会话文字部分的总长度（处理完记进状态）。
 type Source struct {
 	Kind, Key, Label, Text string
 	MTime                  float64
+	Chars                  int
 }
+
+// minNewChars 是会话新增内容少于这么多字符时先不处理，等攒多了再一起送（同样的规则也用在新会话上）。
+const minNewChars = 800
+
+// overlapChars 是续上的会话往前多带的字符数，让模型看到新内容的上下文。
+const overlapChars = 600
 
 func mtime(p string) (float64, time.Time, bool) {
 	fi, err := os.Stat(p)
@@ -313,12 +320,28 @@ func (d *Distiller) sessionSources(s *state, since string) []Source {
 		if prev, seen := s.Sessions[sid]; seen && sameMtime(prev, mt) {
 			continue
 		}
-		text := TranscriptText(c.TranscriptPath, d.WS.Settings.Distill.MaxSourceChars)
-		if len([]rune(text)) < 800 {
+		full := []rune(TranscriptText(c.TranscriptPath, 0))
+		done := s.SessionChars[sid]
+		if done > len(full) { // 会话被压缩或改写过：当成新的
+			done = 0
+		}
+		if len(full)-done < minNewChars {
 			continue
 		}
-		out = append(out, Source{Kind: "session", Key: sid, MTime: mt, Text: text,
-			Label: fmt.Sprintf("会话 %s（%s）", core.Head(sid, 8), filepath.Base(c.Cwd))})
+		label := fmt.Sprintf("会话 %s（%s）", core.Head(sid, 8), filepath.Base(c.Cwd))
+		from := 0
+		if done > 0 {
+			from = done - overlapChars
+			if from < 0 {
+				from = 0
+			}
+			label += "，接上次之后的新内容"
+		}
+		text := full[from:]
+		if limit := d.WS.Settings.Distill.MaxSourceChars; limit > 0 && len(text) > limit {
+			text = text[len(text)-limit:]
+		}
+		out = append(out, Source{Kind: "session", Key: sid, MTime: mt, Text: string(text), Chars: len(full), Label: label})
 	}
 	return out
 }
@@ -336,7 +359,7 @@ func (d *Distiller) ownsDir(cwd string) bool {
 	return false
 }
 
-// TranscriptText 只取用户和助手的文字，加上工具调用的一行摘要；不取工具输出。取末尾 limit 个字符。
+// TranscriptText 只取用户和助手的文字，加上工具调用的一行摘要；不取工具输出。取末尾 limit 个字符（0 不限）。
 func TranscriptText(path string, limit int) string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -397,23 +420,46 @@ func TranscriptText(path string, limit int) string {
 		}
 	}
 	r := []rune(strings.Join(parts, "\n"))
-	if len(r) > limit {
+	if limit > 0 && len(r) > limit {
 		r = r[len(r)-limit:]
 	}
 	return string(r)
 }
 
+// entryText 是条目的标题和正文：frontmatter（锚点、提交号、指纹）对判断“写没写过”没用，不送。
 func (d *Distiller) entryText(route *index.Route, id string) string {
 	for _, e := range route.Entries {
 		if e.ID == id {
-			data, err := os.ReadFile(filepath.Join(d.Store.EntriesDir(e.Pack), id+".md"))
+			ent, err := d.Store.Load(e.Pack, id)
 			if err != nil {
 				return ""
 			}
-			return core.Head(string(data), 16000)
+			return core.Head("# "+ent.Title()+"\n"+strings.TrimSpace(ent.Body()), 8000)
 		}
 	}
 	return ""
+}
+
+var sentenceSplit = regexp.MustCompile(`[。！？；\n]+`)
+
+// coveredLocally 不调模型判断条目里是不是已经有几乎一样的一句话。
+func coveredLocally(claim, entry string) bool {
+	for _, s := range sentenceSplit.Split(entry, -1) {
+		s = strings.TrimSpace(strings.TrimLeft(s, "-*>#0123456789. "))
+		if len([]rune(s)) >= 8 && Similar(claim, s) >= 0.6 {
+			return true
+		}
+	}
+	return false
+}
+
+// Catalog 是条目清单（id：标题），放在抽取的系统提示里。
+func Catalog(route *index.Route) string {
+	var cat []string
+	for _, e := range route.Entries {
+		cat = append(cat, fmt.Sprintf("- %s：%s", e.ID, e.Title))
+	}
+	return "条目清单（target 从这里选）：\n" + strings.Join(cat, "\n")
 }
 
 // Item 是一条候选。
@@ -444,16 +490,17 @@ func Similar(a, b string) float64 {
 }
 
 // Process 处理一个来源。
+//
+// 系统提示 = 规则 + 条目清单，同一次沉淀里每次调用都一样，命中服务端的前缀缓存；来源只放在用户消息里。
 func (d *Distiller) Process(src Source, route *index.Route, existing []string) ([]Item, Usage) {
 	var cost Usage
-	var cat []string
 	ids := map[string]bool{}
 	for _, e := range route.Entries {
-		cat = append(cat, fmt.Sprintf("- %s：%s", e.ID, e.Title))
 		ids[e.ID] = true
 	}
-	out, c := d.Ask(d.extractSys, fmt.Sprintf("条目清单：\n%s\n\n来源：%s\n----\n%s", strings.Join(cat, "\n"), src.Label, Redact(src.Text)), extractSchema)
+	out, c := d.Ask(d.extractSys+"\n\n"+Catalog(route), fmt.Sprintf("来源：%s\n----\n%s", src.Label, Redact(src.Text)), extractSchema)
 	cost.Add(c)
+	d.lastFailed = out == nil
 	rawItems, _ := out["items"].([]any)
 	var kept []Item
 	for i, ri := range rawItems {
@@ -482,27 +529,60 @@ func (d *Distiller) Process(src Source, route *index.Route, existing []string) (
 				target = hits[0].Entry.ID
 			}
 		}
-		verdict, note := "new", ""
-		if target != "new" {
-			j, c := d.Ask(judgeSys, fmt.Sprintf("条目 %s 全文：\n%s\n----\n候选事实：%s", target, d.entryText(route, target), claim), judgeSchema)
-			cost.Add(c)
-			if j != nil {
-				if v := str(j, "verdict"); v != "" {
-					verdict = v
-				}
-				note = str(j, "note")
-			}
-		}
-		if verdict == "covered" {
-			continue
-		}
 		conf := str(it, "confidence")
 		if conf == "" {
 			conf = "low"
 		}
-		kept = append(kept, Item{Claim: claim, Evidence: Redact(str(it, "evidence")), Target: target, Confidence: conf, Verdict: verdict, Note: Redact(note)})
+		kept = append(kept, Item{Claim: claim, Evidence: Redact(str(it, "evidence")), Target: target, Confidence: conf, Verdict: "new"})
 	}
-	return kept, cost
+	// 对照：按目标条目分组，每个条目一次调用
+	byTarget := map[string][]int{}
+	var targets []string
+	texts := map[string]string{}
+	for i, it := range kept {
+		if it.Target == "new" {
+			continue
+		}
+		if _, ok := texts[it.Target]; !ok {
+			texts[it.Target] = d.entryText(route, it.Target)
+		}
+		if coveredLocally(it.Claim, texts[it.Target]) {
+			kept[i].Verdict = "covered"
+			continue
+		}
+		if len(byTarget[it.Target]) == 0 {
+			targets = append(targets, it.Target)
+		}
+		byTarget[it.Target] = append(byTarget[it.Target], i)
+	}
+	for _, t := range targets {
+		var lines []string
+		for n, i := range byTarget[t] {
+			lines = append(lines, fmt.Sprintf("[%d] %s", n+1, kept[i].Claim))
+		}
+		j, c := d.judge()(judgeSys, fmt.Sprintf("条目 %s：\n%s\n----\n候选事实：\n%s", t, texts[t], strings.Join(lines, "\n")), judgeSchema)
+		cost.Add(c)
+		vs, _ := j["verdicts"].([]any)
+		for _, vi := range vs {
+			v, _ := vi.(map[string]any)
+			n, ok := v["i"].(float64)
+			if !ok || int(n) < 1 || int(n) > len(byTarget[t]) {
+				continue
+			}
+			i := byTarget[t][int(n)-1]
+			if verdict := str(v, "verdict"); verdict == "covered" || verdict == "new" || verdict == "conflict" {
+				kept[i].Verdict = verdict
+			}
+			kept[i].Note = Redact(str(v, "note"))
+		}
+	}
+	var res []Item
+	for _, it := range kept {
+		if it.Verdict != "covered" {
+			res = append(res, it)
+		}
+	}
+	return res, cost
 }
 
 // WriteCard 写一张候选卡。
@@ -582,12 +662,20 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 		sources = sources[:limit]
 	}
 	if dryRun {
+		est := EstimateTokens(d.extractSys + Catalog(route))
+		total := 0
 		for _, s := range sources {
-			out(fmt.Sprintf("%s %d", s.Label, len([]rune(s.Text))))
+			t := EstimateTokens(s.Text)
+			total += t
+			out(fmt.Sprintf("%s %d 字符，约 %d tokens", s.Label, len([]rune(s.Text)), t))
 		}
-		out(fmt.Sprintf("共 %d 个来源", len(sources)))
+		out(fmt.Sprintf("共 %d 个来源；抽取约送 %d tokens 的来源，外加每次调用约 %d tokens 的固定前缀（规则和条目清单，可命中缓存）；对照另算", len(sources), total, est))
 		return 0, nil
 	}
+	if d.initErr != nil {
+		return 0, d.initErr
+	}
+	failures := 0
 	existing := d.existingClaims()
 	var total Usage
 	cards := 0
@@ -607,6 +695,17 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 		items, cost := d.Process(s, route, existing)
 		total.Add(cost)
 		spent += cost.CostUSD
+		if d.lastFailed {
+			// 调用失败（密钥不对、网络、限流）：这个来源下次再处理；连着失败就停，免得白跑
+			failures++
+			out(s.Label + "：模型调用失败，下次再处理")
+			if failures >= 3 {
+				out("连续 3 次调用失败，停止这次沉淀；检查模型配置和密钥（distill.model = " + cfg.Model + "）")
+				break
+			}
+			continue
+		}
+		failures = 0
 		if len(items) > 0 {
 			p, err := d.WriteCard(s, items)
 			if err != nil {
@@ -623,6 +722,7 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 			st.Memory[s.Key] = s.MTime
 		} else {
 			st.Sessions[s.Key] = s.MTime
+			st.SessionChars[s.Key] = s.Chars
 		}
 		d.saveState(st)
 		ledger.Append(d.WS, "distill-log.jsonl", struct {
@@ -679,4 +779,17 @@ func MonthSpent(ws *core.Workspace, now time.Time) float64 {
 func roundTo(f float64, n int) float64 {
 	v, _ := strconv.ParseFloat(strconv.FormatFloat(f, 'f', n, 64), 64)
 	return v
+}
+
+// EstimateTokens 粗估 token 数：汉字约一个字一个 token，其余约四个字符一个 token。只用于 --dry-run 的预估。
+func EstimateTokens(s string) int {
+	cjk, other := 0, 0
+	for _, r := range s {
+		if match.IsCJK(r) {
+			cjk++
+		} else {
+			other++
+		}
+	}
+	return cjk + (other+3)/4
 }

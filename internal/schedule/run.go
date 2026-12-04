@@ -103,8 +103,8 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 	}
 
 	if withDistill {
-		if distill.ClaudeBin() == "" {
-			errs = append(errs, "distill：找不到 claude 命令，跳过")
+		if err := distill.Check(ws); err != nil {
+			errs = append(errs, "distill："+err.Error()+"，跳过")
 		} else {
 			n, err := distill.New(ws, store, nil).Run("", 0, false, true, out, prog)
 			if err != nil {

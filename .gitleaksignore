@@ -1,0 +1,3 @@
+# 测试里的假密钥（internal/ui/models_test.go），不是真密钥
+8b1b8b03d81641fe6d83db2005b6bacdf38b7bab:internal/ui/models_test.go:generic-api-key:35
+8b1b8b03d81641fe6d83db2005b6bacdf38b7bab:internal/ui/models_test.go:generic-api-key:71

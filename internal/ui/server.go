@@ -127,6 +127,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/inbox", s.inbox)
 	mux.HandleFunc("/api/obs", s.obs)
 	mux.HandleFunc("/api/lint", s.lint)
+	mux.HandleFunc("/api/models", s.models)
 	mux.HandleFunc("/api/events", s.events)
 	mux.HandleFunc("/api/session", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, map[string]bool{"writable": s.Token != ""}) })
 	for name, fn := range s.actions() {

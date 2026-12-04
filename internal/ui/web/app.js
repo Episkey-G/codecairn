@@ -29,8 +29,8 @@ async function api(path) {
   return r.json();
 }
 async function load() {
-  const [wsl, ov, es, ib, obs, lint, ses] = await Promise.all([api("workspaces"), api("overview"), api("entries"), api("inbox"), api("obs"), api("lint"), api("session")]);
-  Object.assign(S.data, {wsl, ov, es, ib, obs, lint});
+  const [wsl, ov, es, ib, obs, lint, ses, models] = await Promise.all([api("workspaces"), api("overview"), api("entries"), api("inbox"), api("obs"), api("lint"), api("session"), api("models")]);
+  Object.assign(S.data, {wsl, ov, es, ib, obs, lint, models});
   S.rw = ses.writable && !!TOKEN;
   S.data.items = ib.cards.flatMap(c => c.items.map((it, i) => ({...it, id: `${c.file}#${i}`, file: c.file, source: c.source, created: c.created})));
   if (!S.sel.entries && es.length) S.sel.entries = (es.find(e => e.fresh === "CHANGED") || es[0]).id;
@@ -39,17 +39,17 @@ async function load() {
 }
 
 let tt;
-function toast(m) { $("tmsg").textContent = m; $("toast").hidden = false; clearTimeout(tt); tt = setTimeout(() => $("toast").hidden = true, 4000); }
+function toast(m, ms = 4000) { $("tmsg").textContent = m; $("toast").hidden = false; clearTimeout(tt); tt = setTimeout(() => $("toast").hidden = true, ms); }
 $("tclose").onclick = () => $("toast").hidden = true;
 // 写操作：POST /api/act/<name>，成功后重新拉数据。危险的操作要点两次。
 let busy = false;
-async function act(name, body, okMsg) {
+async function act(name, body, okMsg, ms) {
   if (busy) return; busy = true;
   try {
     const r = await fetch(`/api/act/${name}${S.ws ? "?ws=" + encodeURIComponent(S.ws) : ""}`, {method: "POST", headers: {"Content-Type": "application/json", "X-Codecairn-Token": TOKEN}, body: JSON.stringify(body)});
     const j = await r.json().catch(() => ({error: r.status === 405 ? "这个页面是只读的：在终端里运行 codecairn ui 打开的页面才能操作" : r.statusText}));
     if (!r.ok) throw new Error(j.error || r.statusText);
-    toast(okMsg || (j.msg || "完成").split("\n")[0]);
+    toast(okMsg || (j.msg || "完成").split("\n")[0], ms);
     await load();
   } catch (e) { toast("没成功：" + e.message); }
   finally { busy = false; }
@@ -67,7 +67,7 @@ function side() {
   $("wsRoot").textContent = "\u200e" + (ov.root || "") + "\u200e"; $("wsRoot").title = ov.root || "";
   $("wsMenu").innerHTML = wsl.map(w => `<a data-ws="${esc(w.name)}" class="${w === cur ? "on" : ""}">${esc(w.name)}<small>${esc(w.root)}${wsScope(w)}</small></a>`).join("") || "<a>只有一个知识库</a>";
   const need = es.filter(e => e.fresh === "CHANGED" || e.fresh === "GONE").length;
-  const items2 = [["overview","home","总览",0],["inbox","inbox","待核实",items.length],["entries","book","知识",need],["lint","alert","体检",lint.length],["obs","pulse","可观测性",0]];
+  const items2 = [["overview","home","总览",0],["inbox","inbox","待核实",items.length],["entries","book","知识",need],["lint","alert","体检",lint.length],["obs","pulse","可观测性",0],["models","cpu","模型",(S.data.models?.models || []).filter(m => m.key_source === "" && !m.error && isUsed(m.name)).length]];
   $("nav").innerHTML = items2.map(x => `<a href="#${x[0]}" class="${S.view === x[0] ? "on" : ""}">${ic(x[1])}${x[2]}<span class="cnt ${x[3] ? "hot" : ""}">${x[3] || ""}</span></a>`).join("");
   const packs = {}; es.forEach(e => packs[e.pack] = (packs[e.pack] || 0) + 1);
   $("packs").innerHTML = Object.keys(packs).sort().map(p => `<div class="pack" data-pack="${esc(p)}"><span class="sq" style="background:var(--acc)"></span>${esc(p)}<span class="cnt">${packs[p]}</span></div>`).join("") + `<div class="pack" data-pack=""><span class="sq" style="background:var(--line2)"></span>全部<span class="cnt">${es.length}</span></div>`;
@@ -261,8 +261,66 @@ function obsEff() {
   <div class="card" style="margin-top:20px">${L.map(x => `<div class="urow" data-goto="${esc(x.ID)}" style="cursor:pointer"><span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(o.titles[x.ID] || "")}">${esc(x.ID)}</span><span class="ub"><i style="width:${x.Hinted / mx * 100}%"></i><i style="width:${x.Followed / mx * 100}%"></i></span><em>${x.Followed}/${x.Hinted}${x.Organic ? ` · 自己打开 ${x.Organic}` : ""}</em></div>`).join("") || `<div class="job"><div class="m">还没有记录</div></div>`}</div></div>`;
 }
 
+// ---------- 模型 ----------
+// 选沉淀 / 对照 / 评测用的模型，填密钥，加端点，测连通。密钥只进不出：页面只看得到从哪来和末 4 位。
+function isUsed(name) { const m = S.data.models || {}; return [m.distill?.model, m.distill?.judge_model, ...(m.bench || [])].includes(name); }
+const FROM = {kb: "知识库配置", personal: "我加的", preset: "内置", claude: "claude 命令"};
+function keyChip(m) {
+  if (m.error) return `<span class="chip c-bad" title="${esc(m.error)}">配置有误</span>`;
+  if (m.api === "claude-cli") return S.data.models.claude ? `<span class="chip">本机登录</span>` : `<span class="chip c-warn">没找到 claude</span>`;
+  if (m.key_source === "none") return `<span class="chip">不需要密钥</span>`;
+  if (m.key_source === "env") return `<span class="chip c-ok" title="环境变量 ${esc(m.key_env)} 优先">环境变量 ${esc(m.key_hint)}</span>`;
+  if (m.key_source) return `<span class="chip c-ok">已保存 ${esc(m.key_hint)}</span>`;
+  return `<span class="chip c-warn">缺密钥</span>`;
+}
+function models() {
+  const M = S.data.models, rw = S.rw, dis = rw ? "" : "disabled";
+  const L = M.models, opt = (cur, empty) => `<option value="">${esc(empty)}</option>` + L.filter(m => !m.error).map(m => `<option value="${esc(m.name)}" ${m.name === cur ? "selected" : ""}>${esc(m.name)}${m.api === "claude-cli" ? "" : " · " + esc(m.model)}</option>`).join("");
+  const d = M.distill, host = u => { try { return new URL(u).host; } catch (e) { return u; } };
+  const missing = L.filter(m => m.key_source === "" && !m.error && isUsed(m.name));
+  top("模型", "· 沉淀和答题评测用哪个模型");
+  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${missing.length ? `${missing.length} 个选中的模型还缺密钥` : "模型"}</h1><p>选择和自加的端点存在 <code>${esc(M.personal)}</code>，密钥存在${esc(M.store)}，都不在知识库里、不进 git。设了同名环境变量时环境变量优先。</p></div></div>
+  ${rw ? "" : `<div class="note" style="margin-top:16px">${ic("alert")}<span>这个页面是只读的：在终端里运行 <code>codecairn ui</code> 打开的页面才能改模型和密钥。</span></div>`}
+  ${M.warn ? `<div class="note" style="margin-top:16px">${ic("alert")}<span>${esc(M.warn)}</span></div>` : ""}
+  <div class="card" style="margin-top:20px"><h3>用哪个模型</h3><div class="mform">
+    <label>沉淀：抽候选事实<small>每天从会话里抽，调用多，便宜模型就够${d.kb_model ? `；知识库配置写的是 ${esc(d.kb_model)}` : ""}</small></label><select id="mDistill" ${dis}>${opt(d.personal_model, "跟知识库配置（" + (d.kb_model || "haiku") + "）")}</select>
+    <label>沉淀：判断新信息还是冲突<small>要读条目全文找矛盾，可以单独用强一点的模型</small></label><select id="mJudge" ${dis}>${opt(d.personal_judge_model, d.kb_judge_model ? "跟知识库配置（" + d.kb_judge_model + "）" : "和抽取用同一个")}</select>
+    <label>答题评测默认比较<small><code>codecairn bench</code> 不写 --models 时用这些</small></label><div class="mchk">${L.filter(m => !m.error).map(m => `<label><input type="checkbox" class="mBench" value="${esc(m.name)}" ${M.bench.includes(m.name) ? "checked" : ""} ${dis}>${esc(m.name)}</label>`).join("")}</div>
+    ${rw ? `<div></div><div><button class="btn pri" data-mact="choose">保存选择</button></div>` : ""}
+  </div></div>
+  <div class="card" style="margin-top:20px"><h3>模型和密钥<span class="lg">${L.length} 个</span></h3><div style="overflow-x:auto"><table class="log wide mtbl"><thead><tr><th>名字</th><th>接口</th><th>密钥</th><th></th></tr></thead><tbody>${L.map(m => `<tr class="ex">
+    <td><b>${esc(m.name)}</b> <span class="chip">${FROM[m.from]}</span>${isUsed(m.name) ? ` <span class="chip c-acc">在用</span>` : ""}</td>
+    <td class="mono">${m.api === "claude-cli" ? "claude -p --model " + esc(m.model) : esc(m.model) + " @ " + esc(host(m.base_url))}${m.price.input ? `<br><small style="color:var(--mute)">$${m.price.input} / $${m.price.output} 每百万输入 / 输出</small>` : ""}</td>
+    <td>${keyChip(m)}${m.key_env ? `<br><small class="mono" style="color:var(--mute)">${esc(m.key_env)}</small>` : ""}</td>
+    <td><div class="mact">${rw && m.key_env && m.key_source !== "env" ? `<input type="password" autocomplete="off" spellcheck="false" placeholder="${m.key_source ? "换一个密钥" : "粘贴密钥"}" data-keyfor="${esc(m.key_env)}"><button class="btn" data-mact="key" data-env="${esc(m.key_env)}">保存</button>` : ""}
+      ${rw && m.key_source && m.key_source !== "env" && m.key_source !== "none" ? `<button class="btn dang" data-act="model-key" data-body="${esc(JSON.stringify({name: m.key_env, delete: true}))}" data-confirm="确定删除？">删密钥</button>` : ""}
+      ${rw && !m.error ? `<button class="btn" data-mact="test" data-name="${esc(m.name)}">测试</button>` : ""}
+      ${rw && m.from === "personal" ? `<button class="btn dang" data-act="model-remove" data-body="${esc(JSON.stringify({name: m.name}))}" data-confirm="确定删除？">删端点</button>` : ""}</div></td></tr>`).join("")}</tbody></table></div>
+    <p class="ro" style="padding:10px 16px 14px;margin:0;color:var(--mute);font-size:12.5px">“测试”会发一个很小的请求（几十个 token）确认地址和密钥对。内置的价格和模型名是写代码时服务商公布的，变了可以加一个同名端点覆盖。</p></div>
+  ${rw ? `<div class="card" style="margin-top:20px"><h3>加一个端点<span class="lg">OpenAI 或 Anthropic 兼容的接口都行：通义、Kimi、智谱、OpenRouter、本地 Ollama…</span></h3><div class="mform">
+    <label>名字<small>小写，在命令里用，比如 qwen</small></label><input id="nName" placeholder="qwen" autocomplete="off">
+    <label>接口格式</label><select id="nApi"><option value="openai">OpenAI 兼容（/chat/completions）</option><option value="anthropic">Anthropic 兼容（/v1/messages）</option></select>
+    <label>地址</label><input id="nBase" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" autocomplete="off">
+    <label>模型名</label><input id="nModel" placeholder="qwen-plus" autocomplete="off">
+    <label>密钥名<small>环境变量名；密钥在上面的表里填</small></label><input id="nKey" placeholder="QWEN_API_KEY" autocomplete="off">
+    <label>价格（美元 / 百万 token）<small>可不填，只影响花费统计</small></label><div class="mchk"><input id="nIn" type="number" step="any" min="0" placeholder="输入"><input id="nOut" type="number" step="any" min="0" placeholder="输出"><input id="nRead" type="number" step="any" min="0" placeholder="缓存读"></div>
+    <label>JSON 模式<small>OpenAI 格式下发 response_format: json_object</small></label><div class="mchk"><label><input type="checkbox" id="nJson">开</label></div>
+    <div></div><div><button class="btn pri" data-mact="save">保存端点</button></div>
+  </div></div>` : ""}</div>`;
+  const nm = $("nName"), nk = $("nKey");
+  if (nm) nm.oninput = () => { if (!nk.dataset.touched) nk.value = nm.value ? nm.value.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_API_KEY" : ""; };
+  if (nk) nk.oninput = () => nk.dataset.touched = "1";
+}
+function modelAct(b) {
+  const t = b.dataset.mact, num = id => parseFloat($(id).value) || 0;
+  if (t === "choose") return act("model-choose", {distill: $("mDistill").value, judge: $("mJudge").value, bench: [...V.querySelectorAll(".mBench:checked")].map(x => x.value)});
+  if (t === "key") { const inp = V.querySelector(`[data-keyfor="${b.dataset.env}"]`), v = inp.value.trim(); if (!v) { toast("先粘贴密钥"); inp.focus(); return; } inp.value = ""; return act("model-key", {name: b.dataset.env, key: v}); }
+  if (t === "test") { toast("正在测试 " + b.dataset.name + "…"); return act("model-test", {name: b.dataset.name}, null, 8000); }
+  if (t === "save") return act("model-save", {name: $("nName").value.trim(), model: {api: $("nApi").value, base_url: $("nBase").value.trim(), model: $("nModel").value.trim(), key_env: $("nKey").value.trim(), json_mode: $("nJson").checked, price_in: num("nIn"), price_out: num("nOut"), price_read: num("nRead")}});
+}
+
 // ---------- 渲染、交互 ----------
-const views = {overview, inbox, entries, lint, obs};
+const views = {overview, inbox, entries, lint, obs, models};
 function render() {
   const h = location.hash.slice(1); S.view = views[h] ? h : "overview";
   if (!S.data.ov) return;
@@ -285,6 +343,7 @@ document.addEventListener("click", ev => {
     if (a.dataset.confirm && !a.classList.contains("arm")) { a.classList.add("arm"); a.dataset.label = a.innerHTML; a.textContent = a.dataset.confirm; setTimeout(() => { if (a.isConnected) { a.classList.remove("arm"); a.innerHTML = a.dataset.label; } }, 3000); return; }
     act(a.dataset.act, JSON.parse(a.dataset.body)); return;
   }
+  const ma = t.closest("[data-mact]"); if (ma) { modelAct(ma); return; }
   const g = t.closest("[data-go]"); if (g) { location.hash = g.dataset.go; return; }
   const o = t.closest("[data-open]"); if (o) { const [v, ...id] = o.dataset.open.split(":"); S.sel[v] = id.join(":"); S.det = true; location.hash = v; render(); return; }
   const gt = t.closest("[data-goto]"); if (gt) { S.sel.entries = gt.dataset.goto; S.dtab = "body"; S.det = true; if (location.hash !== "#entries") location.hash = "entries"; else render(); V.querySelector(".dp")?.scrollTo(0, 0); return; }
@@ -296,7 +355,7 @@ document.addEventListener("click", ev => {
 });
 // ⌘K
 const sc = $("scrim"), pq = $("pq"), prs = $("prs"); let pi = 0, PR = [];
-const PAGES = [["home","去总览","overview"],["inbox","去待核实","inbox"],["book","去知识列表","entries"],["alert","去体检","lint"],["pulse","去可观测性","obs"]];
+const PAGES = [["home","去总览","overview"],["inbox","去待核实","inbox"],["book","去知识列表","entries"],["alert","去体检","lint"],["pulse","去可观测性","obs"],["cpu","去模型和密钥","models"]];
 function pal() {
   const q = pq.value.trim().toLowerCase();
   PR = [...PAGES.map(c => ({i: c[0], t: c[1], s: "页面", go: c[2]})), ...(S.data.es || []).map(e => ({i: "book", t: e.title, s: e.id, v: "entries", id: e.id})), ...(S.data.items || []).map(c => ({i: "inbox", t: c.claim, s: "候选", v: "inbox", id: c.id}))]

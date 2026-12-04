@@ -19,6 +19,7 @@ func kb(t *testing.T) string {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("CODECAIRN_ROOT", "")
+	t.Setenv("CODECAIRN_SECRETS", "file") // 测试不碰真的钥匙串
 	dst := filepath.Join(t.TempDir(), "kb")
 	src, _ := filepath.Abs("../../examples/kb")
 	err := filepath.Walk(src, func(p string, fi os.FileInfo, err error) error {

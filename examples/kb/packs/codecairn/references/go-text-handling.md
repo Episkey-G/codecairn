@@ -4,7 +4,7 @@ type: ref
 kind: pitfall
 status: verified
 verified_at: 2026-12-02
-triggers: [Go 正则, 不支持后顾, lookbehind, 前瞻, 词边界, 中文截断, 按字符计, rune, 字节, YAML 顺序, 保序, frontmatter 解析, 冒号被当成映射]
+triggers: [Go 正则, 不支持后顾, lookbehind, 前瞻, 词边界, 中文截断, 按中文截断, 按字符计, rune, 字节, YAML 顺序, 保序, frontmatter 解析, 冒号被当成映射]
 anchors:
   - repo: codecairn
     paths: [internal/core/**, internal/match/**]

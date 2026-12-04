@@ -4,7 +4,7 @@ type: ref
 kind: pitfall
 status: verified
 verified_at: 2026-12-02
-triggers: [stamp, 刷新核实提交, 注释弄丢, frontmatter 的注释, frontmatter 被改, verified_commits, verified_at, verified_by, 注释丢了, frontmatter 被改乱, stampLegacy, setKey, confirm]
+triggers: [stamp, 说法指纹, 指纹不唯一, 刷新核实提交, 注释弄丢, frontmatter 的注释, frontmatter 被改, verified_commits, verified_at, verified_by, 注释丢了, frontmatter 被改乱, stampLegacy, setKey, confirm]
 anchors:
   - repo: codecairn
     paths: [internal/fresh/stamp.go, internal/proposal/**]

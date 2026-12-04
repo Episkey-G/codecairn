@@ -4,7 +4,7 @@ type: ref
 kind: pitfall
 status: verified
 verified_at: 2026-12-02
-triggers: [hook, hook 报错, 挡住提问, 热路径, hook 耗时, hook-errors, additionalContext, 注入预算, 去重, SeenFilter, fail-open]
+triggers: [hook, render, 注入的提示, 提示文本上限, hook 报错, 挡住提问, 热路径, hook 耗时, hook-errors, additionalContext, 注入预算, 去重, SeenFilter, fail-open]
 symptoms:
   - hook 出错时用户的提问被拦下
   - hook 每次调用变慢
