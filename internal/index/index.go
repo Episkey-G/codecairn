@@ -205,12 +205,50 @@ func WriteRoute(store *core.Store) (*Route, error) {
 // LoadRoute 读路由表；读不到时返回空表。路由表比条目旧（条目被手改、git pull 进来新的、还没跑 index）时先重新生成，
 // 否则新加的触发词要等下次 index 才生效，hook、bench、eval 都会悄悄漏掉。
 func LoadRoute(ws *core.Workspace) *Route {
-	if RouteStale(ws) {
-		if r, err := WriteRoute(&core.Store{WS: ws}); err == nil {
-			return r
-		}
+	if r := Refresh(ws); r != nil {
+		return r
 	}
 	return readRoute(ws)
+}
+
+// Refresh 在条目比路由表新时，重写各包 SKILL.md 的目录和路由表（先写 SKILL.md，再写路由表，
+// 这样路由表总是最新的那个，下次不会又判成旧的）。不用人跑 codecairn index。
+// 没变就什么都不写；返回新路由表，没重建时返回 nil。
+func Refresh(ws *core.Workspace) *Route {
+	if !RouteStale(ws) {
+		return nil
+	}
+	store := &core.Store{WS: ws}
+	refreshIndexes(store)
+	r, err := WriteRoute(store)
+	if err != nil {
+		return nil
+	}
+	return r
+}
+
+// refreshIndexes 和 WriteIndexes 一样，但某个包出错（没有标记之类）时跳过它，不挡别的包：
+// 自动刷新时没人看报错，问题留给 lint 报。
+func refreshIndexes(store *core.Store) {
+	for _, pack := range store.PackDirs(true) {
+		if stale, err := Stale(store, pack); err != nil || !stale {
+			continue
+		}
+		path := filepath.Join(store.WS.PacksDir(), pack, "SKILL.md")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		text := string(data)
+		mk, ok := findMarkers(text)
+		entries, err := store.Entries(pack, true)
+		if !ok || err != nil {
+			continue
+		}
+		a := strings.Index(text, mk[0])
+		b := strings.Index(text, mk[1]) + len(mk[1])
+		_ = os.WriteFile(path, []byte(text[:a]+Build(entries, mk)+text[b:]), 0o644)
+	}
 }
 
 // RouteStale 说明路由表是不是缺了或比条目旧：比较 route.json 和各包下 .md 文件、目录（删文件会改目录时间）、

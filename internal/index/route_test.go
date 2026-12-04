@@ -40,9 +40,16 @@ func TestLoadRouteRebuildsWhenStale(t *testing.T) {
 	p := filepath.Join(root, "packs", "codecairn", "references", "tune-routing.md")
 	data, _ := os.ReadFile(p)
 	testkit.WriteFile(t, p, strings.Replace(string(data), "最低分阈值,", "最低分阈值, 新触发词甲,", 1))
-	future := time.Now().Add(2 * time.Second)
-	_ = os.Chtimes(p, future, future)
+	past := time.Now().Add(-10 * time.Second)
+	_ = os.Chtimes(ws.State("route.json"), past, past)
 	if !RouteStale(ws) || !has(LoadRoute(ws), "新触发词甲") {
 		t.Fatal("条目比路由表新时应重建")
+	}
+	// SKILL.md 的目录也一起重写，而且写完后路由表不会又被判成旧的
+	if stale, _ := Stale(&core.Store{WS: ws}, "codecairn"); stale {
+		t.Fatal("SKILL.md 目录应自动重写")
+	}
+	if RouteStale(ws) {
+		t.Fatal("重写 SKILL.md 之后路由表不该又算旧")
 	}
 }

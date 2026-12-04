@@ -32,6 +32,8 @@ var mdLink = regexp.MustCompile(`\]\(([^)\s]+)\)`)
 
 // Run 体检整个知识库。结果按严重程度、位置排序。
 func Run(ws *core.Workspace, store *core.Store) ([]Finding, error) {
+	// 条目改过时先自动重写目录和路由表，“目录对不上”就不用人去跑 index
+	index.Refresh(ws)
 	var out []Finding
 	add := func(level, where, format string, a ...any) {
 		out = append(out, Finding{level, where, fmt.Sprintf(format, a...)})
@@ -90,7 +92,7 @@ func Run(ws *core.Workspace, store *core.Store) ([]Finding, error) {
 			continue
 		}
 		if stale, err := index.Stale(store, p); err == nil && stale {
-			add(Warn, p+"/SKILL.md", "目录和条目对不上（条目改过，没重新生成）：运行 codecairn index")
+			add(Warn, p+"/SKILL.md", "目录和条目对不上，自动重写失败（看 SKILL.md 的生成区段标记还在不在）：运行 codecairn index 看报错")
 		}
 		out = append(out, links(skill, p+"/SKILL.md")...)
 	}

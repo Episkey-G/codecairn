@@ -217,6 +217,6 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 	}
 	notes = append(notes,
 		"填好正文和 triggers；对照代码核实后把 status 改成 verified（或请 Agent 核实后 stamp --note）",
-		"然后：codecairn index，再用 codecairn find \"<用户会怎么问>\" 试一下能不能路由到")
+		"然后用 codecairn find \"<用户会怎么问>\" 试一下能不能路由到")
 	return p, notes, nil
 }

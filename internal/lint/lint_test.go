@@ -69,12 +69,18 @@ func TestFindsStructuralProblems(t *testing.T) {
 		"错误 demo/good：链接 other.md 指向的文件不存在",
 		"提醒 demo/good：supersedes 里的 old-one 不存在",
 		"提醒 demo/orphan：没有 triggers、symptoms，也没有 anchors.paths",
-		"提醒 demo/SKILL.md：目录和条目对不上",
 		"提醒 demo/orphan：type: \"\"、kind: \"\" 落不进",
 	} {
 		if !strings.Contains(all, want) {
 			t.Errorf("缺少 %q，实际：\n%s", want, all)
 		}
+	}
+	// 目录对不上的 SKILL.md 自动重写了，不再要人跑 index
+	if strings.Contains(all, "目录和条目对不上") {
+		t.Error("lint 前应自动重写 SKILL.md 目录")
+	}
+	if stale, _ := index.Stale(store, "demo"); stale {
+		t.Error("demo/SKILL.md 应已重写")
 	}
 	if strings.Contains(all, "missing-in-fence") {
 		t.Error("代码块里的链接不该检查")
