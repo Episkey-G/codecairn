@@ -312,15 +312,18 @@ func TestTriageNotInCode(t *testing.T) {
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"HTTP/1.1 200 OK"}]}}`,
 		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"curl http://10.0.0.1/"}}]}}`,
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"400 Bad Request"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"Edit","input":{"file_path":"/x/export.py"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"The file has been updated"}]}}`,
 	}, "\n")+"\n")
 	tk.WriteFile(t, ws.State("capture.jsonl"), `{"time":"2026-12-03T00:00:00Z","session_id":"s1","cwd":"/x","transcript_path":"`+transcript+`"}`+"\n")
-	if ex := triage.Execs(transcript); len(ex) != 2 || ex[0].Output != "HTTP/1.1 200 OK" || !ex[1].IsError {
+	if ex := triage.Execs(transcript); len(ex) != 3 || ex[0].Output != "HTTP/1.1 200 OK" || !ex[1].IsError {
 		t.Fatalf("execs: %+v", ex)
 	}
 	tk.WriteFile(t, filepath.Join(dir, "a.md"), cardFrom(day, "s1",
 		item("测 STS 要用 curl --resolve", "gw", "补充", "high", ""),
 		item("直接用 IP 测会 400", "gw", "补充", "high", ""),
 		item("证书 2027-01-01 到期", "gw", "补充", "high", ""),
+		item("导出脚本改用 es_headers", "gw", "补充", "high", ""),
 	))
 	unv := func(kind string) map[string]any {
 		return map[string]any{"verdict": "unverifiable", "quotes": []any{}, "reason": "代码里没有", "kind": kind, "sentence": "句子"}
@@ -338,21 +341,27 @@ func TestTriageNotInCode(t *testing.T) {
 		if strings.Contains(system, "会话里被实际验证过") && strings.Contains(prompt, "直接用 IP") {
 			return map[string]any{"answer": "verified", "records": []any{2.0}, "reason": "看起来"}, 0
 		}
+		if strings.Contains(system, "会话里被实际验证过") && strings.Contains(prompt, "es_headers") {
+			if strings.Contains(prompt, "/x/export.py") {
+				panic("edits must not be offered as execution records")
+			}
+			return map[string]any{"answer": "verified", "records": []any{3.0}, "reason": "改了代码"}, 0
+		}
 		return ask(system, prompt, schema, repos)
 	}
 	sum, _ := tr.Run(nil)
-	if sum.Count("merge") != 2 || sum.Count("human") != 1 {
+	if sum.Count("merge") != 2 || sum.Count("human") != 2 {
 		t.Fatalf("%+v", sum.Actions)
 	}
 	body := tk.ReadFile(t, filepath.Join(ws.Root, "packs/demo/references/gw.md"))
 	if !strings.Contains(body, "测 STS 用 curl --resolve 指定入口（依据：实操验证，会话 s1") || !strings.Contains(body, "`curl --resolve sts.test:80:10.0.0.1 http://sts.test/`") {
 		t.Errorf("practice merge:\n%s", body)
 	}
-	if !strings.Contains(body, "句子（依据：截至 "+now.Format("2006-01-02")+"，代码无法核实") {
+	if !strings.Contains(body, "（依据：截至当日的运行时现状，代码无法核实；会话 s1") {
 		t.Errorf("runtime merge:\n%s", body)
 	}
 	for _, a := range sum.Actions {
-		if a.Action == "human" && !strings.Contains(a.Reason, "操作步骤：模型指认的执行记录") {
+		if a.Action == "human" && !strings.Contains(a.Reason, "操作步骤：模型指认的执行记录") && !strings.Contains(a.Reason, "es_headers") && a.Item.Claim != "导出脚本改用 es_headers" {
 			t.Errorf("error record must not count as verified: %s", a.Reason)
 		}
 	}

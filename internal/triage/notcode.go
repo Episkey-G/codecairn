@@ -17,8 +17,8 @@ import (
 //
 //	procedure / external  看产生它的会话里是否真的执行过、并且成功（实操验证）：执行记录由程序从会话记录里取，
 //	                      模型只能指认记录编号，程序再确认那条记录存在、没有报错；通过就并入并标明会话和日期
-//	runtime               某个时间点的现状：triage.runtime 为 merge 时写成“截至某日，代码无法核实”并入，
-//	                      过了 runtime_days 周摘要提醒复查；为 human 时交给人，runtime_days 天没别的会话再提到就过期
+//	runtime               某个时间点的现状：同样要在来源会话的命令输出里实际观测到，才写成“截至某日，代码无法核实”并入
+//	                      （triage.runtime: merge）；观测不到的交给人，runtime_days 天没人处理就过期
 //	code                  交给人
 
 const practiceSys = `你在判断一条操作类的候选事实有没有在会话里被实际验证过。给你从会话记录里取出的执行记录（命令和它的真实输出），
@@ -118,6 +118,15 @@ func resultText(v any) string {
 	return ""
 }
 
+// isRun 判断一次工具调用算不算“实际执行”：命令、对外部系统的查询算；读文件、改文件不算（改了代码不等于跑通了）。
+func isRun(tool string) bool {
+	switch tool {
+	case "Bash", "BashOutput", "WebFetch":
+		return true
+	}
+	return strings.HasPrefix(tool, "mcp__")
+}
+
 // transcriptFor 找候选来源会话的记录文件（从 capture.jsonl 取最近一次）。
 func (t *Triager) transcriptFor(sessionID string) string {
 	if sessionID == "" {
@@ -165,16 +174,20 @@ func (t *Triager) notInCode(it Item, e *core.Entry, v *Verdict) (Action, float64
 		v.Sentence, v.Basis = sentence, basis
 		return t.apply(Action{Item: it, Action: "merge", Reason: "实操验证：" + why, V: v}, e), cost
 	case "runtime":
+		// 运行时现状也要有出处：来源会话里实际观测到（命令输出里有），才按“截至某日”并入
 		if t.WS.Settings.Triage.Runtime != "merge" {
 			return human(v.Reason), 0
 		}
-		s := strings.TrimSpace(v.Sentence)
-		if s == "" {
-			s = it.Claim
+		ok, basis, sentence, why, cost := t.practice(it)
+		if !ok {
+			return human(why), cost
 		}
-		v.Sentence = s
-		v.Basis = "截至 " + it.Created.Format("2006-01-02") + "，代码无法核实，来自会话"
-		return t.apply(Action{Item: it, Action: "merge", Reason: "运行时现状，按截至日期并入", V: v}, e), 0
+		if sentence == "" {
+			sentence = it.Claim
+		}
+		v.Sentence = sentence
+		v.Basis = strings.Replace(basis, "实操验证，", "截至当日的运行时现状，代码无法核实；", 1)
+		return t.apply(Action{Item: it, Action: "merge", Reason: "运行时现状，会话中实际观测到：" + why, V: v}, e), cost
 	}
 	return human(v.Reason), 0
 }
@@ -185,7 +198,12 @@ func (t *Triager) practice(it Item) (bool, string, string, string, float64) {
 	if tp == "" {
 		return false, "", "", "找不到产生它的会话记录，没法看是否实际操作过", 0
 	}
-	execs := Execs(tp)
+	var execs []Exec
+	for _, x := range Execs(tp) {
+		if isRun(x.Tool) {
+			execs = append(execs, x)
+		}
+	}
 	if len(execs) == 0 {
 		return false, "", "", "会话里没有执行记录", 0
 	}
@@ -230,10 +248,16 @@ func (t *Triager) practice(it Item) (bool, string, string, string, float64) {
 		case int:
 			n = x
 		}
-		if n < 1 || n > len(execs) || execs[n-1].IsError || strings.TrimSpace(execs[n-1].Output) == "" {
+		x, found := Exec{}, false
+		for _, e := range execs {
+			if e.N == n {
+				x, found = e, true
+			}
+		}
+		if !found || x.IsError || strings.TrimSpace(x.Output) == "" {
 			return false, "", "", "模型指认的执行记录不存在、报错或没有输出", cost
 		}
-		cited = append(cited, fmt.Sprintf("`%s`", core.Head(strings.ReplaceAll(distill.Redact(execs[n-1].Input), "`", "'"), 80)))
+		cited = append(cited, fmt.Sprintf("`%s`", core.Head(strings.ReplaceAll(distill.Redact(x.Input), "`", "'"), 80)))
 	}
 	if len(cited) == 0 {
 		return false, "", "", "模型没指认执行记录", cost
@@ -250,7 +274,7 @@ func (t *Triager) practice(it Item) (bool, string, string, string, float64) {
 // expireRuntime 把交给人、超过 runtime_days 天的运行时现状过期归档（triage.runtime 不是 merge 时）。
 func (t *Triager) expireRuntime(sum *Summary, now time.Time) {
 	days := t.WS.Settings.Triage.RuntimeDays
-	if days <= 0 || t.WS.Settings.Triage.Runtime == "merge" {
+	if days <= 0 {
 		return
 	}
 	latest := map[string]Record{}
