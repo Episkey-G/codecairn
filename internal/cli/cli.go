@@ -76,7 +76,7 @@ const usage = `codecairn 命令行。
   hook <prompt|tool|stop|instructions|session> [--agent claude]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
   hooks --print [--command CMD]      打印 Claude Code settings.json 的 hooks 片段（命令默认用绝对路径）
-  ui [--port N] [--no-open] [--read-only]
+  ui [--port N] [--no-open] [--read-only] [--view inbox|entries|lint|obs]
                                      打开本机网页：浏览知识库、看待核实和需复核的条目、看运行状态；
                                      在终端里启动时可以在页面上归档候选、确认或驳回提议、核实条目
   root [路径]                         显示当前用哪个知识库；带路径时设为默认（hook 在项目目录里运行，靠它找到知识库）
@@ -634,13 +634,28 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, nil
 
 	case "ui":
-		a, err := parse(rest, []string{"no-open", "read-only"}, []string{"port"})
+		a, err := parse(rest, []string{"no-open", "read-only"}, []string{"port", "view"})
 		if err != nil {
 			return 0, err
 		}
+		view := a.vals["view"]
+		switch view {
+		case "", "overview", "inbox", "entries", "lint", "obs":
+		default:
+			return 0, core.Errorf("--view 只能是 overview、inbox、entries、lint、obs")
+		}
 		r, err := core.DiscoverRoot(root, env.Cwd)
+		note := ""
 		if err != nil {
-			return 0, err
+			// 界面能在页面里切换知识库，所以不在任何知识库目录里时，先打开登记的第一个，而不是报错。
+			ws := core.LoadWorkspaces()
+			if len(ws) == 0 {
+				return 0, err
+			}
+			r = ws[0].Root
+			if len(ws) > 1 {
+				note = fmt.Sprintf("当前目录不属于任何知识库，先打开 %s；页面左上角可以切换到其他 %d 个", ws[0].Name, len(ws)-1)
+			}
 		}
 		port := 0
 		if v := a.vals["port"]; v != "" {
@@ -663,7 +678,13 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		} else if a.bools["read-only"] {
 			mode = "只读"
 		}
+		if view != "" {
+			url += "#" + view
+		}
 		env.out(fmt.Sprintf("codecairn ui：%s\n知识库 %s，只在本机，%s。Ctrl-C 退出", url, core.Display(r), mode))
+		if note != "" {
+			env.out(note)
+		}
 		if !a.bools["no-open"] {
 			_ = ui.OpenBrowser(url)
 		}

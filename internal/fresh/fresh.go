@@ -16,12 +16,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 	"time"
 
-	"github.com/Episkey-G/codecairn/internal/brand"
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/gitx"
 	"github.com/Episkey-G/codecairn/internal/index"
@@ -415,9 +412,9 @@ func CheckAll(ws *core.Workspace, store *core.Store, doFetch, doNotify bool, pro
 	if doNotify {
 		where := core.Display(reportPath)
 		if len(bad) > 0 {
-			Notify(fmt.Sprintf("%s 巡检：%d 条需要复核", prog, len(bad)), strings.Join(bad, "、")+"。详情见 "+where)
+			Notify(fmt.Sprintf("%s 巡检：%d 条需要复核", prog, len(bad)), strings.Join(bad, "、")+"。点开看需要复核的条目（详情也在 "+where+"）", ws, "entries")
 		} else if len(failed) > 0 && len(failed) == len(fetched) {
-			Notify(prog+" 巡检没能联网", "所有仓库 fetch 失败（VPN？），结果基于本地引用。详情见 "+where)
+			Notify(prog+" 巡检没能联网", "所有仓库 fetch 失败（VPN？），结果基于本地引用。详情见 "+where, ws, "")
 		}
 	}
 	return report, results, nil
@@ -430,25 +427,4 @@ func sortedKeys(m map[string]bool) []string {
 	}
 	sortStrings(out)
 	return out
-}
-
-// Notify 发桌面通知。目前只有 macOS：装了 terminal-notifier 就用它并带上 codecairn 标志，
-// 否则用 osascript（它没法换图标）；其他平台打印到 stderr，不报错。测试里可替换。
-var Notify = func(title, message string) {
-	if runtime.GOOS == "darwin" {
-		if tn, err := exec.LookPath("terminal-notifier"); err == nil {
-			args := []string{"-title", title, "-message", message, "-group", "codecairn"}
-			if icon, err := brand.IconPath(); err == nil {
-				args = append(args, "-contentImage", icon)
-			}
-			if exec.Command(tn, args...).Run() == nil {
-				return
-			}
-		}
-		q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
-		if exec.Command("osascript", "-e", "display notification "+q(message)+" with title "+q(title)).Run() == nil {
-			return
-		}
-	}
-	fmt.Fprintf(os.Stderr, "[%s] %s\n", title, message)
 }

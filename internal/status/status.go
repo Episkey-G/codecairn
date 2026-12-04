@@ -80,7 +80,7 @@ func Collect(ws *core.Workspace, store *core.Store) (*Status, error) {
 			Status: e.S("status"), VerifiedAt: e.S("verified_at"), Fresh: f, Path: e.Path, Anchored: anchored,
 			Hinted: es.Hinted, Followed: es.Followed, Organic: es.Organic})
 	}
-	s.Sources = distill.New(ws, store, func(string, string, map[string]any) (map[string]any, float64) { return nil, 0 }).PendingSources("")
+	s.Sources = distill.New(ws, store, func(string, string, map[string]any) (map[string]any, distill.Usage) { return nil, distill.Usage{} }).PendingSources("")
 	eachJSON(ws.State("distill-log.jsonl"), func(d map[string]any) {
 		s.DistillRuns++
 		if t, _ := d["time"].(string); t > s.DistillLast {

@@ -3,9 +3,11 @@ package cli
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/schedule"
 )
 
@@ -55,6 +57,10 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 			env.out("（按用户配置里的登记，以后新登记的库也会自动加进来）")
 		}
 		env.out("每次做：check --all（fetch 各仓库，0 token，需要复核时弹通知）+ lint（结构体检）")
+		if runtime.GOOS == "darwin" && fresh.TerminalNotifier() == "" {
+			env.out("提示：装上 terminal-notifier（brew install terminal-notifier）后，点通知会直接打开 codecairn ui 的对应页面；" +
+				"不装也能收到通知，只是点开没有反应（系统会把它显示成“脚本编辑器”发的）。")
+		}
 		if cfg.Distill {
 			env.out("另外做：distill，会调用 claude -p 抽候选事实（模型和每次上限见各库 codecairn.yml 的 distill 配置）。" +
 				"订阅账号会占用量额度，API 账号按量计费。")
