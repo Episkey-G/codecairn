@@ -749,26 +749,29 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 
 // MonthSpent 是 now 所在自然月（本地时间）里 distill-log 记下的沉淀花费。
 func MonthSpent(ws *core.Workspace, now time.Time) float64 {
-	f, err := os.Open(ws.State("distill-log.jsonl"))
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
 	month := now.Local().Format("2006-01")
 	sum := 0.0
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<24)
-	for sc.Scan() {
-		var r struct {
-			Time string  `json:"time"`
-			Cost float64 `json:"cost_usd"`
-		}
-		if json.Unmarshal(sc.Bytes(), &r) != nil {
+	// 沉淀和自动分诊（triage-log.jsonl）共用每月额度
+	for _, name := range []string{"distill-log.jsonl", "triage-log.jsonl"} {
+		f, err := os.Open(ws.State(name))
+		if err != nil {
 			continue
 		}
-		if t, err := time.Parse(time.RFC3339, r.Time); err == nil && t.Local().Format("2006-01") == month {
-			sum += r.Cost
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 1<<20), 1<<24)
+		for sc.Scan() {
+			var r struct {
+				Time string  `json:"time"`
+				Cost float64 `json:"cost_usd"`
+			}
+			if json.Unmarshal(sc.Bytes(), &r) != nil {
+				continue
+			}
+			if t, err := time.Parse(time.RFC3339, r.Time); err == nil && t.Local().Format("2006-01") == month {
+				sum += r.Cost
+			}
 		}
+		f.Close()
 	}
 	return sum
 }
