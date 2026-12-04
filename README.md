@@ -1,6 +1,12 @@
-# codecairn
+<p align="center">
+  <img src="docs/assets/logo.svg" width="96" height="96" alt="codecairn logo">
+</p>
 
-**Verified, code-anchored engineering knowledge for AI coding agents.**
+<h1 align="center">codecairn</h1>
+
+<p align="center"><b>Verified, code-anchored engineering knowledge for AI coding agents.</b></p>
+
+<p align="center"><sub>A cairn is the stack of stones hikers leave to mark a trail that someone has already walked and checked.</sub></p>
 
 Every entry says which code it is about and which commit it was verified against. It shows up when the agent touches that code, and when the code moves, `codecairn check` tells you exactly what to re-check. Plain Markdown in git: no server, no database, no embeddings, no model on the hot path.
 
@@ -85,6 +91,9 @@ codecairn install                link packs into agent skill dirs; generate fall
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
 codecairn hooks --print          print the Claude Code hooks snippet
 codecairn distill                cheap-model extraction of candidate facts into an inbox (never edits packs)
+                                 every call's cost and input/output/cache tokens go to .state/distill-log.jsonl;
+                                 `distill.monthly_budget_usd` caps a calendar month (pauses until next month,
+                                 or `on_budget_exceeded: warn` to only warn)
 codecairn triage [--dry-run]     auto-triage candidates against the code: merge what the code supports into the entry,
                                  archive what it refutes, leave only what code can't answer for you (`triage undo <commit>`)
 codecairn inbox                  review candidates
@@ -93,7 +102,8 @@ codecairn report                 how sessions used the knowledge, and hint effic
 codecairn status [--html --open] one view of everything: entries by pack / kind / status, freshness, what needs
                                  review, and the pipeline (captured → distilled → candidates → proposals).
                                  --html writes a searchable local page to state/status.html (mode 0600, never uploaded)
-codecairn ui [--port N]          local read-only web page (127.0.0.1 only, embedded in the binary): overview,
+codecairn ui [--port N] [--view V]
+                                 local read-only web page (127.0.0.1 only, embedded in the binary): overview,
                                  candidates to verify, entries with anchors and backlinks, a model-free lint
                                  page, and observability (routing log incl. out-of-scope hits, distill cost,
                                  hint efficacy). Refreshes live when files change; switches between workspaces
@@ -175,7 +185,7 @@ codecairn schedule status                 # timer, and each knowledge base's las
 codecairn schedule uninstall              # removes the timer, its log and its record
 ```
 
-It covers every knowledge base in `~/.config/codecairn/config.yml` (knowledge bases you register later are picked up automatically), or only one with `codecairn --root <dir> schedule install`. You get a desktop notification (macOS) only when an entry needs re-checking or lint finds an error; results land in each knowledge base's `.state/` (`last-check.txt`, `schedule-last.json`, `schedule.log`). Add `--distill` to also extract candidate facts from new sessions every day: that calls `claude -p` (model and per-call cap from `distill:` in `codecairn.yml`), which uses your subscription quota or is billed per token on an API account.
+It covers every knowledge base in `~/.config/codecairn/config.yml` (knowledge bases you register later are picked up automatically), or only one with `codecairn --root <dir> schedule install`. You get a desktop notification (macOS) only when an entry needs re-checking or lint finds an error; results land in each knowledge base's `.state/` (`last-check.txt`, `schedule-last.json`, `schedule.log`). With [terminal-notifier](https://github.com/julienXX/terminal-notifier) installed (`brew install terminal-notifier`), clicking a notification opens `codecairn ui` in Terminal on the matching page (entries to re-check, new candidates, lint); without it notifications still arrive but clicking does nothing. Add `--distill` to also extract candidate facts from new sessions every day: that calls `claude -p` (model and per-call cap from `distill:` in `codecairn.yml`), which uses your subscription quota or is billed per token on an API account.
 
 Between daily runs, a session-start hook (async, so it never delays the session) re-checks only the entries anchored to the current project's repositories, fetching each repository at most once per 30 minutes. When a hint then says an entry's code changed, it also says how to re-verify it (`codecairn check <id>`, then `codecairn stamp <id> --note`), so the agent fixes the one entry it is about to use and the next session gets it fresh. Every new entry and verification is appended to `log.md` in the knowledge base, which lives in git, so a team sees who verified what and why.
 

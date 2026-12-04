@@ -101,8 +101,26 @@ func ClaudeBin() string {
 	return ""
 }
 
-// Asker 调一次模型：返回结构化输出（可能为 nil）和花费（美元）。
-type Asker func(system, prompt string, schema map[string]any) (map[string]any, float64)
+// Usage 是一次或多次模型调用的花费和 token 数（来自 claude -p 的 total_cost_usd 和 usage）。
+type Usage struct {
+	CostUSD      float64 `json:"total_cost_usd"`
+	InputTokens  int     `json:"input_tokens"`
+	OutputTokens int     `json:"output_tokens"`
+	CacheRead    int     `json:"cache_read_input_tokens"`
+	CacheWrite   int     `json:"cache_creation_input_tokens"`
+}
+
+// Add 累加另一次调用。
+func (u *Usage) Add(o Usage) {
+	u.CostUSD += o.CostUSD
+	u.InputTokens += o.InputTokens
+	u.OutputTokens += o.OutputTokens
+	u.CacheRead += o.CacheRead
+	u.CacheWrite += o.CacheWrite
+}
+
+// Asker 调一次模型：返回结构化输出（可能为 nil）和用量。
+type Asker func(system, prompt string, schema map[string]any) (map[string]any, Usage)
 
 // Distiller 跑沉淀。
 type Distiller struct {
@@ -141,7 +159,7 @@ func New(ws *core.Workspace, store *core.Store, ask Asker) *Distiller {
 	return d
 }
 
-func (d *Distiller) askClaude(system, prompt string, schema map[string]any) (map[string]any, float64) {
+func (d *Distiller) askClaude(system, prompt string, schema map[string]any) (map[string]any, Usage) {
 	cfg := d.WS.Settings.Distill
 	sch, _ := json.Marshal(schema)
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
@@ -155,16 +173,24 @@ func (d *Distiller) askClaude(system, prompt string, schema map[string]any) (map
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if cmd.Run() != nil && out.Len() == 0 {
-		return nil, 0
+		return nil, Usage{}
 	}
+	return parseResult(out.Bytes())
+}
+
+// parseResult 读 claude -p --output-format json 的结果：结构化输出、total_cost_usd、usage 里的 token 数。
+func parseResult(data []byte) (map[string]any, Usage) {
 	var res struct {
 		Structured map[string]any `json:"structured_output"`
 		Cost       float64        `json:"total_cost_usd"`
+		Usage      Usage          `json:"usage"`
 	}
-	if json.Unmarshal(out.Bytes(), &res) != nil {
-		return nil, 0
+	if json.Unmarshal(data, &res) != nil {
+		return nil, Usage{}
 	}
-	return res.Structured, res.Cost
+	u := res.Usage
+	u.CostUSD = res.Cost
+	return res.Structured, u
 }
 
 type state struct {
@@ -418,8 +444,8 @@ func Similar(a, b string) float64 {
 }
 
 // Process 处理一个来源。
-func (d *Distiller) Process(src Source, route *index.Route, existing []string) ([]Item, float64) {
-	cost := 0.0
+func (d *Distiller) Process(src Source, route *index.Route, existing []string) ([]Item, Usage) {
+	var cost Usage
 	var cat []string
 	ids := map[string]bool{}
 	for _, e := range route.Entries {
@@ -427,7 +453,7 @@ func (d *Distiller) Process(src Source, route *index.Route, existing []string) (
 		ids[e.ID] = true
 	}
 	out, c := d.Ask(d.extractSys, fmt.Sprintf("条目清单：\n%s\n\n来源：%s\n----\n%s", strings.Join(cat, "\n"), src.Label, Redact(src.Text)), extractSchema)
-	cost += c
+	cost.Add(c)
 	rawItems, _ := out["items"].([]any)
 	var kept []Item
 	for i, ri := range rawItems {
@@ -459,7 +485,7 @@ func (d *Distiller) Process(src Source, route *index.Route, existing []string) (
 		verdict, note := "new", ""
 		if target != "new" {
 			j, c := d.Ask(judgeSys, fmt.Sprintf("条目 %s 全文：\n%s\n----\n候选事实：%s", target, d.entryText(route, target), claim), judgeSchema)
-			cost += c
+			cost.Add(c)
 			if j != nil {
 				if v := str(j, "verdict"); v != "" {
 					verdict = v
@@ -563,10 +589,24 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 		return 0, nil
 	}
 	existing := d.existingClaims()
-	total, cards := 0.0, 0
+	var total Usage
+	cards := 0
+	spent := MonthSpent(d.WS, time.Now())
+	paused := false
 	for _, s := range sources {
+		if b := cfg.MonthlyBudgetUSD; b > 0 && spent >= b {
+			msg := fmt.Sprintf("本月沉淀已花 $%.2f，到了上限 $%.2f", spent, b)
+			if cfg.OnBudgetExceeded != "warn" {
+				out(msg + "，暂停到下个月（改 distill.monthly_budget_usd 或设 on_budget_exceeded: warn）")
+				paused = true
+				break
+			}
+			out(msg + "，按 on_budget_exceeded: warn 继续")
+			cfg.MonthlyBudgetUSD = 0
+		}
 		items, cost := d.Process(s, route, existing)
-		total += cost
+		total.Add(cost)
+		spent += cost.CostUSD
 		if len(items) > 0 {
 			p, err := d.WriteCard(s, items)
 			if err != nil {
@@ -586,17 +626,51 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 		}
 		d.saveState(st)
 		ledger.Append(d.WS, "distill-log.jsonl", struct {
-			Time    string  `json:"time"`
-			Source  string  `json:"source"`
-			Items   int     `json:"items"`
-			CostUSD float64 `json:"cost_usd"`
-		}{ledger.UTC(), s.Label, len(items), roundTo(cost, 5)})
+			Time         string  `json:"time"`
+			Source       string  `json:"source"`
+			Model        string  `json:"model"`
+			Items        int     `json:"items"`
+			CostUSD      float64 `json:"cost_usd"`
+			InputTokens  int     `json:"input_tokens"`
+			OutputTokens int     `json:"output_tokens"`
+			CacheRead    int     `json:"cache_read_input_tokens"`
+			CacheWrite   int     `json:"cache_creation_input_tokens"`
+		}{ledger.UTC(), s.Label, cfg.Model, len(items), roundTo(cost.CostUSD, 5), cost.InputTokens, cost.OutputTokens, cost.CacheRead, cost.CacheWrite})
 	}
-	out(fmt.Sprintf("处理 %d 个来源，生成 %d 张候选卡，花费 $%.4f", len(sources), cards, total))
+	out(fmt.Sprintf("处理 %d 个来源，生成 %d 张候选卡，花费 $%.4f（输入 %d、输出 %d、缓存读 %d tokens）", len(sources), cards, total.CostUSD, total.InputTokens, total.OutputTokens, total.CacheRead))
+	if paused && doNotify {
+		fresh.Notify(prog+" 沉淀", fmt.Sprintf("本月沉淀花费到了上限 $%.2f，已暂停", cfg.MonthlyBudgetUSD), d.WS, "obs")
+	}
 	if doNotify && cards > 0 {
-		fresh.Notify(prog+" 沉淀", fmt.Sprintf("新增 %d 张候选卡，周整理时处理（%s inbox）", cards, prog))
+		fresh.Notify(prog+" 沉淀", fmt.Sprintf("新增 %d 张候选卡，点开逐条核实", cards), d.WS, "inbox")
 	}
 	return cards, nil
+}
+
+// MonthSpent 是 now 所在自然月（本地时间）里 distill-log 记下的沉淀花费。
+func MonthSpent(ws *core.Workspace, now time.Time) float64 {
+	f, err := os.Open(ws.State("distill-log.jsonl"))
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	month := now.Local().Format("2006-01")
+	sum := 0.0
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<24)
+	for sc.Scan() {
+		var r struct {
+			Time string  `json:"time"`
+			Cost float64 `json:"cost_usd"`
+		}
+		if json.Unmarshal(sc.Bytes(), &r) != nil {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339, r.Time); err == nil && t.Local().Format("2006-01") == month {
+			sum += r.Cost
+		}
+	}
+	return sum
 }
 
 func roundTo(f float64, n int) float64 {

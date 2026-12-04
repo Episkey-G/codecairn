@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/distill"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/report"
@@ -267,7 +268,17 @@ func (s *Server) obs(w http.ResponseWriter, r *http.Request) {
 		"errors": tail(ws.State("hook-errors.jsonl"), 50), "runs": runs, "daily_cost": days,
 		"has_tokens": tokens, "efficacy": stats, "titles": titles,
 		"budget_per_call": ws.Settings.Distill.BudgetPerCall, "model": ws.Settings.Distill.Model,
+		"month_spent": distill.MonthSpent(ws, now), "monthly_budget": ws.Settings.Distill.MonthlyBudgetUSD,
+		"on_budget_exceeded": onExceeded(ws.Settings.Distill.OnBudgetExceeded),
+		"days_in_month":      time.Date(now.Year(), now.Month()+1, 0, 0, 0, 0, 0, now.Location()).Day(), "day_of_month": now.Day(),
 	})
+}
+
+func onExceeded(v string) string {
+	if v == "warn" {
+		return "warn"
+	}
+	return "pause"
 }
 
 // lint 是 0 token 的结构体检：过期、草稿、没有触发词、从没被提示过、Agent 自己去读却没被提示（路由漏了）、

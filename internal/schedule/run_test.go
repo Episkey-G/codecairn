@@ -14,7 +14,7 @@ import (
 func TestRunOneChecksLintsAndRecords(t *testing.T) {
 	var notes []string
 	orig := fresh.Notify
-	fresh.Notify = func(title, msg string) { notes = append(notes, title) }
+	fresh.Notify = func(title, msg string, ws *core.Workspace, view string) { notes = append(notes, title) }
 	defer func() { fresh.Notify = orig }()
 
 	u := testkit.NewUpstream(t)

@@ -264,10 +264,14 @@ func tail(path string, n int) []map[string]any {
 }
 
 type distillRun struct {
-	Time    string  `json:"time"`
-	Sources int     `json:"sources"`
-	Items   int     `json:"items"`
-	CostUSD float64 `json:"cost_usd"`
+	Time         string  `json:"time"`
+	Sources      int     `json:"sources"`
+	Items        int     `json:"items"`
+	CostUSD      float64 `json:"cost_usd"`
+	InputTokens  int     `json:"input_tokens"`
+	OutputTokens int     `json:"output_tokens"`
+	CacheRead    int     `json:"cache_read_input_tokens"`
+	CacheWrite   int     `json:"cache_creation_input_tokens"`
 }
 
 // distillRuns 把 distill-log 里的逐来源记录按运行聚合：相邻记录间隔不到 30 分钟算同一次运行。
@@ -282,6 +286,7 @@ func distillRuns(ws *core.Workspace) (runs []distillRun, daily map[string]float6
 		}
 		cost, _ := d["cost_usd"].(float64)
 		items, _ := d["items"].(float64)
+		num := func(k string) int { v, _ := d[k].(float64); return int(v) }
 		if _, ok := d["input_tokens"]; ok {
 			tokens = true
 		}
@@ -293,6 +298,10 @@ func distillRuns(ws *core.Workspace) (runs []distillRun, daily map[string]float6
 		r.Sources++
 		r.Items += int(items)
 		r.CostUSD += cost
+		r.InputTokens += num("input_tokens")
+		r.OutputTokens += num("output_tokens")
+		r.CacheRead += num("cache_read_input_tokens")
+		r.CacheWrite += num("cache_creation_input_tokens")
 		last = t
 	})
 	for i, j := 0, len(runs)-1; i < j; i, j = i+1, j-1 {

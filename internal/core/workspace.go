@@ -47,12 +47,16 @@ type Settings struct {
 		// 只处理 cwd 含这些片段的会话；空表示全部捕获到的会话
 		ProjectMarkers []string `yaml:"project_markers"`
 		// 抽取时告诉模型“这个知识库收什么”；空则用各包 SKILL.md 的 description 拼出来
-		Scope          string `yaml:"scope"`
-		Model          string `yaml:"model"`
-		BudgetPerCall  string `yaml:"budget_per_call"`
-		SinceDays      int    `yaml:"since_days"`
-		Limit          int    `yaml:"limit"`
-		MaxSourceChars int    `yaml:"max_source_chars"`
+		Scope         string `yaml:"scope"`
+		Model         string `yaml:"model"`
+		BudgetPerCall string `yaml:"budget_per_call"`
+		// 每月沉淀花费上限（美元，按本地时间的自然月），0 表示不限
+		MonthlyBudgetUSD float64 `yaml:"monthly_budget_usd"`
+		// 到上限后：pause（默认，停止沉淀到下个月）或 warn（照常沉淀，只提醒）
+		OnBudgetExceeded string `yaml:"on_budget_exceeded"`
+		SinceDays        int    `yaml:"since_days"`
+		Limit            int    `yaml:"limit"`
+		MaxSourceChars   int    `yaml:"max_source_chars"`
 	} `yaml:"distill"`
 	Report struct {
 		// 判断“会话和知识库相关”的项目路径片段；空则沿用 distill.project_markers
