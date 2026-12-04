@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Episkey-G/codecairn/internal/agent"
+	"github.com/Episkey-G/codecairn/internal/bench"
 	"github.com/Episkey-G/codecairn/internal/brief"
 	"github.com/Episkey-G/codecairn/internal/claim"
 	"github.com/Episkey-G/codecairn/internal/core"
@@ -27,6 +28,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/install"
 	"github.com/Episkey-G/codecairn/internal/ledger"
 	"github.com/Episkey-G/codecairn/internal/lint"
+	"github.com/Episkey-G/codecairn/internal/llm"
 	"github.com/Episkey-G/codecairn/internal/match"
 	"github.com/Episkey-G/codecairn/internal/proposal"
 	"github.com/Episkey-G/codecairn/internal/report"
@@ -68,6 +70,11 @@ const usage = `codecairn 命令行。
   schedule status | uninstall | run [--distill]
                                      看定时任务和各知识库最近一次巡检；卸载；立刻跑一次（定时器调用的就是它）
   eval [包…]                         离线路由回放：用各包 evals.md 的题检查不调模型的匹配；有失败时退出码 1
+  bench [包…] --models M1,M2 [--baseline] [--judge M] [--out 报告.md] [--workers N]
+                                     答题评测：把各包 evals.md 里的答题题目交给几个模型（haiku、deepseek、minimax，
+                                     或 codecairn.yml 的 models 里配的），按要点打分，对比效果、token 和花费；
+                                     --baseline 另跑一遍不给知识库的；--judge 再请一个模型逐条判要点（会花钱）
+  models                             列出能用的模型：内置预设、models 里配的，以及密钥在不在
   status [--html [--open] [--out 文件]]
                                      一屏看全貌：有哪些知识、哪些过期、流水线走到哪、哪些在等你处理、提示效果；
                                      --html 生成本地网页（默认 state/status.html，只在本机）
@@ -437,6 +444,69 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		}
 		return 0, nil
 
+	case "bench":
+		a, err := parse(rest, []string{"baseline"}, []string{"models", "judge", "out", "workers"})
+		if err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		var models []string
+		for _, m := range strings.Split(a.vals["models"], ",") {
+			if m = strings.TrimSpace(m); m != "" {
+				models = append(models, m)
+			}
+		}
+		if len(models) == 0 {
+			if p, err := core.LoadPersonal(); err == nil {
+				models = p.Bench.Models
+			}
+		}
+		if len(models) == 0 {
+			return 0, core.Errorf("bench 要用 --models 指定模型，比如 --models haiku,deepseek,minimax（`%s models` 列出能用的）", env.Prog)
+		}
+		qs, err := bench.Load(ws, store, a.pos)
+		if err != nil {
+			return 0, err
+		}
+		if len(qs) == 0 {
+			return 0, core.Errorf("没有答题题目：在包的 evals.md 里加一张 `| # | 类型 | 问题 | 条目 | 要点 |` 表")
+		}
+		workers := 0
+		if v := a.vals["workers"]; v != "" {
+			if _, err := fmt.Sscanf(v, "%d", &workers); err != nil {
+				return 0, core.Errorf("--workers 要是整数")
+			}
+		}
+		env.out(fmt.Sprintf("%d 道题 × %d 个模型%s", len(qs), len(models), map[bool]string{true: " × 2（知识库 / 不给）", false: ""}[a.bools["baseline"]]))
+		answers, err := bench.Run(ws, store, qs, bench.Options{Models: models, Baseline: a.bools["baseline"], Judge: a.vals["judge"], Workers: workers, Out: env.out})
+		if err != nil {
+			return 0, err
+		}
+		ok, n := bench.RouteRecall(qs, answers)
+		env.out(fmt.Sprintf("\n路由召回 %d/%d\n", ok, n))
+		env.out(bench.Table(bench.Summarize(answers), bench.Kinds(qs)))
+		if p, err := bench.Save(ws, answers); err == nil {
+			env.out("\n原始结果：" + core.Display(p))
+		}
+		if out := a.vals["out"]; out != "" {
+			if err := os.WriteFile(out, []byte(bench.Report(qs, answers)), 0o644); err != nil {
+				return 0, err
+			}
+			env.out("报告：" + out)
+		}
+		return 0, nil
+
+	case "models":
+		ws, _, err := open(root)
+		if err != nil {
+			ws = nil
+		}
+		env.out(llm.Describe(ws))
+		return 0, nil
+
 	case "inbox":
 		a, err := parse(rest, nil, nil)
 		if err != nil {
@@ -509,8 +579,10 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if !a.bools["dry-run"] && distill.ClaudeBin() == "" {
-			return 0, core.Errorf("distill：找不到 claude 命令")
+		if !a.bools["dry-run"] {
+			if err := distill.Check(ws); err != nil {
+				return 0, core.Errorf("distill：%s", err.Error())
+			}
 		}
 		limit := 0
 		if v := a.vals["limit"]; v != "" {

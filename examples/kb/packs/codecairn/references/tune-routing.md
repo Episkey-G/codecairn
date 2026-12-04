@@ -4,7 +4,7 @@ type: sop
 kind: change
 status: verified
 verified_at: 2026-12-02
-triggers: [路由打分, 调路由, 调阈值, 权重, min_score, 触发词, 路由漏了, 匹配不到, 误命中, codecairn eval, 路由回放, ScoreEntry]
+triggers: [路由打分, 最低分阈值, 调路由, 调阈值, 权重, min_score, 触发词, 路由漏了, 匹配不到, 误命中, codecairn eval, 路由回放, ScoreEntry]
 anchors:
   - repo: codecairn
     paths: [internal/match/**, internal/evals/**]

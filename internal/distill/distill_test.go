@@ -1,6 +1,8 @@
 package distill
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,16 +10,19 @@ import (
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/ledger"
+	"github.com/Episkey-G/codecairn/internal/llm"
 )
 
 func TestParseResultReadsUsage(t *testing.T) {
-	out, u := parseResult([]byte(`{"type":"result","total_cost_usd":0.0123,"structured_output":{"items":[]},
+	r := llm.ParseCLIResult([]byte(`{"type":"result","total_cost_usd":0.0123,"structured_output":{"items":[]},
 		"usage":{"input_tokens":1200,"output_tokens":340,"cache_read_input_tokens":5000,"cache_creation_input_tokens":800}}`))
+	out, u := r.JSON, r.Usage
 	if out == nil || u.CostUSD != 0.0123 || u.InputTokens != 1200 || u.OutputTokens != 340 || u.CacheRead != 5000 || u.CacheWrite != 800 {
 		t.Fatalf("%v %+v", out, u)
 	}
-	if _, u := parseResult([]byte("not json")); u != (Usage{}) {
+	if r := llm.ParseCLIResult([]byte("not json")); r.Usage != (Usage{}) {
 		t.Fatal("坏输出应返回零用量")
 	}
 }
@@ -26,6 +31,7 @@ func TestParseResultReadsUsage(t *testing.T) {
 func kb(t *testing.T, config string, n int) *core.Workspace {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("CODECAIRN_SECRETS", "file")
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "codecairn.yml"), []byte(config), 0o644); err != nil {
 		t.Fatal(err)
@@ -87,5 +93,91 @@ func TestMonthlyBudgetPauses(t *testing.T) {
 	_, _ = New(ws2, &core.Store{WS: ws2}, fakeAsk(&calls)).Run("", 0, false, false, func(s string) { log = append(log, s) }, "codecairn")
 	if calls != 3 || strings.Count(strings.Join(log, "\n"), "上限") != 1 {
 		t.Fatalf("warn: calls=%d log=%v", calls, log)
+	}
+}
+
+// 会话接着聊之后，只送上次之后新增的部分（带一小段重叠）；新增太少先不送。
+func TestSessionsSendOnlyNewPart(t *testing.T) {
+	ws := kb(t, "repos: {}\n", 0)
+	tr := filepath.Join(t.TempDir(), "s.jsonl")
+	appendTurns := func(from, n int) {
+		f, _ := os.OpenFile(tr, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		defer f.Close()
+		for k := from; k < from+n; k++ {
+			b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"content": fmt.Sprintf("第%03d轮", k) + strings.Repeat("内容", 50)}})
+			f.Write(append(b, '\n'))
+		}
+	}
+	appendTurns(0, 20)
+	_ = os.MkdirAll(ws.StateDir(), 0o755)
+	c, _ := json.Marshal(map[string]any{"time": "2099-01-01T00:00:00Z", "session_id": "sid1", "cwd": "/x", "transcript_path": tr})
+	_ = os.WriteFile(ws.State("capture.jsonl"), append(c, '\n'), 0o644)
+
+	var prompts []string
+	ask := func(_, p string, _ map[string]any) (map[string]any, Usage) {
+		prompts = append(prompts, p)
+		return map[string]any{"items": []any{}}, Usage{}
+	}
+	run := func() {
+		if _, err := New(ws, &core.Store{WS: ws}, ask).Run("2000-01-01", 0, false, false, func(string) {}, "codecairn"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "第000轮") {
+		t.Fatalf("第一次应送整段：%d", len(prompts))
+	}
+	appendTurns(20, 1) // 新增约 100 字，不够 800，先不送
+	run()
+	if len(prompts) != 1 {
+		t.Fatal("新增太少不该调模型")
+	}
+	appendTurns(21, 10)
+	run()
+	if len(prompts) != 2 || strings.Contains(prompts[1], "第005轮") || !strings.Contains(prompts[1], "第030轮") || !strings.Contains(prompts[1], "接上次之后") {
+		t.Fatalf("第二次应只送新增部分：%s", core.Head(prompts[1], 200))
+	}
+}
+
+// 对照按目标条目合并成一次调用；条目里已有几乎一样的句子时不调模型。
+func TestJudgeBatchedPerTarget(t *testing.T) {
+	ws := kb(t, "repos: {}\n", 1)
+	pack := filepath.Join(ws.PacksDir(), "p")
+	_ = os.MkdirAll(filepath.Join(pack, "references"), 0o755)
+	_ = os.WriteFile(filepath.Join(pack, "SKILL.md"), []byte("---\nname: p\ndescription: d\n---\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(pack, "references", "e1.md"), []byte("---\ntitle: 网关超时\ntriggers: [网关]\n---\n网关默认超时是三十秒，可以在配置里改。\n"), 0o644)
+	store := &core.Store{WS: ws}
+	if _, err := index.WriteRoute(store); err != nil {
+		t.Fatal(err)
+	}
+	judgeCalls := 0
+	ask := func(sys, p string, schema map[string]any) (map[string]any, Usage) {
+		if strings.Contains(sys, "比对") {
+			judgeCalls++
+			if strings.Contains(p, "网关默认超时是三十秒") && strings.Contains(p, "[2]") && !strings.Contains(p, "[3]") {
+				return map[string]any{"verdicts": []any{
+					map[string]any{"i": float64(1), "verdict": "conflict", "note": "条目说三十秒"},
+					map[string]any{"i": float64(2), "verdict": "covered", "note": ""}}}, Usage{}
+			}
+			return nil, Usage{}
+		}
+		return map[string]any{"items": []any{
+			map[string]any{"claim": "网关默认超时是三十秒，可以在配置里改", "evidence": "", "target": "e1", "confidence": "high"},
+			map[string]any{"claim": "网关超时实际是六十秒，文档过时了", "evidence": "x", "target": "e1", "confidence": "high"},
+			map[string]any{"claim": "重试由客户端负责，网关只转发请求", "evidence": "", "target": "e1", "confidence": "medium"},
+			map[string]any{"claim": "限流阈值放在独立的配置中心里维护", "evidence": "", "target": "new", "confidence": "low"},
+		}}, Usage{}
+	}
+	d := New(ws, store, ask)
+	items, _ := d.Process(Source{Kind: "memory", Key: "k", Label: "l", Text: "t"}, index.LoadRoute(ws), nil)
+	if judgeCalls != 1 {
+		t.Fatalf("同一条目的候选应合并成一次对照，实际 %d 次", judgeCalls)
+	}
+	var got []string
+	for _, it := range items {
+		got = append(got, it.Verdict+":"+core.Head(it.Claim, 6))
+	}
+	if len(items) != 2 || items[0].Verdict != "conflict" || items[1].Target != "new" {
+		t.Fatalf("%v", got)
 	}
 }

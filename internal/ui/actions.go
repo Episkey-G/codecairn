@@ -48,6 +48,14 @@ func (s *Server) allowWrite(r *http.Request) bool {
 type actReq struct {
 	ID   string `json:"id"`
 	File string `json:"file"`
+	// 模型页用
+	Name    string     `json:"name"`
+	Key     string     `json:"key"`
+	Delete  bool       `json:"delete"`
+	Model   *modelForm `json:"model"`
+	Distill string     `json:"distill"`
+	Judge   string     `json:"judge"`
+	Bench   []string   `json:"bench"`
 }
 
 type actFn func(ws *core.Workspace, store *core.Store, q actReq) (string, error)
@@ -89,6 +97,14 @@ func pendingCard(ws *core.Workspace, name string) (string, error) {
 }
 
 func (s *Server) actions() map[string]actFn {
+	m := s.baseActions()
+	for k, v := range s.modelActions() {
+		m[k] = v
+	}
+	return m
+}
+
+func (s *Server) baseActions() map[string]actFn {
 	return map[string]actFn{
 		"archive": func(ws *core.Workspace, _ *core.Store, q actReq) (string, error) {
 			if _, err := pendingCard(ws, q.File); err != nil {

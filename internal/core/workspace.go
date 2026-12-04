@@ -54,9 +54,11 @@ type Settings struct {
 		MonthlyBudgetUSD float64 `yaml:"monthly_budget_usd"`
 		// 到上限后：pause（默认，停止沉淀到下个月）或 warn（照常沉淀，只提醒）
 		OnBudgetExceeded string `yaml:"on_budget_exceeded"`
-		SinceDays        int    `yaml:"since_days"`
-		Limit            int    `yaml:"limit"`
-		MaxSourceChars   int    `yaml:"max_source_chars"`
+		// 对照（候选事实和条目比对）用的模型；空则和 model 相同。抽取可以用便宜模型，对照要判断冲突，可以单独用强一点的
+		JudgeModel     string `yaml:"judge_model"`
+		SinceDays      int    `yaml:"since_days"`
+		Limit          int    `yaml:"limit"`
+		MaxSourceChars int    `yaml:"max_source_chars"`
 	} `yaml:"distill"`
 	Report struct {
 		// 判断“会话和知识库相关”的项目路径片段；空则沿用 distill.project_markers
@@ -71,6 +73,9 @@ type Settings struct {
 		// 条目里 unverifiable 的前提（代码查不到的生产现状、操作步骤）超过这么多天没复核就提醒。0 不提醒
 		UnverifiableDays int `yaml:"unverifiable_days"`
 	} `yaml:"fresh"`
+	// 第三方模型：名字 → 接入方式。distill.model、bench --models 可以写这里的名字、内置预设（deepseek、minimax…）
+	// 或 Claude 的别名（haiku、sonnet，走本机 claude 命令）。密钥从环境变量或系统钥匙串读（api_key_env 是名字），不写进配置
+	Models map[string]ModelConfig `yaml:"models"`
 	// Triage 是候选卡的自动分诊（见 internal/triage）
 	Triage struct {
 		// 定时任务开了沉淀时，沉淀后自动分诊；false 时只能手动 codecairn triage
@@ -89,6 +94,33 @@ type Settings struct {
 	} `yaml:"triage"`
 	// 知识库的变更日志（进 git、只追加）：新建条目、核实结论都记一行，人能直接读、能 grep
 	LogFile string `yaml:"log_file"`
+}
+
+// ModelConfig 是一个模型的接入方式。
+type ModelConfig struct {
+	// API 是接口格式：anthropic（/v1/messages）、openai（/chat/completions）、claude-cli（本机 claude -p）
+	API     string `yaml:"api"`
+	BaseURL string `yaml:"base_url"`
+	Model   string `yaml:"model"`
+	// APIKeyEnv 是放密钥的环境变量名
+	APIKeyEnv string `yaml:"api_key_env"`
+	// APIKey 不支持：知识库进 git，密钥不能写在配置里。写了会报错
+	APIKey    string `yaml:"api_key"`
+	MaxTokens int    `yaml:"max_tokens"`
+	// JSONMode 在 openai 格式下发 response_format: json_object
+	JSONMode bool `yaml:"json_mode"`
+	// Extra 原样并进请求体，比如 {thinking: {type: disabled}}
+	Extra map[string]any `yaml:"extra"`
+	// Price 是每百万 token 的美元价格，用来算花费；不填只记 token 数
+	Price ModelPrice `yaml:"price"`
+}
+
+// ModelPrice 是每百万 token 的美元价格。
+type ModelPrice struct {
+	Input      float64 `yaml:"input"`
+	Output     float64 `yaml:"output"`
+	CacheRead  float64 `yaml:"cache_read"`
+	CacheWrite float64 `yaml:"cache_write"`
 }
 
 // DefaultSettings 返回默认配置。
@@ -356,6 +388,8 @@ type Workspace struct {
 	Settings Settings
 	Repos    map[string]string // 仓库名 → 本地路径
 	Projects map[string]string // 项目根目录（@ 开头的登记）
+	// KBDistill 是知识库 codecairn.yml 里写的沉淀模型（个人设置覆盖之前）
+	KBDistill struct{ Model, JudgeModel string }
 	// ProjectOrder 是项目根目录的登记顺序：install 按它找“仓库落在哪个项目根下”、按它输出
 	ProjectOrder []string
 }
@@ -377,6 +411,16 @@ func NewWorkspace(root string, settings *Settings) (*Workspace, error) {
 	} else if data, err := os.ReadFile(filepath.Join(root, ConfigName)); err == nil {
 		if err := yaml.Unmarshal(data, &ws.Settings); err != nil {
 			return nil, Errorf("%s 写得不对：%v", filepath.Join(root, ConfigName), err)
+		}
+	}
+	// 个人在模型页选的沉淀模型优先于知识库配置；知识库里写的值留在 KBDistill 里给页面显示
+	ws.KBDistill.Model, ws.KBDistill.JudgeModel = ws.Settings.Distill.Model, ws.Settings.Distill.JudgeModel
+	if p, err := LoadPersonal(); err == nil {
+		if p.Distill.Model != "" {
+			ws.Settings.Distill.Model = p.Distill.Model
+		}
+		if p.Distill.JudgeModel != "" {
+			ws.Settings.Distill.JudgeModel = p.Distill.JudgeModel
 		}
 	}
 	ws.Repos, ws.Projects = map[string]string{}, map[string]string{}
