@@ -23,7 +23,7 @@ func TestOpenUICommand(t *testing.T) {
 	fi, _ := os.Stat(p)
 	data, _ := os.ReadFile(p)
 	s := string(data)
-	if !strings.HasPrefix(p, ws.StateDir()) || fi.Mode()&0o100 == 0 || !strings.Contains(s, `--root '`+strings.ReplaceAll(root, "'", `'\''`)+`' ui --view 'inbox'`) {
+	if !strings.HasPrefix(p, ws.StateDir()) || fi.Mode()&0o100 == 0 || !strings.Contains(s, `--root '`+strings.ReplaceAll(ws.Root, "'", `'\''`)+`' ui --view 'inbox'`) {
 		t.Fatalf("%s (%v):\n%s", p, fi.Mode(), s)
 	}
 }
