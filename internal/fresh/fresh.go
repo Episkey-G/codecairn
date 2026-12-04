@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Episkey-G/codecairn/internal/brand"
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/gitx"
 	"github.com/Episkey-G/codecairn/internal/index"
@@ -431,9 +432,19 @@ func sortedKeys(m map[string]bool) []string {
 	return out
 }
 
-// Notify 发桌面通知。目前只有 macOS（osascript）；其他平台打印到 stderr，不报错。测试里可替换。
+// Notify 发桌面通知。目前只有 macOS：装了 terminal-notifier 就用它并带上 codecairn 标志，
+// 否则用 osascript（它没法换图标）；其他平台打印到 stderr，不报错。测试里可替换。
 var Notify = func(title, message string) {
 	if runtime.GOOS == "darwin" {
+		if tn, err := exec.LookPath("terminal-notifier"); err == nil {
+			args := []string{"-title", title, "-message", message, "-group", "codecairn"}
+			if icon, err := brand.IconPath(); err == nil {
+				args = append(args, "-contentImage", icon)
+			}
+			if exec.Command(tn, args...).Run() == nil {
+				return
+			}
+		}
 		q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
 		if exec.Command("osascript", "-e", "display notification "+q(message)+" with title "+q(title)).Run() == nil {
 			return

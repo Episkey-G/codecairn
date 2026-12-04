@@ -1,6 +1,12 @@
-# codecairn
+<p align="center">
+  <img src="docs/assets/logo.svg" width="96" height="96" alt="codecairn logo">
+</p>
 
-**Verified, code-anchored engineering knowledge for AI coding agents.**
+<h1 align="center">codecairn</h1>
+
+<p align="center"><b>Verified, code-anchored engineering knowledge for AI coding agents.</b></p>
+
+<p align="center"><sub>A cairn is the stack of stones hikers leave to mark a trail that someone has already walked and checked.</sub></p>
 
 Every entry says which code it is about and which commit it was verified against. It shows up when the agent touches that code, and when the code moves, `codecairn check` tells you exactly what to re-check. Plain Markdown in git: no server, no database, no embeddings, no model on the hot path.
 
