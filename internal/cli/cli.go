@@ -74,7 +74,7 @@ const usage = `codecairn 命令行。
   inbox [done <文件…>]               列出待处理的候选卡和待确认的核实提议；done 归档处理完的卡
   distill [--since D] [--limit N] [--dry-run] [--notify]
                                      从新会话和自动记忆里抽候选事实（便宜模型），生成候选卡
-  triage [--dry-run] | triage undo <提交号>
+  triage [--dry-run] [--limit N] | triage undo <提交号>
                                      候选卡自动分诊：对照代码核实，能判定的直接并入条目或归档（进 git、可撤回），
                                      只把代码查不到的留给人；--dry-run 只看会怎么处理（仍会调模型）
   report [起始日期]                   各会话对知识包的使用和沉淀统计
@@ -463,13 +463,19 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, nil
 
 	case "triage":
-		a, err := parse(rest, []string{"dry-run"}, nil)
+		a, err := parse(rest, []string{"dry-run"}, []string{"limit"})
 		if err != nil {
 			return 0, err
 		}
 		ws, store, err := open(root)
 		if err != nil {
 			return 0, err
+		}
+		if v := a.vals["limit"]; v != "" {
+			if _, err := fmt.Sscanf(v, "%d", &ws.Settings.Triage.MaxItems); err != nil {
+				return 0, core.Errorf("--limit 要是整数")
+			}
+			ws.Settings.Triage.MaxUSDPerRun = 0 // 显式给了条数，就不再按每次花费截断
 		}
 		if len(a.pos) == 2 && a.pos[0] == "undo" {
 			r, err := triage.Undo(ws, a.pos[1])
