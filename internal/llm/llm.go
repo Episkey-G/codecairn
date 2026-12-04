@@ -3,9 +3,8 @@
 //
 // 只给沉淀（distill）和答题评测（bench）用，hook 热路径不调模型。
 //
-// 模型按名字找，顺序：知识库 codecairn.yml 的 models → 用户配置 ~/.config/codecairn/config.yml 的 models →
-// 内置预设（Presets）→ Claude 别名（haiku、sonnet、opus、claude-*，走 claude 命令）。
-// 密钥只从环境变量读；配置里写 api_key 会报错（知识库进 git）。
+// 模型怎么指见 Resolve；服务商见 providers.go。
+// 密钥从环境变量或系统钥匙串读（internal/secrets）；配置里写 api_key 会报错（知识库进 git）。
 package llm
 
 import (
@@ -69,28 +68,6 @@ type Client interface {
 	Name() string
 }
 
-// Presets 是内置的第三方模型预设，可以在 models 里用同名覆盖。价格是写代码时官网的标价（高峰价，美元/百万 token），
-// 会变，以服务商为准；需要准确花费就在 models 里写 price。
-var Presets = map[string]core.ModelConfig{
-	// DeepSeek：https://api-docs.deepseek.com/guides/anthropic_api ；Anthropic 兼容接口忽略 cache_control，前缀缓存是自动的
-	"deepseek": {API: "anthropic", BaseURL: "https://api.deepseek.com/anthropic", Model: "deepseek-flash", APIKeyEnv: "DEEPSEEK_API_KEY",
-		Extra: map[string]any{"thinking": map[string]any{"type": "disabled"}},
-		Price: core.ModelPrice{Input: 0.3, Output: 1.2, CacheRead: 0.006}},
-	"deepseek-pro": {API: "anthropic", BaseURL: "https://api.deepseek.com/anthropic", Model: "deepseek-v4-pro", APIKeyEnv: "DEEPSEEK_API_KEY",
-		Extra: map[string]any{"thinking": map[string]any{"type": "disabled"}},
-		Price: core.ModelPrice{Input: 1.32, Output: 3.96, CacheRead: 0.044}},
-	// MiniMax：国际站 api.minimax.io，国内站 api.minimax.cn；思考关不掉，输出里的思考块会被丢掉（但计入输出 token）
-	"minimax":    {API: "anthropic", BaseURL: "https://api.minimax.io/anthropic", Model: "MiniMax-M3", APIKeyEnv: "MINIMAX_API_KEY"},
-	"minimax-cn": {API: "anthropic", BaseURL: "https://api.minimax.cn/anthropic", Model: "MiniMax-M3", APIKeyEnv: "MINIMAX_API_KEY"},
-	// 直连 Anthropic API（没装 claude 命令、或想用 API key 计费时）
-	// Haiku 5.5 默认开思考；这里关掉（只在 effort high 及以下允许，默认 medium）。价格是 10 万 token 以内的档
-	"anthropic-haiku": {API: "anthropic", BaseURL: "https://api.anthropic.com", Model: "claude-haiku-5-5", APIKeyEnv: "ANTHROPIC_API_KEY",
-		Extra: map[string]any{"thinking": map[string]any{"type": "disabled"}},
-		Price: core.ModelPrice{Input: 0.1, Output: 0.5, CacheRead: 0.01, CacheWrite: 0.125}},
-	// 本地 Ollama（OpenAI 兼容），不花钱
-	"ollama": {API: "openai", BaseURL: "http://localhost:11434/v1", Model: "qwen3:8b", JSONMode: true},
-}
-
 var claudeAlias = regexp.MustCompile(`^(haiku|sonnet|opus|fable)$|^claude-`)
 
 // userModels 是个人的模型配置（不进知识库）：~/.config/codecairn/config.yml 的 models，
@@ -115,9 +92,16 @@ func userModels() map[string]core.ModelConfig {
 	return out
 }
 
-// Resolve 按名字找模型配置。
+// Resolve 按名字找模型配置。名字可以是：
+//   - 服务商/模型 ID：deepseek/deepseek-flash、minimax-cn/MiniMax-M3、my-proxy/qwen-plus（模型页配的）；
+//   - 知识库 codecairn.yml 或个人设置里 models 下的名字（一个名字一个完整端点，旧写法）；
+//   - 旧的内置名：deepseek、minimax…（见 Aliases）；
+//   - Claude 别名：haiku、sonnet、opus、claude-*（走本机 claude 命令）。
 func Resolve(ws *core.Workspace, name string) (core.ModelConfig, error) {
-	name = strings.TrimSpace(name)
+	return resolve(ws, strings.TrimSpace(name), 0)
+}
+
+func resolve(ws *core.Workspace, name string, depth int) (core.ModelConfig, error) {
 	var mc core.ModelConfig
 	found := false
 	if ws != nil {
@@ -126,56 +110,63 @@ func Resolve(ws *core.Workspace, name string) (core.ModelConfig, error) {
 	if !found {
 		mc, found = userModels()[name]
 	}
-	if !found {
-		mc, found = Presets[name]
-	}
-	if !found {
-		if claudeAlias.MatchString(name) {
-			return core.ModelConfig{API: "claude-cli", Model: name}, nil
+	if found {
+		// 只覆盖了部分字段时，用同名的旧内置名补齐
+		if t, ok := Aliases[name]; ok && depth == 0 {
+			if p, err := resolve(nil, t, depth+1); err == nil {
+				fill(&mc, p)
+			}
 		}
-		return mc, core.Errorf("不认识的模型 %q：在 codecairn.yml 的 models 里配置，或用内置预设（%s），或 Claude 别名（haiku、sonnet）", name, strings.Join(PresetNames(), "、"))
-	}
-	// 只覆盖了部分字段时，用同名预设补齐
-	if p, ok := Presets[name]; ok {
+		if mc.APIKey != "" {
+			return mc, core.Errorf("模型 %s：不要把密钥写进配置（api_key），改用 api_key_env 指向环境变量", name)
+		}
 		if mc.API == "" {
-			mc.API = p.API
-		}
-		if mc.BaseURL == "" {
-			mc.BaseURL = p.BaseURL
+			mc.API = "openai"
 		}
 		if mc.Model == "" {
-			mc.Model = p.Model
+			mc.Model = name
 		}
-		if mc.APIKeyEnv == "" {
-			mc.APIKeyEnv = p.APIKeyEnv
+		return mc, nil
+	}
+	if t, ok := Aliases[name]; ok && depth == 0 {
+		return resolve(ws, t, depth+1)
+	}
+	if prov, model, ok := strings.Cut(name, "/"); ok && model != "" {
+		if d, ok := FindProvider(prov); ok {
+			if err := ValidModelID(model); err != nil {
+				return mc, err
+			}
+			return d.ModelConfig(model), nil
 		}
-		if mc.Extra == nil {
-			mc.Extra = p.Extra
-		}
-		if mc.Price == (core.ModelPrice{}) {
+	}
+	if claudeAlias.MatchString(name) {
+		return core.ModelConfig{API: "claude-cli", Model: name}, nil
+	}
+	return mc, core.Errorf("不认识的模型 %q：写成 服务商/模型（如 deepseek/deepseek-flash，在 codecairn ui 的“模型”页配），或 Claude 别名（haiku、sonnet）", name)
+}
+
+func fill(mc *core.ModelConfig, p core.ModelConfig) {
+	if mc.API == "" {
+		mc.API = p.API
+	}
+	if mc.BaseURL == "" {
+		mc.BaseURL = p.BaseURL
+	}
+	if mc.Model == "" {
+		mc.Model = p.Model
+	}
+	if mc.APIKeyEnv == "" {
+		mc.APIKeyEnv = p.APIKeyEnv
+	}
+	if mc.Extra == nil {
+		mc.Extra = p.Extra
+	}
+	if mc.Price == (core.ModelPrice{}) {
+		mc.Price = KnownPrices[mc.Model]
+		if mc.Price == (core.ModelPrice{}) && mc.Model == p.Model {
 			mc.Price = p.Price
 		}
 	}
-	if mc.APIKey != "" {
-		return mc, core.Errorf("模型 %s：不要把密钥写进配置（api_key），改用 api_key_env 指向环境变量", name)
-	}
-	if mc.API == "" {
-		mc.API = "openai"
-	}
-	if mc.Model == "" {
-		mc.Model = name
-	}
-	return mc, nil
-}
-
-// PresetNames 是内置预设的名字。
-func PresetNames() []string {
-	var out []string
-	for k := range Presets {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // New 按名字建一个 Client。dir 是 claude 命令的工作目录。
@@ -521,99 +512,88 @@ func ExtractJSON(s string) map[string]any {
 	return nil
 }
 
-// Info 是一个可选模型的配置和密钥状态（给 models 命令和 ui 的模型页用）。
-type Info struct {
-	Name      string           `json:"name"`
-	From      string           `json:"from"` // kb | personal | preset | claude
-	Config    core.ModelConfig `json:"-"`
-	API       string           `json:"api"`
-	BaseURL   string           `json:"base_url"`
-	Model     string           `json:"model"`
-	KeyEnv    string           `json:"key_env"`
-	KeySource string           `json:"key_source"` // env | keychain | file | ""（缺）| none（不需要）
-	KeyHint   string           `json:"key_hint,omitempty"`
-	Price     core.ModelPrice  `json:"price"`
-	Error     string           `json:"error,omitempty"`
+// Choice 是一个可以选来沉淀、评测的模型（给 models 命令和 ui 的模型页用）。
+type Choice struct {
+	Name  string `json:"name"`  // 在配置和命令里写的名字
+	Group string `json:"group"` // 服务商名，或“知识库配置”“claude 命令”
+	Ready bool   `json:"ready"` // 密钥齐了、配置没错
+	Why   string `json:"why,omitempty"`
 }
 
-// List 列出能用的模型：知识库 models、个人 models、内置预设，再加 Claude 别名。
-func List(ws *core.Workspace) []Info {
-	var out []Info
-	seen := map[string]bool{}
-	add := func(m map[string]core.ModelConfig, from string) {
+// Choices 列出能选的模型：各服务商启用的模型、知识库和个人 models 里的旧写法、Claude 别名。
+func Choices(ws *core.Workspace) []Choice {
+	var out []Choice
+	for _, d := range Providers() {
+		src, _ := d.KeyState()
+		for _, m := range d.Models {
+			c := Choice{Name: d.ID + "/" + m, Group: d.Name, Ready: src != ""}
+			if !c.Ready {
+				c.Why = "缺密钥 " + d.KeyEnv
+			}
+			out = append(out, c)
+		}
+	}
+	add := func(m map[string]core.ModelConfig, group string) {
 		var names []string
 		for k := range m {
 			names = append(names, k)
 		}
 		sort.Strings(names)
 		for _, k := range names {
-			if seen[k] {
-				continue
-			}
-			seen[k] = true
-			in := Info{Name: k, From: from}
+			c := Choice{Name: k, Group: group, Ready: true}
 			mc, err := Resolve(ws, k)
 			if err != nil {
-				in.Error = err.Error()
-			}
-			in.Config, in.API, in.BaseURL, in.Model, in.KeyEnv, in.Price = mc, mc.API, mc.BaseURL, mc.Model, mc.APIKeyEnv, mc.Price
-			switch {
-			case mc.API == "claude-cli":
-				in.KeySource = "none"
-			case mc.APIKeyEnv == "":
-				in.KeySource = "none"
-			default:
-				v, src := secrets.Lookup(mc.APIKeyEnv)
-				in.KeySource = string(src)
-				if v != "" {
-					in.KeyHint = secrets.Hint(v)
+				c.Ready, c.Why = false, err.Error()
+			} else if mc.APIKeyEnv != "" {
+				if v, _ := secrets.Lookup(mc.APIKeyEnv); v == "" {
+					c.Ready, c.Why = false, "缺密钥 "+mc.APIKeyEnv
 				}
 			}
-			out = append(out, in)
+			out = append(out, c)
 		}
 	}
 	if ws != nil {
-		add(ws.Settings.Models, "kb")
+		add(ws.Settings.Models, "知识库配置")
 	}
-	add(userModels(), "personal")
-	add(Presets, "preset")
+	add(userModels(), "个人设置（旧写法）")
+	ok := ClaudeBin() != ""
 	for _, a := range []string{"haiku", "sonnet", "opus"} {
-		if !seen[a] {
-			out = append(out, Info{Name: a, From: "claude", API: "claude-cli", Model: a, KeySource: "none"})
+		c := Choice{Name: a, Group: "Claude（本机 claude 命令）", Ready: ok}
+		if !ok {
+			c.Why = "没找到 claude 命令"
 		}
+		out = append(out, c)
 	}
 	return out
 }
 
-// Describe 列出能用的模型：知识库和用户配置的 models、内置预设，以及密钥在不在。
+// Describe 列出服务商、密钥状态和能选的模型。
 func Describe(ws *core.Workspace) string {
-	from := map[string]string{"kb": "知识库 codecairn.yml", "personal": "个人设置", "preset": "内置预设", "claude": "claude 命令"}
-	lines := []string{"模型（distill.model、bench --models 里写名字；Claude 别名 haiku / sonnet / opus 走本机 claude 命令）：", ""}
-	for _, in := range List(ws) {
-		state := ""
-		switch {
-		case in.Error != "":
-			state = "配置有误：" + in.Error
-		case in.API == "claude-cli":
-			if ClaudeBin() == "" {
-				state = "没找到 claude 命令"
-			} else {
-				state = "claude 命令"
-			}
-		case in.KeySource == "none":
+	lines := []string{"服务商（在 codecairn ui 的“模型”页填地址、密钥，从服务商拉模型列表来选）：", ""}
+	for _, d := range Providers() {
+		src, hint := d.KeyState()
+		state := "缺密钥 " + d.KeyEnv
+		switch src {
+		case "none":
 			state = "不需要密钥"
-		case in.KeySource == "env":
-			state = "密钥已设置（环境变量 " + in.KeyEnv + "）"
-		case in.KeySource == "":
-			state = "缺密钥 " + in.KeyEnv + "（在 codecairn ui 的模型页填，或 export）"
-		default:
-			state = "密钥已设置（" + in.KeyEnv + "，存在" + secrets.BackendLabel() + "）"
+		case "env":
+			state = "密钥 " + hint + "（环境变量 " + d.KeyEnv + "）"
+		case "keychain", "file":
+			state = "密钥 " + hint + "（" + d.KeyEnv + "，存在" + secrets.BackendLabel() + "）"
 		}
-		price := "价格未配置，只记 token"
-		if in.Price != (core.ModelPrice{}) {
-			price = fmt.Sprintf("$%g / $%g 每百万输入 / 输出，缓存读 $%g", in.Price.Input, in.Price.Output, in.Price.CacheRead)
+		models := "还没选模型"
+		if len(d.Models) > 0 {
+			models = "模型 " + strings.Join(d.Models, "、")
 		}
-		lines = append(lines, fmt.Sprintf("  %-16s %s · %s %s · %s · %s · 来自%s", in.Name, in.API, in.BaseURL, in.Model, state, price, from[in.From]))
+		lines = append(lines, fmt.Sprintf("  %-12s %s · %s · %s · %s", d.ID, d.API, d.BaseURL, state, models))
+	}
+	lines = append(lines, "", "能选的模型（distill.model、bench --models 里写这个名字）：", "")
+	for _, c := range Choices(ws) {
+		st := "可用"
+		if !c.Ready {
+			st = c.Why
+		}
+		lines = append(lines, fmt.Sprintf("  %-34s %s · %s", c.Name, c.Group, st))
 	}
 	return strings.Join(lines, "\n")
 }

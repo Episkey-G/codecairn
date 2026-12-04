@@ -67,7 +67,7 @@ function side() {
   $("wsRoot").textContent = "\u200e" + (ov.root || "") + "\u200e"; $("wsRoot").title = ov.root || "";
   $("wsMenu").innerHTML = wsl.map(w => `<a data-ws="${esc(w.name)}" class="${w === cur ? "on" : ""}">${esc(w.name)}<small>${esc(w.root)}${wsScope(w)}</small></a>`).join("") || "<a>只有一个知识库</a>";
   const need = es.filter(e => e.fresh === "CHANGED" || e.fresh === "GONE").length;
-  const items2 = [["overview","home","总览",0],["inbox","inbox","待核实",items.length],["entries","book","知识",need],["lint","alert","体检",lint.length],["obs","pulse","可观测性",0],["models","cpu","模型",(S.data.models?.models || []).filter(m => m.key_source === "" && !m.error && isUsed(m.name)).length]];
+  const items2 = [["overview","home","总览",0],["inbox","inbox","待核实",items.length],["entries","book","知识",need],["lint","alert","体检",lint.length],["obs","pulse","可观测性",0],["models","cpu","模型",missingUsed().length]];
   $("nav").innerHTML = items2.map(x => `<a href="#${x[0]}" class="${S.view === x[0] ? "on" : ""}">${ic(x[1])}${x[2]}<span class="cnt ${x[3] ? "hot" : ""}">${x[3] || ""}</span></a>`).join("");
   const packs = {}; es.forEach(e => packs[e.pack] = (packs[e.pack] || 0) + 1);
   $("packs").innerHTML = Object.keys(packs).sort().map(p => `<div class="pack" data-pack="${esc(p)}"><span class="sq" style="background:var(--acc)"></span>${esc(p)}<span class="cnt">${packs[p]}</span></div>`).join("") + `<div class="pack" data-pack=""><span class="sq" style="background:var(--line2)"></span>全部<span class="cnt">${es.length}</span></div>`;
@@ -262,61 +262,98 @@ function obsEff() {
 }
 
 // ---------- 模型 ----------
-// 选沉淀 / 对照 / 评测用的模型，填密钥，加端点，测连通。密钥只进不出：页面只看得到从哪来和末 4 位。
+// 按服务商配置（参考 Cherry Studio、LobeChat）：左边选服务商，右边填地址和密钥、从服务商拉模型列表挑模型。
+// 每一块单独保存。密钥只进不出：页面只看得到从哪来和末 4 位。
 function isUsed(name) { const m = S.data.models || {}; return [m.distill?.model, m.distill?.judge_model, ...(m.bench || [])].includes(name); }
-const FROM = {kb: "知识库配置", personal: "我加的", preset: "内置", claude: "claude 命令"};
-function keyChip(m) {
-  if (m.error) return `<span class="chip c-bad" title="${esc(m.error)}">配置有误</span>`;
-  if (m.api === "claude-cli") return S.data.models.claude ? `<span class="chip">本机登录</span>` : `<span class="chip c-warn">没找到 claude</span>`;
-  if (m.key_source === "none") return `<span class="chip">不需要密钥</span>`;
-  if (m.key_source === "env") return `<span class="chip c-ok" title="环境变量 ${esc(m.key_env)} 优先">环境变量 ${esc(m.key_hint)}</span>`;
-  if (m.key_source) return `<span class="chip c-ok">已保存 ${esc(m.key_hint)}</span>`;
-  return `<span class="chip c-warn">缺密钥</span>`;
+function missingUsed() { return (S.data.models?.choices || []).filter(c => !c.ready && isUsed(c.name)); }
+function provState(p) {
+  if (p.key_source === "none") return p.enabled.length ? [`c-ok`, `${p.enabled.length} 个模型`] : ["", "不需要密钥"];
+  if (!p.key_source) return p.enabled.length ? ["c-warn", "缺密钥"] : ["", "未配置"];
+  return p.enabled.length ? ["c-ok", `${p.enabled.length} 个模型`] : ["c-acc", "有密钥，还没选模型"];
+}
+function price(pr) { return pr && (pr.input || pr.output) ? `$${pr.input} / $${pr.output}` : `<span style="color:var(--mute)">价格未知</span>`; }
+async function call(name, body) {
+  const r = await fetch(`/api/act/${name}${S.ws ? "?ws=" + encodeURIComponent(S.ws) : ""}`, {method: "POST", headers: {"Content-Type": "application/json", "X-Codecairn-Token": TOKEN}, body: JSON.stringify(body)});
+  const j = await r.json().catch(() => ({error: r.statusText}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
 }
 function models() {
-  const M = S.data.models, rw = S.rw, dis = rw ? "" : "disabled";
-  const L = M.models, opt = (cur, empty) => `<option value="">${esc(empty)}</option>` + L.filter(m => !m.error).map(m => `<option value="${esc(m.name)}" ${m.name === cur ? "selected" : ""}>${esc(m.name)}${m.api === "claude-cli" ? "" : " · " + esc(m.model)}</option>`).join("");
-  const d = M.distill, host = u => { try { return new URL(u).host; } catch (e) { return u; } };
-  const missing = L.filter(m => m.key_source === "" && !m.error && isUsed(m.name));
-  top("模型", "· 沉淀和答题评测用哪个模型");
-  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${missing.length ? `${missing.length} 个选中的模型还缺密钥` : "模型"}</h1><p>选择和自加的端点存在 <code>${esc(M.personal)}</code>，密钥存在${esc(M.store)}，都不在知识库里、不进 git。设了同名环境变量时环境变量优先。</p></div></div>
+  const M = S.data.models, rw = S.rw, dis = rw ? "" : "disabled", P = M.providers;
+  if (!S.prov || (S.prov !== "+" && !P.find(p => p.id === S.prov))) S.prov = (P.find(p => p.enabled.length || (p.key_source && p.key_source !== "none")) || P[0]).id;
+  const C = M.choices, groups = [...new Set(C.map(c => c.group))];
+  const opt = (cur, empty) => `<option value="">${esc(empty)}</option>` + groups.map(g => `<optgroup label="${esc(g)}">${C.filter(c => c.group === g).map(c => `<option value="${esc(c.name)}" ${c.name === cur ? "selected" : ""}>${esc(c.name)}${c.ready ? "" : "（" + esc(c.why) + "）"}</option>`).join("")}</optgroup>`).join("")
+    + (cur && !C.find(c => c.name === cur) ? `<option value="${esc(cur)}" selected>${esc(cur)}（找不到）</option>` : "");
+  const d = M.distill, miss = missingUsed();
+  const benchList = C.filter(c => c.ready || M.bench.includes(c.name));
+  top("模型", "· 服务商、密钥，沉淀和评测用哪个模型");
+  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${miss.length ? `${miss.length} 个选中的模型还缺密钥` : "模型"}</h1><p>先在下面选一个服务商，填密钥，再从它的模型列表里挑模型。服务商和选择存在 <code>${esc(M.personal)}</code>，密钥存在${esc(M.store)}，都不在知识库里、不进 git。设了同名环境变量时环境变量优先。</p></div></div>
   ${rw ? "" : `<div class="note" style="margin-top:16px">${ic("alert")}<span>这个页面是只读的：在终端里运行 <code>codecairn ui</code> 打开的页面才能改模型和密钥。</span></div>`}
   ${M.warn ? `<div class="note" style="margin-top:16px">${ic("alert")}<span>${esc(M.warn)}</span></div>` : ""}
-  <div class="card" style="margin-top:20px"><h3>用哪个模型</h3><div class="mform">
+  <div class="card pv" style="margin-top:20px"><div class="pvl">${P.map(p => { const [c, t] = provState(p); return `<button class="pvi ${p.id === S.prov ? "on" : ""}" data-prov="${esc(p.id)}"><b>${esc(p.name)}</b><span class="chip ${c}">${t}</span></button>`; }).join("")}
+    ${rw ? `<button class="pvi add ${S.prov === "+" ? "on" : ""}" data-prov="+">${ic("plus")}<b>添加服务商</b></button>` : ""}</div>
+    <div class="pvd">${S.prov === "+" ? provNew() : provDetail(P.find(p => p.id === S.prov), rw)}</div></div>
+  <div class="card" style="margin-top:20px"><h3>用哪个模型<span class="lg">从上面启用的模型里选</span></h3><div class="mform">
     <label>沉淀：抽候选事实<small>每天从会话里抽，调用多，便宜模型就够${d.kb_model ? `；知识库配置写的是 ${esc(d.kb_model)}` : ""}</small></label><select id="mDistill" ${dis}>${opt(d.personal_model, "跟知识库配置（" + (d.kb_model || "haiku") + "）")}</select>
     <label>沉淀：判断新信息还是冲突<small>要读条目全文找矛盾，可以单独用强一点的模型</small></label><select id="mJudge" ${dis}>${opt(d.personal_judge_model, d.kb_judge_model ? "跟知识库配置（" + d.kb_judge_model + "）" : "和抽取用同一个")}</select>
-    <label>答题评测默认比较<small><code>codecairn bench</code> 不写 --models 时用这些</small></label><div class="mchk">${L.filter(m => !m.error).map(m => `<label><input type="checkbox" class="mBench" value="${esc(m.name)}" ${M.bench.includes(m.name) ? "checked" : ""} ${dis}>${esc(m.name)}</label>`).join("")}</div>
+    <label>答题评测默认比较<small><code>codecairn bench</code> 不写 --models 时用这些</small></label><div class="mchk">${benchList.map(c => `<label title="${esc(c.group)}"><input type="checkbox" class="mBench" value="${esc(c.name)}" ${M.bench.includes(c.name) ? "checked" : ""} ${dis}>${esc(c.name)}</label>`).join("") || `<span style="color:var(--mute)">还没有可用的模型</span>`}</div>
     ${rw ? `<div></div><div><button class="btn pri" data-mact="choose">保存选择</button></div>` : ""}
-  </div></div>
-  <div class="card" style="margin-top:20px"><h3>模型和密钥<span class="lg">${L.length} 个</span></h3><div style="overflow-x:auto"><table class="log wide mtbl"><thead><tr><th>名字</th><th>接口</th><th>密钥</th><th></th></tr></thead><tbody>${L.map(m => `<tr class="ex">
-    <td><b>${esc(m.name)}</b> <span class="chip">${FROM[m.from]}</span>${isUsed(m.name) ? ` <span class="chip c-acc">在用</span>` : ""}</td>
-    <td class="mono">${m.api === "claude-cli" ? "claude -p --model " + esc(m.model) : esc(m.model) + " @ " + esc(host(m.base_url))}${m.price.input ? `<br><small style="color:var(--mute)">$${m.price.input} / $${m.price.output} 每百万输入 / 输出</small>` : ""}</td>
-    <td>${keyChip(m)}${m.key_env ? `<br><small class="mono" style="color:var(--mute)">${esc(m.key_env)}</small>` : ""}</td>
-    <td><div class="mact">${rw && m.key_env && m.key_source !== "env" ? `<input type="password" autocomplete="off" spellcheck="false" placeholder="${m.key_source ? "换一个密钥" : "粘贴密钥"}" data-keyfor="${esc(m.key_env)}"><button class="btn" data-mact="key" data-env="${esc(m.key_env)}">保存</button>` : ""}
-      ${rw && m.key_source && m.key_source !== "env" && m.key_source !== "none" ? `<button class="btn dang" data-act="model-key" data-body="${esc(JSON.stringify({name: m.key_env, delete: true}))}" data-confirm="确定删除？">删密钥</button>` : ""}
-      ${rw && !m.error ? `<button class="btn" data-mact="test" data-name="${esc(m.name)}">测试</button>` : ""}
-      ${rw && m.from === "personal" ? `<button class="btn dang" data-act="model-remove" data-body="${esc(JSON.stringify({name: m.name}))}" data-confirm="确定删除？">删端点</button>` : ""}</div></td></tr>`).join("")}</tbody></table></div>
-    <p class="ro" style="padding:10px 16px 14px;margin:0;color:var(--mute);font-size:12.5px">“测试”会发一个很小的请求（几十个 token）确认地址和密钥对。内置的价格和模型名是写代码时服务商公布的，变了可以加一个同名端点覆盖。</p></div>
-  ${rw ? `<div class="card" style="margin-top:20px"><h3>加一个端点<span class="lg">OpenAI 或 Anthropic 兼容的接口都行：通义、Kimi、智谱、OpenRouter、本地 Ollama…</span></h3><div class="mform">
-    <label>名字<small>小写，在命令里用，比如 qwen</small></label><input id="nName" placeholder="qwen" autocomplete="off">
-    <label>接口格式</label><select id="nApi"><option value="openai">OpenAI 兼容（/chat/completions）</option><option value="anthropic">Anthropic 兼容（/v1/messages）</option></select>
-    <label>地址</label><input id="nBase" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" autocomplete="off">
-    <label>模型名</label><input id="nModel" placeholder="qwen-plus" autocomplete="off">
-    <label>密钥名<small>环境变量名；密钥在上面的表里填</small></label><input id="nKey" placeholder="QWEN_API_KEY" autocomplete="off">
-    <label>价格（美元 / 百万 token）<small>可不填，只影响花费统计</small></label><div class="mchk"><input id="nIn" type="number" step="any" min="0" placeholder="输入"><input id="nOut" type="number" step="any" min="0" placeholder="输出"><input id="nRead" type="number" step="any" min="0" placeholder="缓存读"></div>
-    <label>JSON 模式<small>OpenAI 格式下发 response_format: json_object</small></label><div class="mchk"><label><input type="checkbox" id="nJson">开</label></div>
-    <div></div><div><button class="btn pri" data-mact="save">保存端点</button></div>
-  </div></div>` : ""}</div>`;
-  const nm = $("nName"), nk = $("nKey");
-  if (nm) nm.oninput = () => { if (!nk.dataset.touched) nk.value = nm.value ? nm.value.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_API_KEY" : ""; };
-  if (nk) nk.oninput = () => nk.dataset.touched = "1";
+  </div></div></div>`;
+  const f = $("fq"); if (f) f.oninput = () => { const q = f.value.trim().toLowerCase(); V.querySelectorAll(".fm").forEach(x => x.style.display = !q || x.dataset.id.toLowerCase().includes(q) ? "" : "none"); };
+  const ni = $("npId"); if (ni) ni.oninput = () => { $("npKey").textContent = ni.value ? ni.value.toUpperCase().replace(/-/g, "_") + "_API_KEY" : "…_API_KEY"; };
 }
-function modelAct(b) {
-  const t = b.dataset.mact, num = id => parseFloat($(id).value) || 0;
+function provDetail(p, rw) {
+  const dis = rw ? "" : "disabled", F = (S.fetched || {})[p.id], en = new Set(p.models || []);
+  const key = p.key_source === "none" ? `<span class="chip">不需要密钥</span>`
+    : p.key_source === "env" ? `<span class="chip c-ok">环境变量 ${esc(p.key_hint)}</span> <small style="color:var(--mute)">用的是 <code>${esc(p.key_env)}</code>，要换请改环境变量</small>`
+    : p.key_source ? `<span class="chip c-ok">已保存 ${esc(p.key_hint)}</span>` : `<span class="chip c-warn">还没有密钥</span>`;
+  const canKey = rw && p.key_source !== "none" && p.key_source !== "env";
+  return `<div class="pvh"><div><h2>${esc(p.name)}</h2><small class="mono">${esc(p.id)}${p.site ? ` · <a href="${esc(p.site)}" target="_blank" rel="noopener noreferrer">去拿密钥 ↗</a>` : ""}</small></div>
+    ${rw && !p.builtin ? `<button class="btn dang" data-act="provider-remove" data-body="${esc(JSON.stringify({id: p.id}))}" data-confirm="确定删除？">删除服务商</button>` : ""}</div>
+  <div class="mform">
+    <label>API 密钥<small>只给这个服务商用，存为 <code>${esc(p.key_env || "—")}</code></small></label>
+    <div><div class="mrow">${key}</div>${canKey ? `<div class="mrow"><input id="pKey" type="password" autocomplete="off" spellcheck="false" placeholder="${p.key_source ? "换一个密钥" : "粘贴密钥"}"><button class="btn pri" data-mact="key" data-env="${esc(p.key_env)}">保存</button>${p.key_source ? `<button class="btn dang" data-act="model-key" data-body="${esc(JSON.stringify({name: p.key_env, delete: true}))}" data-confirm="确定删除？">删除</button>` : ""}</div>` : ""}
+      ${rw && p.key_source ? `<div class="mrow"><button class="btn" data-mact="check" data-id="${esc(p.id)}">检查连通</button><small style="color:var(--mute)">拉一次模型列表，不花 token</small></div>` : ""}</div>
+    <label>API 地址<small>${p.builtin ? `默认 <code>${esc(p.default_base_url)}</code>` : "服务商文档里的 base URL"}</small></label>
+    <div><div class="mrow"><select id="pApi" ${dis} style="width:auto;flex:none"><option value="anthropic" ${p.api === "anthropic" ? "selected" : ""}>Anthropic 兼容</option><option value="openai" ${p.api === "openai" ? "selected" : ""}>OpenAI 兼容</option></select><input id="pBase" value="${esc(p.base_url)}" ${dis} autocomplete="off" spellcheck="false"></div>
+      ${rw ? `<div class="mrow"><button class="btn" data-mact="base" data-id="${esc(p.id)}">保存地址</button>${p.overrides ? `<button class="btn" data-mact="reset" data-id="${esc(p.id)}">恢复默认</button>` : ""}<small style="color:var(--mute)">${p.api === "anthropic" ? "请求发到 地址/v1/messages" : "请求发到 地址/chat/completions"}</small></div>` : ""}</div>
+  </div>
+  <div class="pvm"><div class="pvmh"><b>模型</b><span class="lg">${p.enabled.length ? `启用了 ${p.enabled.length} 个` : "还没启用模型"}</span><div class="sp"></div>${rw ? `<button class="btn ${p.enabled.length ? "" : "pri"}" data-mact="fetch" data-id="${esc(p.id)}" ${p.key_source ? "" : "disabled title=\"先填密钥\""}>${ic("refresh")}${F ? "重新获取" : "获取模型列表"}</button>` : ""}</div>
+    ${p.enabled.map(m => `<div class="pmr"><span class="mono">${esc(m.id)}</span>${m.used ? `<span class="chip c-acc">在用</span>` : ""}<div class="sp"></div><small>${price(m.price)}</small>
+      ${rw ? `<button class="btn" data-mact="test" data-name="${esc(p.id + "/" + m.id)}">测试</button><button class="btn dang" data-act="provider-model" data-body="${esc(JSON.stringify({id: p.id, model_id: m.id, delete: true}))}">停用</button>` : ""}</div>`).join("")}
+    ${F && F.error ? `<div class="note" style="margin:10px 0 0">${ic("alert")}<span>${esc(F.error)}</span></div>` : ""}
+    ${F && F.list ? `<div class="fl"><div class="mrow"><input id="fq" placeholder="在 ${F.list.length} 个模型里搜" autocomplete="off" spellcheck="false"></div><div class="flb">${F.list.map(m => `<div class="fm" data-id="${esc(m.id)}"><span class="mono">${esc(m.id)}</span>${m.name ? `<small>${esc(m.name)}</small>` : ""}<div class="sp"></div>${en.has(m.id) ? `<span class="chip c-ok">已启用</span>` : `<button class="btn" data-act="provider-model" data-body="${esc(JSON.stringify({id: p.id, model_id: m.id}))}">${ic("plus")}启用</button>`}</div>`).join("")}</div></div>` : ""}
+    ${rw ? `<div class="mrow" style="margin-top:12px"><input id="pModel" placeholder="手动填模型 ID，比如 ${esc(p.id.startsWith("minimax") ? "MiniMax-M3" : p.id === "deepseek" ? "deepseek-flash" : "模型 ID")}" autocomplete="off" spellcheck="false"><button class="btn" data-mact="addm" data-id="${esc(p.id)}">${ic("plus")}添加</button></div>` : ""}
+    <p style="color:var(--mute);font-size:12.5px;margin:10px 0 0">“测试”会用这个模型发一个很小的请求（几十个 token）。没有价格的模型只记 token 数，不算钱；价格可以在 <code>${esc(S.data.models.personal)}</code> 的 prices 里补。</p></div>`;
+}
+function provNew() {
+  return `<div class="pvh"><div><h2>添加服务商</h2><small>OpenAI 或 Anthropic 兼容的接口都行：智谱、火山方舟、硅基流动、自建的中转……</small></div></div>
+  <div class="mform">
+    <label>ID<small>小写字母、数字和 -，模型会写成 ID/模型</small></label><input id="npId" placeholder="siliconflow" autocomplete="off" spellcheck="false">
+    <label>名字</label><input id="npName" placeholder="硅基流动" autocomplete="off">
+    <label>接口格式</label><select id="npApi"><option value="openai">OpenAI 兼容（/chat/completions）</option><option value="anthropic">Anthropic 兼容（/v1/messages）</option></select>
+    <label>API 地址</label><input id="npBase" placeholder="https://api.siliconflow.cn/v1" autocomplete="off" spellcheck="false">
+    <label>密钥名<small>自动生成，下一步填密钥</small></label><div class="mrow"><code id="npKey">…_API_KEY</code></div>
+    <div></div><div><button class="btn pri" data-mact="newp">添加</button></div>
+  </div>`;
+}
+async function modelAct(b) {
+  const t = b.dataset.mact, id = b.dataset.id;
   if (t === "choose") return act("model-choose", {distill: $("mDistill").value, judge: $("mJudge").value, bench: [...V.querySelectorAll(".mBench:checked")].map(x => x.value)});
-  if (t === "key") { const inp = V.querySelector(`[data-keyfor="${b.dataset.env}"]`), v = inp.value.trim(); if (!v) { toast("先粘贴密钥"); inp.focus(); return; } inp.value = ""; return act("model-key", {name: b.dataset.env, key: v}); }
-  if (t === "test") { toast("正在测试 " + b.dataset.name + "…"); return act("model-test", {name: b.dataset.name}, null, 8000); }
-  if (t === "save") return act("model-save", {name: $("nName").value.trim(), model: {api: $("nApi").value, base_url: $("nBase").value.trim(), model: $("nModel").value.trim(), key_env: $("nKey").value.trim(), json_mode: $("nJson").checked, price_in: num("nIn"), price_out: num("nOut"), price_read: num("nRead")}});
+  if (t === "key") { const inp = $("pKey"), v = inp.value.trim(); if (!v) { toast("先粘贴密钥"); inp.focus(); return; } inp.value = ""; return act("model-key", {name: b.dataset.env, key: v}); }
+  if (t === "check") { toast("正在检查…", 20000); return act("provider-check", {id}, null, 8000); }
+  if (t === "test") { toast("正在测试 " + b.dataset.name + "…", 20000); return act("model-test", {name: b.dataset.name}, null, 8000); }
+  if (t === "base") return act("provider-save", {id, api: $("pApi").value, base_url: $("pBase").value.trim()});
+  if (t === "reset") return act("provider-save", {id, base_url: ""});
+  if (t === "addm") { const v = $("pModel").value.trim(); if (!v) { toast("先填模型 ID"); $("pModel").focus(); return; } return act("provider-model", {id, model_id: v}); }
+  if (t === "newp") { const nid = $("npId").value.trim(); await act("provider-save", {new: true, id: nid, label: $("npName").value.trim(), api: $("npApi").value, base_url: $("npBase").value.trim()}); if (S.data.models.providers.find(p => p.id === nid)) { S.prov = nid; render(); } return; }
+  if (t === "fetch") {
+    b.disabled = true; b.innerHTML = ic("refresh") + "正在获取…";
+    S.fetched = S.fetched || {};
+    try { const j = await call("provider-models", {id}); S.fetched[id] = {list: j.models}; }
+    catch (e) { S.fetched[id] = {error: e.message}; }
+    render();
+  }
 }
 
 // ---------- 渲染、交互 ----------
@@ -351,6 +388,7 @@ document.addEventListener("click", ev => {
   if (t.closest("[data-back]")) { S.det = false; render(); return; }
   for (const k of ["mode", "f", "dtab", "obs", "rf"]) { const b = t.closest(`[data-${k}]`); if (b) { S[k === "f" ? "filter" : k] = b.dataset[k]; if (k === "rf") S.ri = -1; render(); return; } }
   const ri = t.closest("[data-ri]"); if (ri) { S.ri = S.ri === +ri.dataset.ri ? -1 : +ri.dataset.ri; render(); return; }
+  const pv = t.closest("[data-prov]"); if (pv) { S.prov = pv.dataset.prov; render(); return; }
   const p = t.closest("[data-pack]"); if (p) { S.pack = p.dataset.pack; location.hash = "entries"; render(); return; }
 });
 // ⌘K

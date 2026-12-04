@@ -36,8 +36,22 @@ func TestResolve(t *testing.T) {
 	if mc, err := Resolve(ws, "haiku"); err != nil || mc.API != "claude-cli" {
 		t.Fatal(mc, err)
 	}
-	if mc, err := Resolve(ws, "deepseek"); err != nil || mc.API != "anthropic" || mc.APIKeyEnv != "DEEPSEEK_API_KEY" {
+	// 旧名字继续能用
+	if mc, err := Resolve(ws, "deepseek"); err != nil || mc.API != "anthropic" || mc.APIKeyEnv != "DEEPSEEK_API_KEY" || mc.Model != "deepseek-flash" || mc.Price.Input == 0 {
 		t.Fatal(mc, err)
+	}
+	// 服务商/模型：模型不写死；MiniMax 两个站点各用各的密钥
+	if mc, err := Resolve(ws, "minimax-cn/MiniMax-M2.7"); err != nil || mc.Model != "MiniMax-M2.7" || mc.APIKeyEnv != "MINIMAX_CN_API_KEY" || mc.BaseURL != "https://api.minimax.cn/anthropic" {
+		t.Fatal(mc, err)
+	}
+	if mc, _ := Resolve(ws, "minimax/MiniMax-M3"); mc.APIKeyEnv != "MINIMAX_API_KEY" {
+		t.Fatal(mc)
+	}
+	if mc, err := Resolve(ws, "openrouter/anthropic/claude-haiku-5-5"); err != nil || mc.Model != "anthropic/claude-haiku-5-5" {
+		t.Fatal(mc, err)
+	}
+	if _, err := Resolve(ws, "nobody/x"); err == nil {
+		t.Fatal("没有的服务商应报错")
 	}
 	// 只改了 model 的同名覆盖：其余字段沿用预设
 	ws.Settings.Models = map[string]core.ModelConfig{"deepseek": {Model: "deepseek-v4-pro"}, "bad": {API: "openai", BaseURL: "x", APIKey: "sk-1"}}
@@ -53,6 +67,47 @@ func TestResolve(t *testing.T) {
 	t.Setenv("NOKEY_ENV", "")
 	if _, err := FromConfig("x", core.ModelConfig{API: "openai", BaseURL: "http://x", APIKeyEnv: "NOKEY_ENV"}, ""); err == nil {
 		t.Fatal("缺密钥应报错")
+	}
+}
+
+func TestFetchModels(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("CODECAIRN_SECRETS", "file")
+	// Anthropic 格式：GET {base}/v1/models，x-api-key，分页
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/anthropic/v1/models" || r.Header.Get("x-api-key") != "k" {
+			w.WriteHeader(404)
+			return
+		}
+		if r.URL.Query().Get("after_id") == "" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"M-2","display_name":"M 2","type":"model"}],"has_more":true,"last_id":"M-2"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"M-1","type":"model"}],"has_more":false,"last_id":"M-1"}`))
+	}))
+	defer srv.Close()
+	t.Setenv("T_KEY", "k")
+	d := ProviderDef{ID: "t", Provider: core.Provider{Name: "T", API: "anthropic", BaseURL: srv.URL + "/anthropic", KeyEnv: "T_KEY"}}
+	ms, err := FetchModels(context.Background(), d)
+	if err != nil || len(ms) != 2 || ms[0].ID != "M-1" || ms[1].Name != "M 2" {
+		t.Fatal(ms, err)
+	}
+	// OpenAI 格式：GET {base}/models，Bearer
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.Header.Get("authorization") != "Bearer k" {
+			w.WriteHeader(401)
+			return
+		}
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"a"},{"id":"bad id"}]}`))
+	}))
+	defer srv2.Close()
+	d = ProviderDef{ID: "o", Provider: core.Provider{Name: "O", API: "openai", BaseURL: srv2.URL + "/v1", KeyEnv: "T_KEY"}}
+	if ms, err := FetchModels(context.Background(), d); err != nil || len(ms) != 1 {
+		t.Fatal(ms, err)
+	}
+	t.Setenv("T_KEY", "")
+	if _, err := FetchModels(context.Background(), d); err == nil || !strings.Contains(err.Error(), "T_KEY") {
+		t.Fatal("没密钥应报错并说缺哪个", err)
 	}
 }
 

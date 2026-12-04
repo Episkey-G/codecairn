@@ -43,7 +43,7 @@ func TestBenchWithCompatibleModel(t *testing.T) {
 	if !strings.Contains(string(rep), "hook-errors.jsonl") || !strings.Contains(string(rep), "### codecairn #1") {
 		t.Fatal(string(rep))
 	}
-	if r := run(root, false, "--root", root, "models"); !strings.Contains(r.out, "fake") || !strings.Contains(r.out, "密钥已设置") {
+	if r := run(root, false, "--root", root, "models"); !strings.Contains(r.out, "fake") || !strings.Contains(r.out, "知识库配置 · 可用") {
 		t.Fatal(r.out)
 	}
 }

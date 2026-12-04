@@ -94,7 +94,7 @@ codecairn distill                cheap-model extraction of candidate facts into 
                                  Claude via `claude -p`, or DeepSeek / MiniMax / any OpenAI- or Anthropic-compatible API
 codecairn bench --models M1,M2   answer eval: the same questions to several models with the knowledge base's context
                                  (and without, `--baseline`), scored by key points; compares accuracy, tokens and cost
-codecairn models                 models you can use: presets, your own `models:` config, and whether each key is set
+codecairn models                 providers, whether each key is set, and the models you can pick
                                  (keys can also be entered on the ui's 模型 page; stored in the OS keychain)
                                  every call's cost and input/output/cache tokens go to .state/distill-log.jsonl;
                                  `distill.monthly_budget_usd` caps a calendar month (pauses until next month,
@@ -198,13 +198,19 @@ The only runtime requirement is `git`. Hooks run in about 10 ms.
 
 ### Other models: DeepSeek, MiniMax, OpenAI-compatible
 
-Hooks never call a model, so they work the same whichever model your agent runs on (including Claude Code pointed at DeepSeek's or MiniMax's Anthropic-compatible endpoint). Only `distill` and `bench` call a model. Name one in `codecairn.yml`:
+Hooks never call a model, so they work the same whichever model your agent runs on (including Claude Code pointed at DeepSeek's or MiniMax's Anthropic-compatible endpoint). Only `distill` and `bench` call a model.
+
+**Set it up in the page.** `codecairn ui` has a 模型 (Models) page that works like the provider settings in Cherry Studio or LobeChat. Pick a provider on the left (DeepSeek, MiniMax international, MiniMax China, Anthropic, OpenAI, OpenRouter, Kimi, Qwen/DashScope, local Ollama) or add your own OpenAI- or Anthropic-compatible endpoint. Paste that provider's key, press 获取模型列表 (fetch models) to load the provider's own model list (`GET /v1/models`), and enable the models you want. If a provider does not list its models, type the model id. Each provider has its own key, so MiniMax's international and China sites use separate keys (`MINIMAX_API_KEY`, `MINIMAX_CN_API_KEY`), and each part of the page saves on its own. Then choose the models for distill and for `bench` at the bottom. A model is named `provider/model`, for example `deepseek/deepseek-flash` or `minimax-cn/MiniMax-M3`.
+
+Keys go to the macOS Keychain, to the Secret Service keyring on Linux (`secret-tool`), or otherwise to `~/.config/codecairn/credentials` (mode 0600). Providers, enabled models and your choices go to `~/.config/codecairn/models.yml`. Neither is in the knowledge base, so nothing personal lands in git, and a choice made there overrides the knowledge base's `distill.model` for you only. An environment variable with the same name always wins. Like the page's other actions, editing works only when you start `codecairn ui` from your own terminal.
+
+**Or in `codecairn.yml`**, for a choice the whole team shares:
 
 ```yaml
 distill:
-  model: deepseek          # a preset, a name under models:, or a Claude alias (haiku, sonnet) that runs `claude -p`
+  model: deepseek/deepseek-flash   # provider/model, a name under models:, or a Claude alias (haiku, sonnet) that runs `claude -p`
   judge_model: sonnet      # optional: a stronger model only for "is this candidate new or does it conflict"
-models:                    # optional: your own endpoints, or override a preset's fields
+models:                    # optional: a named endpoint, for models not set up on the page
   qwen:
     api: openai            # openai (/chat/completions) or anthropic (/v1/messages)
     base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
@@ -214,14 +220,12 @@ models:                    # optional: your own endpoints, or override a preset'
     price: {input: 0.4, output: 1.2}   # USD per 1M tokens, for cost reports (example numbers: use your provider's)
 ```
 
-**Or do it all in the page.** `codecairn ui` has a 模型 (Models) page: pick the models for distill and for `bench`, paste API keys, add your own endpoint, and press 测试 (Test) to send a tiny request that checks the address and key. Keys go to the macOS Keychain, to the Secret Service keyring on Linux (`secret-tool`), or otherwise to `~/.config/codecairn/credentials` (mode 0600); your model choices and endpoints go to `~/.config/codecairn/models.yml`. Neither is in the knowledge base, so nothing personal lands in git, and a choice made there overrides the knowledge base's `distill.model` for you only. An environment variable with the same name always wins. Like the page's other actions, editing works only when you start `codecairn ui` from your own terminal.
-
-Presets: `deepseek` (deepseek-flash, thinking off), `deepseek-pro`, `minimax` / `minimax-cn` (international / China endpoint), `anthropic-haiku` (direct API), `ollama` (local). Run `codecairn models` to see what is configured and which keys are missing. Preset prices and model ids are what the providers listed when this was written; override them in `models:` if they change. Personal endpoints can also go in `~/.config/codecairn/config.yml` under `models:`, so they stay out of a shared knowledge base.
+Run `codecairn models` to see providers, which keys are missing, and the names you can use. Model prices are only known for a few models (DeepSeek's and Claude Haiku's list prices when this was written); for others, add `prices:` under the provider in `models.yml`, or costs are reported as tokens only. Old names such as `deepseek` or `minimax-cn` still work and mean `deepseek/deepseek-flash` and `minimax-cn/MiniMax-M3`.
 
 **Which model for what.** Measure it on your own knowledge base with `bench`: add a `| # | 类型 | 问题 | 条目 | 要点 |` table to a pack's `evals.md` (see [the example](examples/kb/packs/codecairn/evals.md)), then
 
 ```bash
-codecairn bench --models haiku,deepseek,minimax --baseline --out bench.md   # --judge sonnet adds model-graded scores
+codecairn bench --models haiku,deepseek/deepseek-flash,minimax-cn/MiniMax-M3 --baseline --out bench.md   # --judge sonnet adds model-graded scores
 ```
 
 Each question gets the same context a real session gets (the hook's hint, freshness included, plus the routed entries' text). Question types: `查找` (one entry answers it), `综合` (several entries), `过期` (the entry is marked CHANGED; does the model say to re-verify?), `未覆盖` (the knowledge base has no answer; does the model admit it?). Scores are key-point matches by default (free, reproducible); `--judge` asks a model per key point. Raw results go to `.state/bench/`.

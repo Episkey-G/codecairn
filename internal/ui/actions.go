@@ -49,18 +49,31 @@ type actReq struct {
 	ID   string `json:"id"`
 	File string `json:"file"`
 	// 模型页用
-	Name    string     `json:"name"`
-	Key     string     `json:"key"`
-	Delete  bool       `json:"delete"`
-	Model   *modelForm `json:"model"`
-	Distill string     `json:"distill"`
-	Judge   string     `json:"judge"`
-	Bench   []string   `json:"bench"`
+	Name    string   `json:"name"`
+	Key     string   `json:"key"`
+	Delete  bool     `json:"delete"`
+	Distill string   `json:"distill"`
+	Judge   string   `json:"judge"`
+	Bench   []string `json:"bench"`
+	// 服务商：ID 是服务商 ID
+	Label   string `json:"label"`
+	API     string `json:"api"`
+	BaseURL string `json:"base_url"`
+	ModelID string `json:"model_id"`
+	New     bool   `json:"new"`
 }
 
 type actFn func(ws *core.Workspace, store *core.Store, q actReq) (string, error)
 
 func (s *Server) act(fn actFn) http.HandlerFunc {
+	return s.actData(func(ws *core.Workspace, store *core.Store, q actReq) (any, error) {
+		msg, err := fn(ws, store, q)
+		return map[string]any{"msg": msg}, err
+	})
+}
+
+// actData 是要回数据的操作（比如拉模型列表）：返回的对象并进 {"ok": true, ...}。
+func (s *Server) actData(fn func(ws *core.Workspace, store *core.Store, q actReq) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -76,12 +89,18 @@ func (s *Server) act(fn actFn) http.HandlerFunc {
 			fail(w, err)
 			return
 		}
-		msg, err := fn(ws, store, q)
+		data, err := fn(ws, store, q)
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		writeJSON(w, map[string]any{"ok": true, "msg": msg})
+		out := map[string]any{"ok": true}
+		if m, ok := data.(map[string]any); ok {
+			for k, v := range m {
+				out[k] = v
+			}
+		}
+		writeJSON(w, out)
 	}
 }
 

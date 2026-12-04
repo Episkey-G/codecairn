@@ -10,6 +10,9 @@ import (
 // Personal 是个人的模型设置：~/.config/codecairn/models.yml，由 codecairn ui 的模型页读写，也可以手改。
 // 不在知识库里：自己用哪个模型、加了哪些端点是个人的事，不该随知识库进 git。密钥不在这里（见 internal/secrets）。
 type Personal struct {
+	// Providers 是服务商：内置的（deepseek、minimax…）在这里只记改过的地址和启用的模型；自己加的整份都在这里
+	Providers map[string]Provider `yaml:"providers,omitempty"`
+	// Models 是旧写法：一个名字对应一个完整端点。还认，但模型页不再写
 	Models  map[string]ModelConfig `yaml:"models,omitempty"`
 	Distill struct {
 		Model      string `yaml:"model,omitempty"`

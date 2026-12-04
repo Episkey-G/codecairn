@@ -71,7 +71,7 @@ const usage = `codecairn 命令行。
                                      看定时任务和各知识库最近一次巡检；卸载；立刻跑一次（定时器调用的就是它）
   eval [包…]                         离线路由回放：用各包 evals.md 的题检查不调模型的匹配；有失败时退出码 1
   bench [包…] --models M1,M2 [--baseline] [--judge M] [--out 报告.md] [--workers N]
-                                     答题评测：把各包 evals.md 里的答题题目交给几个模型（haiku、deepseek、minimax，
+                                     答题评测：把各包 evals.md 里的答题题目交给几个模型（haiku，或模型页配的 服务商/模型，
                                      或 codecairn.yml 的 models 里配的），按要点打分，对比效果、token 和花费；
                                      --baseline 另跑一遍不给知识库的；--judge 再请一个模型逐条判要点（会花钱）
   models                             列出能用的模型：内置预设、models 里配的，以及密钥在不在
@@ -465,7 +465,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			}
 		}
 		if len(models) == 0 {
-			return 0, core.Errorf("bench 要用 --models 指定模型，比如 --models haiku,deepseek,minimax（`%s models` 列出能用的）", env.Prog)
+			return 0, core.Errorf("bench 要用 --models 指定模型，比如 --models haiku,deepseek/deepseek-flash（`%s models` 列出能用的）", env.Prog)
 		}
 		qs, err := bench.Load(ws, store, a.pos)
 		if err != nil {

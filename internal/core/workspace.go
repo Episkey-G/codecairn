@@ -73,7 +73,7 @@ type Settings struct {
 		// 条目里 unverifiable 的前提（代码查不到的生产现状、操作步骤）超过这么多天没复核就提醒。0 不提醒
 		UnverifiableDays int `yaml:"unverifiable_days"`
 	} `yaml:"fresh"`
-	// 第三方模型：名字 → 接入方式。distill.model、bench --models 可以写这里的名字、内置预设（deepseek、minimax…）
+	// 第三方模型：名字 → 接入方式。distill.model、bench --models 可以写这里的名字、服务商/模型（deepseek/deepseek-flash，见 llm.Resolve）
 	// 或 Claude 的别名（haiku、sonnet，走本机 claude 命令）。密钥从环境变量或系统钥匙串读（api_key_env 是名字），不写进配置
 	Models map[string]ModelConfig `yaml:"models"`
 	// Triage 是候选卡的自动分诊（见 internal/triage）
@@ -115,12 +115,29 @@ type ModelConfig struct {
 	Price ModelPrice `yaml:"price"`
 }
 
+// Provider 是一个模型服务商：一个接入点（base_url）、一把密钥（api_key_env 指向的环境变量或钥匙串条目），
+// 和从它那里挑出来要用的模型。模型用 “服务商/模型” 来指，比如 deepseek/deepseek-flash。
+type Provider struct {
+	Name    string `yaml:"name,omitempty" json:"name"`
+	API     string `yaml:"api,omitempty" json:"api"`
+	BaseURL string `yaml:"base_url,omitempty" json:"base_url"`
+	// KeyEnv 是这个服务商的密钥名，每个服务商一把，互不共用
+	KeyEnv string `yaml:"api_key_env,omitempty" json:"key_env"`
+	// Models 是启用的模型 ID（从服务商的模型列表里挑，或手填）
+	Models   []string `yaml:"models,omitempty" json:"models"`
+	JSONMode bool     `yaml:"json_mode,omitempty" json:"json_mode"`
+	// Extra 原样并进请求体
+	Extra map[string]any `yaml:"extra,omitempty" json:"-"`
+	// Prices 按模型 ID 写价格（美元 / 百万 token），只影响花费统计
+	Prices map[string]ModelPrice `yaml:"prices,omitempty" json:"-"`
+}
+
 // ModelPrice 是每百万 token 的美元价格。
 type ModelPrice struct {
-	Input      float64 `yaml:"input"`
-	Output     float64 `yaml:"output"`
-	CacheRead  float64 `yaml:"cache_read"`
-	CacheWrite float64 `yaml:"cache_write"`
+	Input      float64 `yaml:"input" json:"input"`
+	Output     float64 `yaml:"output" json:"output"`
+	CacheRead  float64 `yaml:"cache_read" json:"cache_read"`
+	CacheWrite float64 `yaml:"cache_write" json:"cache_write"`
 }
 
 // DefaultSettings 返回默认配置。

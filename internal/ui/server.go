@@ -130,6 +130,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/models", s.models)
 	mux.HandleFunc("/api/events", s.events)
 	mux.HandleFunc("/api/session", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, map[string]bool{"writable": s.Token != ""}) })
+	mux.HandleFunc("/api/act/provider-models", s.actData(func(ws *core.Workspace, _ *core.Store, q actReq) (any, error) { return s.fetchModels(ws, q) }))
 	for name, fn := range s.actions() {
 		mux.HandleFunc("/api/act/"+name, s.act(fn))
 	}
