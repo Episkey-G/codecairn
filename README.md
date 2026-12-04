@@ -197,6 +197,17 @@ codecairn schedule uninstall              # removes the timer, its log and its r
 
 It covers every knowledge base in `~/.config/codecairn/config.yml` (knowledge bases you register later are picked up automatically), or only one with `codecairn --root <dir> schedule install`. You get a desktop notification (macOS) only when an entry needs re-checking or lint finds an error; results land in each knowledge base's `.state/` (`last-check.txt`, `schedule-last.json`, `schedule.log`). With [terminal-notifier](https://github.com/julienXX/terminal-notifier) installed (`brew install terminal-notifier`), clicking a notification opens `codecairn ui` in Terminal on the matching page (entries to re-check, new candidates, lint); without it notifications still arrive but clicking does nothing. Add `--distill` to also extract candidate facts from new sessions every day: that calls `claude -p` (model and per-call cap from `distill:` in `codecairn.yml`), which uses your subscription quota or is billed per token on an API account.
 
+With `--distill`, the daily run also re-verifies entries whose code changed (`reverify.auto: true`), most-used first, up to `reverify.max_items` (10) per run, before deciding whether to notify you:
+
+| | What happens | Cost |
+|---|---|---|
+| the entry still holds after the change | quotes from the remote main branch are checked verbatim; if the entry's identifiers changed (CHANGED), a second prompt that sees only the diff and the quotes must agree; then the entry is re-stamped (`verified_by: agent`) | one or two calls |
+| a sentence is now wrong and the code shows the right one | only that sentence is replaced: it must appear exactly once in the entry, the quotes must check out, and an independent check must agree for each edit | two calls or more |
+| the model can't tell, the change needs a rewrite, or the evidence is elsewhere | left for you, and not asked again until the code changes again | one call |
+| stale and unused for `fresh.dormant_days` (90) | dormant: no notification, no tokens, never deleted; it wakes up the next time a hint uses it | 0 tokens |
+
+Each write is its own commit (entry + `log.md`); `codecairn reverify undo <commit>` reverts it. Run `codecairn reverify --dry-run` to see what it would do, or `codecairn reverify <id>` for one entry. The notification then lists only what is left for you.
+
 Between daily runs, a session-start hook (async, so it never delays the session) re-checks only the entries anchored to the current project's repositories, fetching each repository at most once per 30 minutes. When a hint then says an entry's code changed, it also says how to re-verify it (`codecairn check <id>`, then `codecairn stamp <id> --note`), so the agent fixes the one entry it is about to use and the next session gets it fresh. Every new entry and verification is appended to `log.md` in the knowledge base, which lives in git, so a team sees who verified what and why.
 
 The only runtime requirement is `git`. Hooks run in about 10 ms.

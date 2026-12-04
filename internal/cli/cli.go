@@ -84,6 +84,9 @@ const usage = `codecairn 命令行。
   triage [--dry-run] [--limit N] | triage undo <提交号>
                                      候选卡自动分诊：对照代码核实，能判定的直接并入条目或归档（进 git、可撤回），
                                      只把代码查不到的留给人；--dry-run 只看会怎么处理（仍会调模型）
+  reverify [<id>…] [--dry-run] [--limit N] | reverify undo <提交号>
+                                     复核过期条目（CHANGED、TOUCHED）：对照代码改动判断，还成立就刷新核实点，
+                                     不成立就按代码改正（逐字引用核对 + 独立复核，进 git、可撤回），判断不了的留给人
   report [起始日期]                   各会话对知识包的使用和沉淀统计
   hook <prompt|tool|stop|instructions|session> [--agent claude]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
@@ -568,6 +571,41 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			return 0, err
 		}
 		env.out(triage.Format(sum, t.DryRun))
+		return 0, nil
+
+	case "reverify":
+		a, err := parse(rest, []string{"dry-run"}, []string{"limit"})
+		if err != nil {
+			return 0, err
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		if len(a.pos) == 2 && a.pos[0] == "undo" {
+			r, err := triage.UndoReverify(ws, a.pos[1])
+			if err != nil {
+				return 0, err
+			}
+			env.out(fmt.Sprintf("已撤回对 %s 的自动复核（%s）。下次巡检它会重新显示为需要复核", r.ID, r.Action))
+			return 0, nil
+		}
+		if v := a.vals["limit"]; v != "" {
+			if _, err := fmt.Sscanf(v, "%d", &ws.Settings.Reverify.MaxItems); err != nil {
+				return 0, core.Errorf("--limit 要是整数")
+			}
+			ws.Settings.Triage.MaxUSDPerRun = 0
+		}
+		if distill.ClaudeBin() == "" {
+			return 0, core.Errorf("reverify：找不到 claude 命令")
+		}
+		t := triage.New(ws, store, nil)
+		t.DryRun = a.bools["dry-run"]
+		sum, err := t.Reverify(a.pos, env.out)
+		if err != nil {
+			return 0, err
+		}
+		env.out(triage.FormatReverify(sum, t.DryRun))
 		return 0, nil
 
 	case "distill":

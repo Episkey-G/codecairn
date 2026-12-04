@@ -35,13 +35,14 @@ const LockTTL = time.Hour
 
 // Last 是一个知识库最近一次定时巡检的结果，写在它的 state/schedule-last.json。
 type Last struct {
-	At      string `json:"at"`
-	OK      bool   `json:"ok"`
-	Check   string `json:"check,omitempty"`
-	Lint    string `json:"lint,omitempty"`
-	Distill string `json:"distill,omitempty"`
-	Triage  string `json:"triage,omitempty"`
-	Error   string `json:"error,omitempty"`
+	At       string `json:"at"`
+	OK       bool   `json:"ok"`
+	Check    string `json:"check,omitempty"`
+	Lint     string `json:"lint,omitempty"`
+	Distill  string `json:"distill,omitempty"`
+	Triage   string `json:"triage,omitempty"`
+	Reverify string `json:"reverify,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // LoadLast 读一个知识库最近一次定时巡检的结果；没有时返回 nil。
@@ -80,7 +81,9 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 	last := &Last{At: time.Now().Format(time.RFC3339), OK: true}
 	var errs []string
 
-	report, _, err := fresh.CheckAll(ws, store, true, true, prog)
+	// 会自动复核时，“需要复核”的通知等复核完再弹，只提醒剩下要人看的
+	reverify := withDistill && ws.Settings.Reverify.Auto
+	report, _, err := fresh.CheckAll(ws, store, true, !reverify, prog)
 	if err != nil {
 		errs = append(errs, "check："+err.Error())
 	} else {
@@ -122,7 +125,19 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 					out(last.Triage)
 				}
 			}
+			if reverify {
+				sum, err := triage.New(ws, store, nil).Reverify(nil, out)
+				if err != nil {
+					errs = append(errs, "reverify："+err.Error())
+				} else {
+					last.Reverify = strings.SplitN(triage.FormatReverify(sum, false), "\n", 2)[0]
+					out(last.Reverify)
+				}
+			}
 		}
+	}
+	if reverify {
+		fresh.NotifyStale(ws, prog)
 	}
 
 	if len(errs) > 0 {
@@ -164,4 +179,27 @@ func lock(path string) (release func(), held bool) {
 		_ = os.Remove(path)
 	}
 	return func() {}, true
+}
+
+// CatchUpSlack 是判断“到点了没有”“今天跑过没有”时的容差：定时器可能比设定时间早几秒触发。
+const CatchUpSlack = 2 * time.Minute
+
+// Due 判断开机或登录时要不要补跑今天这一次：今天的 at 已经过了，安装早于这个时间，且 lastAt 早于这个时间
+// （lastAt 为空表示没跑过）。只补今天的，不补前几天的；返回不补的原因。
+func Due(at, installedAt, lastAt string, now time.Time) (bool, string) {
+	hh, mm, err := ParseAt(at)
+	if err != nil {
+		return false, "安装记录里的时间不对：" + at
+	}
+	slot := time.Date(now.Year(), now.Month(), now.Day(), hh, mm, 0, 0, now.Location()).Add(-CatchUpSlack)
+	if now.Before(slot) {
+		return false, fmt.Sprintf("还没到今天的 %s", at)
+	}
+	if t, err := time.Parse(time.RFC3339, installedAt); err == nil && !t.Before(slot) {
+		return false, fmt.Sprintf("今天 %s 之后才安装，从明天开始", at)
+	}
+	if t, err := time.Parse(time.RFC3339, lastAt); err == nil && !t.Before(slot) {
+		return false, fmt.Sprintf("今天 %s 之后已经跑过", at)
+	}
+	return true, ""
 }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/fresh"
@@ -16,7 +17,7 @@ var Sys = schedule.Default
 
 func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 	if len(rest) == 0 {
-		return 0, core.Errorf("用法：schedule install [--time HH:MM] [--distill] [--scheduler …] | status | uninstall | run [--distill]")
+		return 0, core.Errorf("用法：schedule install [--time HH:MM] [--distill] [--scheduler …] | status | uninstall | run [--distill] [--catch-up]")
 	}
 	sub, rest := rest[0], rest[1:]
 	sys := Sys()
@@ -112,7 +113,7 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 				continue
 			}
 			env.out(fmt.Sprintf("  %s  %s：%s", t.Name, core.Display(t.Root), last.At))
-			for _, s := range []string{last.Check, last.Lint, last.Distill} {
+			for _, s := range []string{last.Check, last.Lint, last.Distill, last.Triage, last.Reverify} {
 				if s != "" {
 					env.out("    " + s)
 				}
@@ -139,7 +140,7 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 		return 0, nil
 
 	case "run":
-		a, err := parse(rest, []string{"distill"}, nil)
+		a, err := parse(rest, []string{"distill", "catch-up"}, nil)
 		if err != nil {
 			return 0, err
 		}
@@ -154,9 +155,30 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 		if len(targets) == 0 {
 			return 0, core.Errorf("还没有登记知识库：先运行 `%s root <知识库目录>`", env.Prog)
 		}
+		// --catch-up：定时器到点、开机或登录时都会这样调用；今天已经跑过的库不再跑，还没到点也不跑。
+		var cfg *schedule.Config
+		if a.bools["catch-up"] {
+			if cfg = sys.Load(); cfg == nil {
+				env.out("没有安装记录，不知道每天几点跑：跳过")
+				return 0, nil
+			}
+		}
 		failed := 0
 		for _, t := range targets {
-			env.out(fmt.Sprintf("== %s  %s", t.Name, core.Display(t.Root)))
+			stamp := time.Now().Format("2006-01-02 15:04")
+			if cfg != nil {
+				lastAt := ""
+				if ws, err := core.NewWorkspace(t.Root, nil); err == nil {
+					if l := schedule.LoadLast(ws); l != nil {
+						lastAt = l.At
+					}
+				}
+				if ok, why := schedule.Due(cfg.At, cfg.InstalledAt, lastAt, time.Now()); !ok {
+					env.out(fmt.Sprintf("%s %s：%s，跳过", stamp, t.Name, why))
+					continue
+				}
+			}
+			env.out(fmt.Sprintf("== %s %s  %s", stamp, t.Name, core.Display(t.Root)))
 			last, err := schedule.RunOne(t.Root, a.bools["distill"], env.Prog, env.out)
 			if err != nil {
 				env.out("  " + err.Error())
