@@ -272,6 +272,18 @@ func TestTriageArchiveNeedsConfirmedContradictionAndMergedCode(t *testing.T) {
 	f.claimCheck = "contradicts"
 	local := ws.Repos["svc"]
 	tk.Sh(t, local, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "wip")
+	tk.WriteFile(t, filepath.Join(local, "other.go"), "package other\n") // 和引用无关的本地改动不算
+	tk.Sh(t, local, "git", "add", "other.go")
+	tk.Sh(t, local, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "unrelated")
+	sum, _ = triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("archive") != 1 {
+		t.Fatalf("unrelated local commits should not block the archive: %+v", sum.Actions)
+	}
+	tk.WriteFile(t, filepath.Join(dir, "c.md"), card(now, item("网关 172 是降级", "gw", "补充", "high", "")))
+	f.verify["网关 172 是降级"] = refuted
+	tk.WriteFile(t, filepath.Join(local, "app", "handler.go"), handler+"\n// wip\n")
+	tk.Sh(t, local, "git", "add", "app/handler.go")
+	tk.Sh(t, local, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "wip on handler")
 	sum, _ = triage.New(ws, st, f.ask).Run(nil)
 	if sum.Count("archive") != 0 || !strings.Contains(sum.Actions[0].Reason, "还没合进主分支") {
 		t.Fatalf("unmerged local work should go to a human: %+v", sum.Actions)

@@ -482,7 +482,7 @@ func (t *Triager) verify(it Item) (Action, float64) {
 	switch {
 	case v.Verdict == "refuted":
 		// 归档也要稳：候选可能说的是还没合进主分支的本地改动；独立复核要确认代码确实和候选矛盾
-		if n := unmerged(repos); n != "" {
+		if n := unmerged(good, repos); n != "" {
 			return human("代码主分支不支持，但 "+n+" 本地有还没合进主分支的提交，候选可能说的是这些改动", v), cost
 		}
 		ans, c2 := t.recheckClaim(it.Claim, good, repos)
@@ -557,17 +557,28 @@ func (t *Triager) recheckClaim(claim string, quotes []Quote, repos map[string]st
 	return ans, cost
 }
 
-// unmerged 返回本地 HEAD 上有、远端主分支上没有提交的仓库名（逗号分隔）；都没有返回空。
-func unmerged(repos map[string]string) string {
-	var out []string
-	for n, dir := range repos {
+// unmerged 返回这样的仓库（逗号分隔）：引用的文件在本地有远端主分支上没有的提交，或有未提交的改动。
+// 只看引用到的文件：仓库别处的本地改动和这条候选无关。都没有返回空。
+func unmerged(quotes []Quote, repos map[string]string) string {
+	set := map[string]bool{}
+	for _, q := range quotes {
+		dir, ok := repos[q.Repo]
+		if !ok {
+			continue
+		}
 		ref := gitx.DefaultBranch(dir)
 		if ref == "" {
 			continue
 		}
-		if c := strings.TrimSpace(gitx.Run(dir, "rev-list", "--count", ref+"..HEAD").Stdout); c != "" && c != "0" {
-			out = append(out, n)
+		ahead := strings.TrimSpace(gitx.Run(dir, "rev-list", "--count", ref+"..HEAD", "--", q.Path).Stdout)
+		dirty := strings.TrimSpace(gitx.Run(dir, "status", "--porcelain", "--", q.Path).Stdout)
+		if (ahead != "" && ahead != "0") || dirty != "" {
+			set[q.Repo] = true
 		}
+	}
+	out := make([]string, 0, len(set))
+	for n := range set {
+		out = append(out, n)
 	}
 	sort.Strings(out)
 	return strings.Join(out, "、")
