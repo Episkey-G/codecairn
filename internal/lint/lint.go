@@ -60,8 +60,29 @@ func Run(ws *core.Workspace, store *core.Store) ([]Finding, error) {
 			add(Error, id, "id 在 %s 几个包里重复：check、stamp 按 id 找条目时会报错", strings.Join(ps, "、"))
 		}
 	}
+	// 改名留下的旧 id：不能和现有 id 撞，也不能两条都认领同一个旧名，否则旧 id 解析不出唯一的条目
+	aliasOf := map[string][]string{}
+	for _, e := range entries {
+		for _, al := range e.Aliases() {
+			aliasOf[al] = append(aliasOf[al], e.Pack+"/"+e.ID)
+		}
+	}
+	for _, al := range sortedKeys(aliasOf) {
+		owners := aliasOf[al]
+		if ps, ok := ids[al]; ok {
+			add(Error, owners[0], "aliases 里的旧名 %s 和 %s/%s 撞了：按 id 找条目会找到那条，旧名失效", al, ps[0], al)
+		} else if len(owners) > 1 {
+			add(Error, al, "旧名 %s 被 %s 同时认领：按旧 id 找条目时分不清是哪条", al, strings.Join(owners, "、"))
+		}
+	}
 	for _, e := range entries {
 		where := e.Pack + "/" + e.ID
+		for _, p := range ws.NamingProblems(e.Pack, e.ID) {
+			add(Warn, where, "命名：%s（改名用 codecairn mv，旧 id 会留作别名）", p)
+		}
+		if e.Name() == "" && ws.NamingOn(e.Pack) {
+			add(Warn, where, "没有 name（短名）：列表和搜索里只能显示长 title")
+		}
 		for _, a := range e.Anchors {
 			if _, ok := ws.Repos[a.Repo]; !ok {
 				add(Error, where, "anchors 里的仓库 %s 没在仓库登记里（%s）：check 对它永远是 UNKNOWN", a.Repo, ws.Settings.ReposFile)

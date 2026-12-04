@@ -105,6 +105,8 @@ type Settings struct {
 	} `yaml:"triage"`
 	// 知识库的变更日志（进 git、只追加）：新建条目、核实结论都记一行，人能直接读、能 grep
 	LogFile string `yaml:"log_file"`
+	// Naming 是条目命名规范（见 naming.go 和 spec/ENTRY-FORMAT.md 的“命名”一节）
+	Naming Naming `yaml:"naming"`
 }
 
 // ModelConfig 是一个模型的接入方式。
@@ -170,6 +172,7 @@ func DefaultSettings() Settings {
 	s.Triage.Auto, s.Triage.Model, s.Triage.BudgetPerCall = true, "haiku", "0.3"
 	s.Triage.MaxItems, s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 20, 1.0, 14
 	s.Triage.Runtime, s.Triage.RuntimeDays = "merge", 30
+	s.Naming.MaxLen = 32
 	return s
 }
 

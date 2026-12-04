@@ -37,7 +37,7 @@ func TestLoadRouteRebuildsWhenStale(t *testing.T) {
 		t.Fatal("刚生成的路由表不该算旧")
 	}
 	// 手改条目加一个触发词（模拟 git pull 或编辑器改了文件）
-	p := filepath.Join(root, "packs", "codecairn", "references", "tune-routing.md")
+	p := filepath.Join(root, "packs", "codecairn", "references", "cc-route-tuning.md")
 	data, _ := os.ReadFile(p)
 	testkit.WriteFile(t, p, strings.Replace(string(data), "最低分阈值,", "最低分阈值, 新触发词甲,", 1))
 	past := time.Now().Add(-10 * time.Second)

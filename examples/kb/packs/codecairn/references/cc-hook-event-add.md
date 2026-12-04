@@ -1,4 +1,5 @@
 ---
+name: 新增 hook 事件
 title: 加一个新的 hook 事件，或接一个新的 Agent（Codex、Cursor）
 type: sop
 kind: change
@@ -26,7 +27,7 @@ anchors:
 ## 要改的地方（按顺序）
 
 1. **解析输入**：`internal/agent/agent.go` 的 `Claude.Parse` 加一个 `kind` 分支，把这个 Agent 的输入统一成 `Event`（`Text` 给文本匹配用，`Files` 给路径匹配用）。新 Agent：写一个实现 `Adapter`（`Parse`、`Emit`）的类型，在 `Get` 里按名字返回。
-2. **处理函数**：`internal/hooks/hooks.go` 写 `onXxx(ws, ev) string`，加进 `handlers`。守住 hook-hot-path 里的约束：不跑 git、出错放行、按字符预算。
+2. **处理函数**：`internal/hooks/hooks.go` 写 `onXxx(ws, ev) string`，加进 `handlers`。守住 cc-hook-hot-path 里的约束：不跑 git、出错放行、按字符预算。
 3. **输出格式**：要往上下文里注入时，`Claude.Emit` 的 `eventNames` 里加上这个事件对应的 `hookEventName`。
 4. **配置片段**：`agent.HooksConfig` 加上新事件，`codecairn hooks --print` 才会打出来。
 5. **CLI**：`internal/cli/cli.go` 里 `hook` 子命令把新名字传给 `hooks.Run`（目前不校验名字，`handlers` 里没有的会被忽略）。

@@ -40,7 +40,12 @@ type claimView struct {
 type entryView struct {
 	ID         string       `json:"id"`
 	Pack       string       `json:"pack"`
+	Name       string       `json:"name"`
 	Title      string       `json:"title"`
+	Subject    string       `json:"subject"`
+	SubjectKey string       `json:"subject_key"`
+	Aliases    []string     `json:"aliases"`
+	Naming     []string     `json:"naming"`
 	Type       string       `json:"type"`
 	Kind       string       `json:"kind"`
 	Status     string       `json:"status"`
@@ -81,7 +86,15 @@ func entryViews(ws *core.Workspace, store *core.Store, withBody bool) ([]entryVi
 		v := entryView{ID: e.ID, Pack: e.Pack, Title: e.Title(), Type: meta(e, "type"), Kind: meta(e, "kind"),
 			Status: meta(e, "status"), VerifiedAt: meta(e, "verified_at"), VerifiedBy: meta(e, "verified_by"),
 			Scope: meta(e, "scope"), Path: core.Display(e.Path), Triggers: e.Triggers(), Fresh: "UNKNOWN",
-			Hinted: stats[e.ID].Hinted, Followed: stats[e.ID].Followed}
+			Hinted: stats[e.ID].Hinted, Followed: stats[e.ID].Followed, Name: e.Name(), Aliases: e.Aliases(),
+			Naming: ws.NamingProblems(e.Pack, e.ID)}
+		v.SubjectKey, v.Subject = ws.Subject(e.Pack, e.ID)
+		if v.Aliases == nil {
+			v.Aliases = []string{}
+		}
+		if v.Naming == nil {
+			v.Naming = []string{}
+		}
 		if v.Triggers == nil {
 			v.Triggers = []string{}
 		}
@@ -116,6 +129,9 @@ func entryViews(ws *core.Workspace, store *core.Store, withBody bool) ([]entryVi
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Pack != out[j].Pack {
 			return out[i].Pack < out[j].Pack
+		}
+		if out[i].SubjectKey != out[j].SubjectKey {
+			return out[i].SubjectKey < out[j].SubjectKey
 		}
 		return out[i].ID < out[j].ID
 	})
@@ -239,10 +255,17 @@ func strs(v any) []string {
 	return out
 }
 
+// routeEvents 读路由日志；改过名的条目，旧 id 记的提示和打开算到新 id 上。
 func routeEvents(ws *core.Workspace) []report.Event {
 	var evs []report.Event
+	all, _ := (&core.Store{WS: ws}).Entries("", false)
+	resolve := core.Resolve(all)
 	eachJSON(ws.State("route-log.jsonl"), func(d map[string]any) {
-		evs = append(evs, report.Event{Time: str(d, "time"), Kind: str(d, "event"), SessionID: str(d, "session_id"), IDs: strs(d["ids"])})
+		ids := strs(d["ids"])
+		for i, id := range ids {
+			ids[i] = resolve(id)
+		}
+		evs = append(evs, report.Event{Time: str(d, "time"), Kind: str(d, "event"), SessionID: str(d, "session_id"), IDs: ids})
 	})
 	return evs
 }

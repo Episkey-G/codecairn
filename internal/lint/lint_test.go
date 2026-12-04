@@ -103,3 +103,29 @@ func TestPackWithoutSkill(t *testing.T) {
 	}
 	_ = core.ConfigName
 }
+
+func TestNamingAndAliases(t *testing.T) {
+	cfg := "naming:\n  packs:\n    demo:\n      prefix: dm\n"
+	root := testkit.MakeKB(t, t.TempDir(), nil, map[testkit.PackKey]string{
+		{Pack: "demo", ID: "dm-good"}:  "---\nname: 好\ntitle: 好\ntype: ref\nkind: fact\ntriggers: [x]\naliases: [old-a, dm-other]\n---\n",
+		{Pack: "demo", ID: "dm-other"}: "---\nname: 另\ntitle: 另\ntype: ref\nkind: fact\ntriggers: [y]\naliases: [old-a]\n---\n",
+		{Pack: "demo", ID: "messy"}:    "---\ntitle: 乱\ntype: ref\nkind: fact\ntriggers: [z]\n---\n",
+	}, cfg)
+	ws, store := testkit.Open(t, root)
+	if _, err := index.WriteIndexes(store); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := Run(ws, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := ""
+	for _, f := range fs {
+		all += f.String() + "\n"
+	}
+	for _, want := range []string{"错误 old-a：旧名 old-a 被", "错误 demo/dm-good：aliases 里的旧名 dm-other 和", "提醒 demo/messy：命名：id 要以本包的前缀 dm- 开头", "提醒 demo/messy：没有 name"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("缺少 %q：\n%s", want, all)
+		}
+	}
+}

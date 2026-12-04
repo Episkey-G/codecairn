@@ -6,6 +6,7 @@ const V = $("view"), T = $("top");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const ic = (n, c = "i") => `<svg class="${c}"><use href="#i-${n}"/></svg>`;
 const FL = {FRESH:"一致", TOUCHED:"有改动", CHANGED:"需复核", GONE:"文件没了", UNKNOWN:"未知"};
+const KIND = {op:"操作", troubleshoot:"排障", change:"改动配方", pitfall:"坑", flow:"链路", service:"服务", data:"数据", fact:"现状"};
 const FCHIP = {FRESH:"c-ok", TOUCHED:"c-acc", CHANGED:"c-bad", GONE:"c-bad", UNKNOWN:"c-warn"};
 const dcls = f => "d-" + (f === "GONE" ? "CHANGED" : f || "UNKNOWN");
 
@@ -125,22 +126,35 @@ function md(src) {
 }
 const dirOf = p => p.replace(/\*\*.*$/, "").replace(/[^/]*$/, "") || p;
 function list(items, key, row) { return items.map(x => `<div class="it ${S.sel[key] === x.id ? "on" : ""}" tabindex="0" data-sel="${key}:${esc(x.id)}">${row(x)}</div>`).join(""); }
+const hay = e => [e.id, e.name, e.title, e.pack, e.subject, ...(e.aliases || []), ...(e.triggers || [])].join(" ").toLowerCase();
 function filtered() {
-  return S.data.es.filter(e => (!S.pack || e.pack === S.pack) && (S.filter === "all" || (S.filter === "review" ? ["CHANGED","GONE"].includes(e.fresh) || e.status === "draft" : ["FRESH","TOUCHED"].includes(e.fresh))));
+  const q = (S.q || "").trim().toLowerCase();
+  return S.data.es.filter(e => (!S.pack || e.pack === S.pack) && (!q || q.split(/\s+/).every(w => hay(e).includes(w))) && (S.filter === "all" || (S.filter === "review" ? ["CHANGED","GONE"].includes(e.fresh) || e.status === "draft" : ["FRESH","TOUCHED"].includes(e.fresh))));
 }
 function entries() {
+  const typing = document.activeElement && document.activeElement.id === "eq";
   const L = filtered();
   top("知识", `· ${L.length} 条`, seg("mode", [["list","列表"],["code","按代码"]], S.mode) + seg("f", [["all","全部"],["review","要处理"],["ok","正常"]], S.filter));
   const d = L.find(e => e.id === S.sel.entries) || L[0];
-  const row = e => `<span class="dot ${dcls(e.fresh)}"></span><div><div class="tt">${esc(e.title)}</div><div class="mt"><span class="mono">${esc(e.id)}</span><span>${e.status === "draft" ? "草稿" : e.verified_at ? "核实于 " + esc(e.verified_at) : ""}</span></div></div>`;
+  const row = e => `<span class="dot ${dcls(e.fresh)}"></span><div><div class="tt">${esc(e.name || e.title)}</div><div class="mt"><span class="mono">${esc(e.id)}</span>${e.kind ? `<span>${esc(KIND[e.kind] || e.kind)}</span>` : ""}<span>${e.status === "draft" ? "草稿" : e.verified_at ? "核实于 " + esc(e.verified_at) : ""}</span></div></div>`;
   let left;
   if (S.mode === "code") {
     const tree = {};
     L.forEach(e => e.anchors.forEach(a => a.paths.forEach(p => { const k = `${a.repo}:${dirOf(p)}`; (tree[k] = tree[k] || new Set()).add(e); })));
     const keys = Object.keys(tree).sort();
     left = keys.map(k => { const [repo, dir] = k.split(":"); return `<div class="tree"><div class="tp">${ic("folder")}<code>${esc(repo)}/${esc(dir)}</code><span class="cnt">${tree[k].size}</span></div>${[...tree[k]].map(e => `<div class="it sub ${S.sel.entries === e.id ? "on" : ""}" tabindex="0" data-sel="entries:${esc(e.id)}"><span class="dot ${dcls(e.fresh)}"></span><div class="tt">${esc(e.title)}</div></div>`).join("")}</div>`; }).join("") || `<div class="empty">没有锚定代码的条目</div>`;
-  } else left = `<div class="group"><span>${esc(S.pack || "全部包")}</span><span>${L.length}</span></div>${list(L, "entries", row)}`;
-  V.innerHTML = `<div class="panes ${S.det ? "det" : ""}"><div class="lp">${left}</div><div class="dp">${d ? entryDetail(d) : `<div class="empty">没有条目</div>`}</div></div>`;
+  } else {
+    // 按 包 → 对象 分组：对象来自 id 的第二段和 codecairn.yml 里的 naming 词表
+    const groups = [];
+    L.forEach(e => { const k = e.pack + "\u0000" + e.subject_key; let g = groups.find(x => x.k === k); if (!g) groups.push(g = {k, pack: e.pack, label: e.subject || e.subject_key, items: []}); g.items.push(e); });
+    const packs = new Set(L.map(e => e.pack));
+    left = groups.map(g => `<div class="group"><span>${packs.size > 1 && !S.pack ? `<span style="color:var(--mute)">${esc(g.pack)} · </span>` : ""}${esc(g.label)}</span><span>${g.items.length}</span></div>${list(g.items, "entries", row)}`).join("") || `<div class="empty">没有条目</div>`;
+  }
+  const search = `<div class="esrch">${ic("search")}<input id="eq" type="search" placeholder="搜 id、短名、标题、旧名、触发词" value="${esc(S.q || "")}" autocomplete="off"></div>`;
+  V.innerHTML = `<div class="panes ${S.det ? "det" : ""}"><div class="lp">${search}${left}</div><div class="dp">${d ? entryDetail(d) : `<div class="empty">没有条目</div>`}</div></div>`;
+  const eq = $("eq");
+  if (typing) { eq.focus(); eq.setSelectionRange(eq.value.length, eq.value.length); }
+  eq.oninput = () => { const pos = eq.selectionStart; S.q = eq.value; entries(); const n = $("eq"); n.focus(); n.setSelectionRange(pos, pos); };
 }
 function entryDetail(d) {
   const all = S.data.es, tab = S.dtab;
@@ -151,11 +165,11 @@ function entryDetail(d) {
   const scope = d.scope === "global" ? "全局" : repos.length ? "仅 " + repos.join("、") : "本库所有目录";
   const nClaims = d.anchors.reduce((n, a) => n + Math.max(a.claims.length, 1), 0);
   return `<div class="dw"><button class="btn back" data-back style="margin-bottom:12px">${ic("back")}返回</button><div class="meta"><span class="chip ${FCHIP[d.fresh] || "c-warn"}"><span class="sq ${dcls(d.fresh)}" style="width:6px;height:6px;border-radius:50%"></span>${FL[d.fresh] || d.fresh}</span>${d.type ? `<span class="chip">${esc(d.type.toUpperCase())} · ${esc(d.kind)}</span>` : ""}<span class="chip">${esc(d.pack)}</span><span class="chip">${esc(scope)}</span>${d.status === "draft" ? `<span class="chip c-warn">草稿</span>` : ""}</div>
-  <h2>${esc(d.title)}</h2>${propNote(d)}
+  <h2>${esc(d.name || d.title)}</h2>${d.name ? `<p class="ro" style="margin:-6px 0 12px">${esc(d.title)}</p>` : ""}${propNote(d)}
   <div class="tabs">${[["body","正文"],["anchor",`锚点与新鲜度 <span class="cnt">${nClaims}</span>`],["meta","属性"]].map(t => `<button data-dtab="${t[0]}" class="${tab === t[0] ? "on" : ""}">${t[1]}</button>`).join("")}</div>
   ${tab === "body" ? `<article class="mdv">${md(d.body)}</article>` : ""}
   ${tab === "anchor" ? (d.anchors.length ? d.anchors.map(a => `<h4><span class="dot ${dcls(a.status)}" style="margin:0"></span>${esc(a.repo)} <span class="cnt">${esc(FL[a.status] || "未检查")}${a.commits ? ` · 之后 ${a.commits} 个提交` : ""}</span></h4>${a.note ? `<div class="note" style="margin-bottom:10px">${ic("alert")}<span>${esc(a.note)}</span></div>` : ""}<div class="box">${a.claims.length ? a.claims.map(c => `<div class="claim"><span class="dot ${dcls(a.status)}"></span><div style="flex:1"><div>${esc(c.text)}</div><code class="f">${esc(c.file)}</code>${c.fingerprint ? `<div class="diff mono"><div>${esc(c.fingerprint)}</div></div>` : ""}</div></div>`).join("") : a.paths.map(p => `<div class="claim"><span class="dot ${dcls(a.status)}"></span><div><code>${esc(p)}</code></div></div>`).join("")}</div><p class="ro">核实提交 <code>${esc(a.verified || "无")}</code>${a.local ? ` · 本地 <code>${esc(a.local)}</code>` : " · 本机没有登记这个仓库"}</p>`).join("") : `<p class="ro">这条没有锚定代码。</p>`) : ""}
-  ${tab === "meta" ? `<dl class="props"><dt>条目 id</dt><dd class="mono">${esc(d.id)}</dd><dt>文件</dt><dd class="mono">${esc(d.path)}</dd><dt>核实</dt><dd>${esc(d.verified_at || "还没有")}${d.verified_by ? " · " + esc(d.verified_by) : ""}</dd><dt>上次检查</dt><dd>${esc(d.checked_at ? when(d.checked_at) : "还没有")}</dd><dt>触发词</dt><dd>${d.triggers.map(t => `<span class="chip" style="margin:0 4px 4px 0">${esc(t)}</span>`).join("") || "无"}</dd><dt>作用域</dt><dd>${esc(scope)}</dd><dt>提示效果</dt><dd>被提示 ${d.hinted} 次会话 · 之后被打开 ${d.followed} 次</dd></dl>` : ""}
+  ${tab === "meta" ? `<dl class="props"><dt>条目 id</dt><dd class="mono">${esc(d.id)}${d.aliases.length ? `<div style="color:var(--mute)">旧名 ${d.aliases.map(esc).join("、")}</div>` : ""}${d.naming.length ? `<div style="color:var(--warn)">${d.naming.map(esc).join("；")}</div>` : ""}</dd><dt>短名</dt><dd>${esc(d.name || "没写（列表里显示 title）")}</dd><dt>文件</dt><dd class="mono">${esc(d.path)}</dd><dt>核实</dt><dd>${esc(d.verified_at || "还没有")}${d.verified_by ? " · " + esc(d.verified_by) : ""}</dd><dt>上次检查</dt><dd>${esc(d.checked_at ? when(d.checked_at) : "还没有")}</dd><dt>触发词</dt><dd>${d.triggers.map(t => `<span class="chip" style="margin:0 4px 4px 0">${esc(t)}</span>`).join("") || "无"}</dd><dt>作用域</dt><dd>${esc(scope)}</dd><dt>提示效果</dt><dd>被提示 ${d.hinted} 次会话 · 之后被打开 ${d.followed} 次</dd></dl>` : ""}
   ${back.length || rel.length ? `<div class="links">${back.length ? `<h4>提到这条的条目 <span class="cnt">${back.length}</span></h4>${back.map(e => `<a class="lk" data-goto="${esc(e.id)}"><span class="dot ${dcls(e.fresh)}"></span>${esc(e.title)}</a>`).join("")}` : ""}${rel.length ? `<h4>同一段代码上的条目 <span class="cnt">${rel.length}</span></h4>${rel.map(e => `<a class="lk" data-goto="${esc(e.id)}"><span class="dot ${dcls(e.fresh)}"></span>${esc(e.title)}</a>`).join("")}` : ""}</div>` : ""}</div>
   ${entryBar(d)}`;
 }
@@ -197,7 +211,7 @@ function candDetail(c) {
 }
 
 // ---------- 体检 ----------
-const LK = {stale:["c-bad","需复核"], conflict:["c-bad","冲突"], missed:["c-warn","路由漏了"], blocked:["c-acc","范围外命中"], draft:["c-warn","草稿"], "no-triggers":["","缺触发词"], unused:["","没用过"]};
+const LK = {stale:["c-bad","需复核"], conflict:["c-bad","冲突"], missed:["c-warn","路由漏了"], blocked:["c-acc","范围外命中"], draft:["c-warn","草稿"], "no-triggers":["","缺触发词"], naming:["","命名"], unused:["","没用过"]};
 function lint() {
   const L = S.data.lint, order = Object.keys(LK);
   top("体检", `· ${L.length} 项`);
@@ -396,8 +410,8 @@ const sc = $("scrim"), pq = $("pq"), prs = $("prs"); let pi = 0, PR = [];
 const PAGES = [["home","去总览","overview"],["inbox","去待核实","inbox"],["book","去知识列表","entries"],["alert","去体检","lint"],["pulse","去可观测性","obs"],["cpu","去模型和密钥","models"]];
 function pal() {
   const q = pq.value.trim().toLowerCase();
-  PR = [...PAGES.map(c => ({i: c[0], t: c[1], s: "页面", go: c[2]})), ...(S.data.es || []).map(e => ({i: "book", t: e.title, s: e.id, v: "entries", id: e.id})), ...(S.data.items || []).map(c => ({i: "inbox", t: c.claim, s: "候选", v: "inbox", id: c.id}))]
-    .filter(r => !q || (r.t + " " + r.s).toLowerCase().includes(q)).slice(0, 12);
+  PR = [...PAGES.map(c => ({i: c[0], t: c[1], s: "页面", go: c[2]})), ...(S.data.es || []).map(e => ({i: "book", t: e.name || e.title, s: e.id, k: [e.title, e.pack, e.subject, ...(e.aliases || []), ...(e.triggers || [])].join(" "), v: "entries", id: e.id})), ...(S.data.items || []).map(c => ({i: "inbox", t: c.claim, s: "候选", v: "inbox", id: c.id}))]
+    .filter(r => !q || (r.t + " " + r.s + " " + (r.k || "")).toLowerCase().includes(q)).slice(0, 12);
   pi = Math.min(pi, Math.max(PR.length - 1, 0));
   prs.innerHTML = PR.map((r, i) => `<div class="r ${i === pi ? "on" : ""}" data-pi="${i}">${ic(r.i)}<span>${esc(r.t)}</span><small>${esc(r.s)}</small></div>`).join("") || `<div class="r">没有结果</div>`;
 }
@@ -417,6 +431,7 @@ document.addEventListener("keydown", e => {
   else if (k === "i") location.hash = "inbox";
   else if (S.rw && (k === "a" || k === "e" || k === "y")) { const b = V.querySelector(`.bar [data-act=${{a: "archive", e: "open", y: "confirm"}[k]}]`); if (b) b.click(); }
   else if (k === "g") location.hash = "overview";
+  else if (e.key === "/" && $("eq")) { $("eq").focus(); e.preventDefault(); }
   else if (e.key === "Enter") document.activeElement?.closest?.(".it")?.click();
 });
 addEventListener("hashchange", () => { S.det = false; render(); });

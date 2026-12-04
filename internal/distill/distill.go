@@ -617,6 +617,20 @@ func (d *Distiller) WriteCard(src Source, items []Item) (string, error) {
 		}
 		lines = append(lines, "- **结论**："+i.Claim, fmt.Sprintf("  - 目标：`%s`（%s，置信度 %s）%s", i.Target, tag, i.Confidence, note), "  - 证据："+ev)
 	}
+	if tset["new"] {
+		// 建议新建的条目：把命名规范带上，人或 Agent 用 codecairn new 建时直接起对名字
+		guide := d.WS.NamingGuide("")
+		var pre []string
+		for _, p := range sortedPacks(d.WS.Settings.Naming.Packs) {
+			if pn := d.WS.Settings.Naming.Packs[p]; pn.Prefix != "" {
+				pre = append(pre, p+" 用 "+pn.Prefix+"-")
+			}
+		}
+		if len(pre) > 0 {
+			guide += "各包前缀：" + strings.Join(pre, "，") + "。"
+		}
+		lines = append(lines, "", "> 目标是 `new` 的要新建条目：`codecairn new <包>/<id> --kind <类别> --name <短名>`。"+guide)
+	}
 	return p, os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
 }
 
@@ -792,4 +806,13 @@ func EstimateTokens(s string) int {
 		}
 	}
 	return cjk + (other+3)/4
+}
+
+func sortedPacks(m map[string]core.PackNaming) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

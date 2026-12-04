@@ -1,4 +1,5 @@
 ---
+name: stamp 只改指定行
 title: stamp 只改 frontmatter 里的指定行，从不重新序列化 YAML
 type: ref
 kind: pitfall

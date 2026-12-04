@@ -5,6 +5,7 @@
 ## frontmatter
 
 ```yaml
+name: 短名，10 字左右（列表、搜索、分组里显示；没写时显示 title）
 title: 一句话说清这条讲什么（会出现在提示、brief、review 里）
 type: sop | ref
 kind: op | troubleshoot | change | pitfall | flow | service | data | fact
@@ -25,12 +26,43 @@ anchors:                                   # 这条知识讲的是哪段代码
 verified_by: agent | human | agent-proposed+human   # stamp / confirm 自动写
 unverifiable: [本机验证不到、要提醒用户的前提]
 supersedes: [被这条取代的旧条目 id]
+aliases: [改名前用过的 id]                  # codecairn mv 自动写；旧 id 照样能 check、stamp、find
 scope: global                               # 可选：按提问提示时不限仓库；默认只在锚定仓库的目录里提示
 ```
 
 **作用域**：按提问提示时，有锚点的条目只在当前目录落在某个锚定仓库的本地路径（`repos.conf` 登记）里时参与匹配；没有锚点或写了 `scope: global` 的条目在本库负责的所有目录里都参与。范围外本来会命中的条目不注入，只在 `route-log.jsonl` 里记成 `out_of_scope`。读写文件触发的提示本来就按仓库匹配，不受影响。
 
 旧写法 `code_paths` / `watch_paths` / `verified_commits`（按仓库分组的映射）同样支持。
+
+## 命名
+
+一个条目有三个名字，各管一件事：
+
+| 字段 | 给谁看 | 写法 |
+|---|---|---|
+| id（文件名） | 机器、链接、日志 | `<前缀>-<对象>-<主题>`，小写英文和连字符，不超过 32 个字符，定下来尽量不改 |
+| name | 人扫列表、搜索 | 10 字左右的名词短语，不带标点：`网关 Pod 结构`、`产品改名` |
+| title | hook 提示、brief、review | 一句话说清范围和结论，60 字以内 |
+
+id 的规则：
+
+- **前缀**是包的系统代号，每个包一个，跨包唯一：提示里只出现 id 时也能一眼看出是哪个系统。
+- **对象**是条目讲的那个东西（服务、表、业务对象、仓库），从包的词表里选；界面按它分组。
+- **主题**用名词，操作类用动作结尾，同一类动作用同一个词：`product-rename`、`backend-add`、`api-offline`。
+- 不写类别（flow、pitfall：kind 已经在 frontmatter 里，改类别时 id 会变成错名），不写日期、版本号、人名、工单号。
+
+前缀和词表写在 `codecairn.yml`。写了前缀的包，`lint` 按规范检查，`new` 拦下不合规范的 id（`--force` 放行）；没写的包只检查字符：
+
+```yaml
+naming:
+  max_len: 32
+  packs:
+    payments:
+      prefix: pay
+      subjects: {refund: 退款, ledger: 账本, gateway: 支付网关}
+```
+
+改名用 `codecairn mv <旧id> <新id> [--name 短名]`，批量用 `codecairn mv --map 清单 [--dry-run]`（每行 `旧id 新id [短名]`，新旧相同时只改短名）：改文件名，旧 id 写进 `aliases`，包里所有 Markdown（正文、SKILL.md、evals.md、frontmatter 里的 supersedes）对旧 id 的引用改成新 id，重建目录、路由表和兜底规则，知识库是 git 仓库时提交一次，`git revert` 整体撤回。日志里的历史 id 不改写：`check`、`stamp`、`find`、界面和报表都把旧 id 解析到新条目。
 
 ## 各类条目的正文
 

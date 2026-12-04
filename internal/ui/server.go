@@ -262,7 +262,14 @@ func (s *Server) obs(w http.ResponseWriter, r *http.Request) {
 	es, _ := entryViews(ws, store, false)
 	titles := map[string]string{}
 	for _, e := range es {
-		titles[e.ID] = e.Title
+		t := e.Title
+		if e.Name != "" {
+			t = e.Name
+		}
+		titles[e.ID] = t
+		for _, a := range e.Aliases {
+			titles[a] = t + "（旧名，现在是 " + e.ID + "）"
+		}
 	}
 	stats := report.Stats(routeEvents(ws))
 	sort.Slice(stats, func(i, j int) bool { return stats[i].Hinted > stats[j].Hinted })
@@ -314,6 +321,9 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 			out = append(out, finding{"stale", e.ID, e.Title, "锚定的代码变了，需要复核"})
 		case e.Status == "draft":
 			out = append(out, finding{"draft", e.ID, e.Title, "草稿，还没核实"})
+		}
+		if len(e.Naming) > 0 {
+			out = append(out, finding{"naming", e.ID, e.Title, "命名不合规范：" + strings.Join(e.Naming, "；")})
 		}
 		if len(e.Triggers) == 0 {
 			out = append(out, finding{"no-triggers", e.ID, e.Title, "没有触发词，只能靠读写文件触发"})

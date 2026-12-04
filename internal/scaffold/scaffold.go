@@ -40,6 +40,11 @@ const configTmpl = `# codecairn 知识库配置。只写要改的项，其余用
 # log_file: log.md               # 知识库日志（进 git，只追加）：新建条目、核实结论各记一行；写 - 关闭
 # distill:
 #   project_markers: []          # 只从 cwd 含这些片段的会话里抽候选事实；空表示全部
+# naming:                        # 条目命名：id = <前缀>-<对象>-<主题>；写了前缀，lint 和 new 就按规范检查
+#   packs:
+#     my-pack:
+#       prefix: mp               # 本包的系统代号，跨包唯一
+#       subjects: {api: API, db: 数据库}   # 对象词表：id 的第二段 → 界面分组名
 `
 
 const reposTmpl = `# 仓库登记：名字 = 本地路径（# 后是注释；相对路径按知识库目录解析）
@@ -146,9 +151,13 @@ var bodies = map[string]string{
 // NewOptions 是 new 的参数。
 type NewOptions struct {
 	Pack, ID, Kind, Title string
-	Repo                  string
-	Paths                 []string
-	Today                 string
+	// Name 是短名（列表、搜索里显示）
+	Name string
+	// Force 时 id 不合本包命名规范也照样建（只提醒）
+	Force bool
+	Repo  string
+	Paths []string
+	Today string
 }
 
 // New 生成一条条目模板，返回文件路径和提示。
@@ -164,8 +173,21 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 		return "", nil, core.Errorf("没有这个包：%s（先 codecairn init，或在 packs/ 下建好 SKILL.md）", o.Pack)
 	}
 	store := &core.Store{WS: ws}
-	if _, err := store.Find(o.ID); err == nil {
+	if e, err := store.Find(o.ID); err == nil {
+		if e.ID != o.ID {
+			return "", nil, core.Errorf("%s 是条目 %s 改名前的旧 id，换一个名字", o.ID, e.ID)
+		}
 		return "", nil, core.Errorf("条目 id 已存在：%s", o.ID)
+	}
+	var notes []string
+	if probs := ws.NamingProblems(o.Pack, o.ID); len(probs) > 0 {
+		// 包在 codecairn.yml 里写了命名约定时按规范拦下（没写时 NamingProblems 只查字符，上面已经拦过）
+		if !o.Force {
+			return "", nil, core.Errorf("id %s 不合本包的命名规范：%s\n  格式 <前缀>-<对象>-<主题>，见 codecairn.yml 的 naming；确实要用这个名字加 --force", o.ID, strings.Join(probs, "；"))
+		}
+		for _, p := range probs {
+			notes = append(notes, "命名："+p)
+		}
 	}
 	if o.Today == "" {
 		o.Today = time.Now().Format("2006-01-02")
@@ -174,9 +196,14 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 	if title == "" {
 		title = "<一句话说清这条讲什么>"
 	}
-	var notes []string
 	var b strings.Builder
-	fmt.Fprintf(&b, "---\ntitle: %s\ntype: %s\nkind: %s\nstatus: draft\nverified_at: %s\n", title, typ, o.Kind, o.Today)
+	b.WriteString("---\n")
+	if o.Name != "" {
+		fmt.Fprintf(&b, "name: %s\n", o.Name)
+	} else {
+		b.WriteString("name: <短名，10 字左右>\n")
+	}
+	fmt.Fprintf(&b, "title: %s\ntype: %s\nkind: %s\nstatus: draft\nverified_at: %s\n", title, typ, o.Kind, o.Today)
 	b.WriteString("triggers: []            # 用户会说的短语、报错原文片段、命令名\n")
 	if o.Kind == "troubleshoot" {
 		b.WriteString("symptoms: []            # 现象原文，按字二元组和错误码匹配\n")

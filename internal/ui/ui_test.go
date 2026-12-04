@@ -68,13 +68,13 @@ func TestAPIOnExampleKB(t *testing.T) {
 	// 用 distill 自己的写卡函数造一张候选卡，保证界面的解析跟写入格式一致。
 	d := &distill.Distiller{WS: ws}
 	if _, err := d.WriteCard(distill.Source{Kind: "memory", Key: "m.md", Label: "自动记忆 m.md"}, []distill.Item{
-		{Claim: "打分改成按词数归一", Evidence: "match.go", Target: "tune-routing", Confidence: "中", Verdict: "conflict", Note: "和条目说法相反"},
-		{Claim: "hook 超时 2 秒", Target: "hook-hot-path", Confidence: "高", Verdict: "new"},
+		{Claim: "打分改成按词数归一", Evidence: "match.go", Target: "cc-route-tuning", Confidence: "中", Verdict: "conflict", Note: "和条目说法相反"},
+		{Claim: "hook 超时 2 秒", Target: "cc-hook-hot-path", Confidence: "高", Verdict: "new"},
 		{Claim: "没有判定的也要能读", Target: "new", Confidence: "低"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ledger.LogRoute(ws, "prompt", "s1", root, []string{"tune-routing"}, map[string]any{"scores": map[string]float64{"tune-routing": 3.5}})
+	ledger.LogRoute(ws, "prompt", "s1", root, []string{"cc-route-tuning"}, map[string]any{"scores": map[string]float64{"cc-route-tuning": 3.5}})
 	ledger.Append(ws, "distill-log.jsonl", map[string]any{"time": ledger.UTC(), "source": "x", "items": 3, "cost_usd": 0.012})
 
 	h := (&Server{Current: root}).Handler()
@@ -172,16 +172,16 @@ func post(h http.Handler, path, token, origin, body string) *httptest.ResponseRe
 func TestActionsNeedToken(t *testing.T) {
 	root := kb(t)
 	ro := (&Server{Current: root}).Handler()
-	if w := post(ro, "/api/act/check", "x", "", `{"id":"tune-routing"}`); w.Code != 405 {
+	if w := post(ro, "/api/act/check", "x", "", `{"id":"cc-route-tuning"}`); w.Code != 405 {
 		t.Fatalf("只读服务接受了写：%d", w.Code)
 	}
 	h := (&Server{Current: root, Token: "secret"}).Handler()
 	for _, c := range []struct{ token, origin string }{{"", ""}, {"wrong", ""}, {"secret", "http://evil.example"}} {
-		if w := post(h, "/api/act/check", c.token, c.origin, `{"id":"tune-routing"}`); w.Code != 405 {
+		if w := post(h, "/api/act/check", c.token, c.origin, `{"id":"cc-route-tuning"}`); w.Code != 405 {
 			t.Errorf("token=%q origin=%q 被放行：%d", c.token, c.origin, w.Code)
 		}
 	}
-	if w := post(h, "/api/act/check", "secret", "http://127.0.0.1:7878", `{"id":"tune-routing"}`); w.Code != 200 {
+	if w := post(h, "/api/act/check", "secret", "http://127.0.0.1:7878", `{"id":"cc-route-tuning"}`); w.Code != 200 {
 		t.Fatalf("合法请求被拒：%d %s", w.Code, w.Body)
 	}
 	var ses map[string]bool
@@ -217,14 +217,14 @@ func TestActions(t *testing.T) {
 
 	// 驳回提议：删提议文件、记日志；没有提议时报错
 	_ = os.MkdirAll(ws.State("proposals"), 0o755)
-	_ = os.WriteFile(ws.State("proposals/tune-routing.json"), []byte(`{"id":"tune-routing","pack":"codecairn"}`), 0o644)
-	if w := do("drop", `{"id":"tune-routing"}`); w.Code != 200 {
+	_ = os.WriteFile(ws.State("proposals/cc-route-tuning.json"), []byte(`{"id":"cc-route-tuning","pack":"codecairn"}`), 0o644)
+	if w := do("drop", `{"id":"cc-route-tuning"}`); w.Code != 200 {
 		t.Fatalf("drop: %d %s", w.Code, w.Body)
 	}
-	if w := do("drop", `{"id":"tune-routing"}`); w.Code != 500 {
+	if w := do("drop", `{"id":"cc-route-tuning"}`); w.Code != 500 {
 		t.Fatalf("重复 drop = %d", w.Code)
 	}
-	if w := do("confirm", `{"id":"tune-routing"}`); w.Code != 500 {
+	if w := do("confirm", `{"id":"cc-route-tuning"}`); w.Code != 500 {
 		t.Fatalf("没有提议时 confirm = %d", w.Code)
 	}
 
@@ -232,7 +232,7 @@ func TestActions(t *testing.T) {
 	orig := OpenFile
 	OpenFile = func(p string) error { opened = p; return nil }
 	defer func() { OpenFile = orig }()
-	if w := do("open", `{"id":"tune-routing"}`); w.Code != 200 || !strings.HasSuffix(opened, "tune-routing.md") {
+	if w := do("open", `{"id":"cc-route-tuning"}`); w.Code != 200 || !strings.HasSuffix(opened, "cc-route-tuning.md") {
 		t.Fatalf("open: %d %s %q", w.Code, w.Body, opened)
 	}
 }

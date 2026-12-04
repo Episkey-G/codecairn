@@ -1,4 +1,5 @@
 ---
+name: 路由打分调参
 title: 调不调模型的路由打分：改权重、阈值或触发词前后都跑 eval
 type: sop
 kind: change

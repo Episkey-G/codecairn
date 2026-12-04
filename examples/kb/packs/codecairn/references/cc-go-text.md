@@ -1,4 +1,5 @@
 ---
+name: Go 文本处理的坑
 title: Go 里处理中文、正则和 YAML 的坑：没有前瞻后顾、按字符计数、保序解析
 type: ref
 kind: pitfall

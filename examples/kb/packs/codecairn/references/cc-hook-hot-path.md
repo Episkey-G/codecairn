@@ -1,4 +1,5 @@
 ---
+name: hook 热路径约束
 title: hook 热路径的约束：永远放行、不跑 git、按字符预算注入
 type: ref
 kind: pitfall

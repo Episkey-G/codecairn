@@ -46,6 +46,7 @@ Full format: [spec/ENTRY-FORMAT.md](spec/ENTRY-FORMAT.md).
 
 ```yaml
 ---
+name: Signature check order
 title: Signature check must run before IAM
 type: ref
 kind: pitfall            # op | troubleshoot | change | pitfall | flow | service | data | fact
@@ -65,7 +66,12 @@ One-line conclusion, entry points, invariants, how to verify.
 
 ```
 codecairn init [dir] --pack P    new knowledge base skeleton
-codecairn new P/ID --kind K --repo R --path GLOB   entry template for a kind, `verified` filled from origin/main
+codecairn new P/ID --kind K --repo R --path GLOB [--name N]   entry template for a kind, `verified` filled from origin/main;
+                                 ids follow the pack's naming convention (`naming:` in codecairn.yml, see the spec)
+codecairn mv OLD NEW [--name N] | mv --map FILE [--dry-run]
+                                 rename entries: the old id becomes an alias (old links, logs and evals keep resolving),
+                                 references in the packs, SKILL.md index, route table and path rules are rewritten,
+                                 one commit in the knowledge base's git
 codecairn check --all            FRESH / TOUCHED / CHANGED / GONE / UNKNOWN per entry, with the exact diff to read.
                                  TOUCHED = commits touched watched files, but the entry's fingerprints / mentioned
                                  identifiers are untouched: probably still true, no alert

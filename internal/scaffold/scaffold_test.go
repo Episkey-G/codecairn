@@ -85,3 +85,25 @@ func TestNewValidation(t *testing.T) {
 	_ = os.Remove(p)
 	_ = core.Display(p)
 }
+
+func TestNewFollowsNaming(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "kb")
+	if _, err := scaffold.Init(dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, core.ConfigName)
+	tk.WriteFile(t, cfg, tk.ReadFile(t, cfg)+"\nnaming:\n  packs:\n    main:\n      prefix: mn\n")
+	ws, _ := tk.Open(t, dir)
+	if _, _, err := scaffold.New(ws, scaffold.NewOptions{Pack: "main", ID: "flow-refund", Kind: "flow"}); err == nil || !strings.Contains(err.Error(), "mn-") {
+		t.Fatalf("不合规范的 id 要拦下：%v", err)
+	}
+	p, notes, err := scaffold.New(ws, scaffold.NewOptions{Pack: "main", ID: "flow-refund", Kind: "flow", Force: true})
+	if err != nil || !strings.Contains(strings.Join(notes, ""), "命名") {
+		t.Fatalf("--force 照样建，但要提醒：%v %v", err, notes)
+	}
+	_ = os.Remove(p)
+	p, _, err = scaffold.New(ws, scaffold.NewOptions{Pack: "main", ID: "mn-refund", Kind: "flow", Name: "退款链路"})
+	if err != nil || !strings.Contains(tk.ReadFile(t, p), "name: 退款链路\n") {
+		t.Fatalf("%v", err)
+	}
+}

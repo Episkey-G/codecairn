@@ -6,3 +6,10 @@
 repos:
   codecairn: ../..        # 相对路径按知识库根目录解析
 skill_dirs: []            # 示例不往你的 ~/.claude/skills 里装
+
+# 条目命名：id = <前缀>-<对象>-<主题>，界面按对象分组，对象的中文名写在这里。见 spec/ENTRY-FORMAT.md 的“命名”
+naming:
+  packs:
+    codecairn:
+      prefix: cc
+      subjects: {hook: Hook, route: 路由, stamp: 核实, go: Go 写法}

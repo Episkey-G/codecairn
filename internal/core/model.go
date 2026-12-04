@@ -136,6 +136,17 @@ func (e *Entry) Title() string {
 	return e.ID
 }
 
+// Name 是短名（列表、搜索、分组里显示）；没写时为空，界面退回显示 title。
+func (e *Entry) Name() string {
+	if v, ok := Str(e.Meta.Get("name")); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+// Aliases 是条目改名前用过的 id：check、stamp、find 和界面遇到它们都解析到这条。
+func (e *Entry) Aliases() []string { return AsList(e.Meta.Get("aliases")) }
+
 // Triggers 是触发词列表。
 func (e *Entry) Triggers() []string { return AsList(e.Meta.Get("triggers")) }
 
@@ -282,6 +293,9 @@ func (s *Store) Find(id string) (*Entry, error) {
 		}
 	}
 	if len(hits) == 0 {
+		if e := s.byAlias(id); e != nil {
+			return e, nil
+		}
 		return nil, Errorf("找不到条目 %s（应在 %s/*/%s/%s.md）", id, s.WS.Settings.PacksDir, s.WS.Settings.EntriesDir, id)
 	}
 	if len(hits) > 1 {
@@ -292,4 +306,48 @@ func (s *Store) Find(id string) (*Entry, error) {
 		return nil, Errorf("条目 id 重复：%s", strings.Join(paths, ", "))
 	}
 	return s.Load(hits[0], id)
+}
+
+// byAlias 找 aliases 里写了这个旧 id 的条目（条目改过名）。多个条目都声明时返回 nil，由 lint 报冲突。
+func (s *Store) byAlias(id string) *Entry {
+	var hit *Entry
+	for _, p := range s.PackDirs(false) {
+		for _, eid := range s.EntryIDs(p) {
+			e, err := s.Load(p, eid)
+			if err != nil {
+				continue
+			}
+			for _, a := range e.Aliases() {
+				if a == id {
+					if hit != nil {
+						return nil
+					}
+					hit = e
+				}
+			}
+		}
+	}
+	return hit
+}
+
+// Resolve 把条目 id（可能是改名前的旧 id）解析成现在的 id；找不到时原样返回。
+// 给日志、报表这类按历史 id 统计的地方用。
+func Resolve(entries []*Entry) func(string) string {
+	cur := map[string]bool{}
+	alias := map[string]string{}
+	for _, e := range entries {
+		cur[e.ID] = true
+		for _, a := range e.Aliases() {
+			alias[a] = e.ID
+		}
+	}
+	return func(id string) string {
+		if cur[id] {
+			return id
+		}
+		if n, ok := alias[id]; ok {
+			return n
+		}
+		return id
+	}
 }

@@ -31,6 +31,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/llm"
 	"github.com/Episkey-G/codecairn/internal/match"
 	"github.com/Episkey-G/codecairn/internal/proposal"
+	"github.com/Episkey-G/codecairn/internal/rename"
 	"github.com/Episkey-G/codecairn/internal/report"
 	"github.com/Episkey-G/codecairn/internal/scaffold"
 	"github.com/Episkey-G/codecairn/internal/status"
@@ -45,8 +46,10 @@ var Version = "0.1.0-dev"
 const usage = `codecairn 命令行。
 
   init [目录] [--pack 名字]          新建知识库骨架：配置、仓库登记、第一个包、回放题模板、.gitignore
-  new <包>/<id> --kind <类别> [--repo 仓库 --path 路径[,…]] [--title 标题]
+  new <包>/<id> --kind <类别> [--repo 仓库 --path 路径[,…]] [--title 标题] [--name 短名]
                                      按类别生成条目模板；verified 自动填仓库远端主分支的当前提交
+  mv <旧id> <新id> [--name 短名] | mv --map 清单 [--dry-run]
+                                     条目改名：旧 id 进 aliases，包里的引用、目录、路由表、兜底规则跟着改，知识库 git 里提交一次
   check <id> [--no-fetch]            这条知识锚定的代码核实后有没有变：FRESH / TOUCHED / CHANGED / GONE / UNKNOWN
   check --all [--no-fetch] [--notify]
                                      检查全部条目（每个仓库只 fetch 一次），结果写到 state/last-check.txt 和 freshness.json
@@ -717,12 +720,12 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, nil
 
 	case "new":
-		a, err := parse(rest, nil, []string{"kind", "repo", "path", "title"})
+		a, err := parse(rest, []string{"force"}, []string{"kind", "repo", "path", "title", "name"})
 		if err != nil {
 			return 0, err
 		}
 		if len(a.pos) != 1 || !strings.Contains(a.pos[0], "/") || a.vals["kind"] == "" {
-			return 0, core.Errorf("用法：new <包>/<id> --kind <op|troubleshoot|change|pitfall|flow|service|data|fact> [--repo 仓库名 --path 路径[,路径…]] [--title 标题]")
+			return 0, core.Errorf("用法：new <包>/<id> --kind <op|troubleshoot|change|pitfall|flow|service|data|fact> [--repo 仓库名 --path 路径[,路径…]] [--title 一句话标题] [--name 短名] [--force]\n  id 格式 <前缀>-<对象>-<主题>，见 spec/ENTRY-FORMAT.md 的“命名”")
 		}
 		ws, _, err := open(root)
 		if err != nil {
@@ -736,7 +739,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			}
 		}
 		p, notes, err := scaffold.New(ws, scaffold.NewOptions{Pack: pack, ID: id, Kind: a.vals["kind"], Title: a.vals["title"],
-			Repo: a.vals["repo"], Paths: paths})
+			Name: a.vals["name"], Force: a.bools["force"], Repo: a.vals["repo"], Paths: paths})
 		if err != nil {
 			return 0, err
 		}
@@ -745,6 +748,50 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		for _, n := range notes {
 			env.out("  " + n)
 		}
+		return 0, nil
+
+	case "mv":
+		a, err := parse(rest, []string{"dry-run"}, []string{"map", "name"})
+		if err != nil {
+			return 0, err
+		}
+		var moves []rename.Move
+		switch {
+		case a.vals["map"] != "" && len(a.pos) == 0:
+			if moves, err = rename.ParseMap(a.vals["map"]); err != nil {
+				return 0, err
+			}
+		case a.vals["map"] == "" && len(a.pos) == 2:
+			moves = []rename.Move{{Old: a.pos[0], New: a.pos[1], Name: a.vals["name"]}}
+		default:
+			return 0, core.Errorf("用法：mv <旧id> <新id> [--name 短名] [--dry-run]  或  mv --map 清单文件 [--dry-run]\n  清单每行 “旧id 新id [短名]”；新旧 id 相同时只改短名")
+		}
+		ws, store, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		plan, err := rename.Prepare(ws, store, moves)
+		if err != nil {
+			return 0, err
+		}
+		for _, l := range plan.Describe() {
+			env.out(l)
+		}
+		if a.bools["dry-run"] {
+			env.out("（--dry-run：没有改任何文件）")
+			return 0, nil
+		}
+		res, err := rename.Apply(ws, store, plan)
+		if err != nil {
+			return 0, err
+		}
+		for _, n := range res.Notes {
+			env.out(n)
+		}
+		if res.Commit != "" {
+			env.out("已提交 " + res.Commit + "（撤回：git revert " + res.Commit + "）")
+		}
+		env.out("旧 id 记在各条的 aliases 里：check、stamp、find、界面和报表照样认。日志里的历史 id 不改写")
 		return 0, nil
 
 	case "status":
