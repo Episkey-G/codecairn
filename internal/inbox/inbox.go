@@ -67,10 +67,51 @@ func Resolved(ws *core.Workspace) map[string]string {
 	return out
 }
 
+// Triaged 返回每条结论最近一次分诊的处理方式（撤回过的是 undo）。
+func Triaged(ws *core.Workspace) map[string]string {
+	out := map[string]string{}
+	f, err := os.Open(ws.State(TriageLog))
+	if err != nil {
+		return out
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		var r struct{ ID, Action string }
+		if json.Unmarshal(sc.Bytes(), &r) == nil && r.ID != "" && r.Action != "" {
+			out[r.ID] = r.Action
+		}
+	}
+	return out
+}
+
+// NeedsHuman 判断一条还没被处理掉的结论现在要不要给人看。开着自动分诊（triage.auto，默认）时，
+// 只有分诊交给人的、或人撤回过的才给人看；还没轮到分诊的由每天的定时任务处理，不算人的待办。
+func NeedsHuman(ws *core.Workspace, triaged map[string]string, id string) bool {
+	if !ws.Settings.Triage.Auto {
+		return true
+	}
+	a := triaged[id]
+	return a == "human" || a == "undo"
+}
+
 var evidenceRe = regexp.MustCompile("(?m)^  - 证据：(.*)$")
 
-// Pending 返回待处理的候选（按目标条目分组：已有条目在前、数量多的在前），以及冲突数和总数。
+// Pending 返回要人处理的候选（按目标条目分组：已有条目在前、数量多的在前），以及冲突数和总数。
+// 等自动分诊处理的不算在内，见 Queued。
 func Pending(ws *core.Workspace) (groups []Group, conflicts, total int) {
+	groups, conflicts, total, _ = pending(ws)
+	return
+}
+
+// Queued 是等自动分诊处理的结论数（开着 triage.auto 时）。
+func Queued(ws *core.Workspace) int {
+	_, _, _, q := pending(ws)
+	return q
+}
+
+func pending(ws *core.Workspace) (groups []Group, conflicts, total, queued int) {
 	d := CardsDir(ws)
 	by := map[string][]Item{}
 	var order []string
@@ -82,7 +123,7 @@ func Pending(ws *core.Workspace) (groups []Group, conflicts, total int) {
 		}
 	}
 	sort.Strings(names)
-	resolved := Resolved(ws)
+	resolved, triaged := Resolved(ws), Triaged(ws)
 	for _, f := range names {
 		data, err := os.ReadFile(filepath.Join(d, f))
 		if err != nil || !strings.Contains(string(data), "status: pending") {
@@ -95,7 +136,12 @@ func Pending(ws *core.Workspace) (groups []Group, conflicts, total int) {
 			if m := evidenceRe.FindStringSubmatch(text[loc[1]:]); m != nil {
 				ev = m[1]
 			}
-			if resolved[ClaimID(f, claim)] != "" {
+			id := ClaimID(f, claim)
+			if resolved[id] != "" {
+				continue
+			}
+			if !NeedsHuman(ws, triaged, id) {
+				queued++
 				continue
 			}
 			if _, ok := by[target]; !ok {
@@ -118,13 +164,16 @@ func Pending(ws *core.Workspace) (groups []Group, conflicts, total int) {
 	for _, t := range order {
 		groups = append(groups, Group{t, by[t]})
 	}
-	return groups, conflicts, total
+	return groups, conflicts, total, queued
 }
 
 // FormatPending 列出待处理的候选，按目标条目分组。
 func FormatPending(ws *core.Workspace, prog string) string {
-	groups, conflicts, total := Pending(ws)
+	groups, conflicts, total, queued := pending(ws)
 	if total == 0 {
+		if queued > 0 {
+			return fmt.Sprintf("没有要你处理的候选；%d 条等自动分诊（每天的定时任务处理，或现在运行 `%s triage`）。", queued, prog)
+		}
 		return "没有待处理的候选卡。"
 	}
 	out := []string{fmt.Sprintf("待处理候选 %d 条（其中与条目冲突 %d 条），按目标条目：", total, conflicts)}

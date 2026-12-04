@@ -46,6 +46,7 @@ type Status struct {
 	Candidates    []inbox.Group
 	Conflicts     int
 	CandidateN    int
+	Queued        int // 等自动分诊处理的候选
 	Proposals     []*proposal.Proposal
 	Efficacy      []string
 	FirstOpenSeen bool
@@ -94,6 +95,7 @@ func Collect(ws *core.Workspace, store *core.Store) (*Status, error) {
 		}
 	})
 	s.Candidates, s.Conflicts, s.CandidateN = inbox.Pending(ws)
+	s.Queued = inbox.Queued(ws)
 	s.Proposals = proposal.Pending(ws)
 	s.Efficacy = report.Efficacy(events, 5, since)
 	for _, e := range events {
@@ -235,7 +237,11 @@ func (s *Status) Text(prog string) string {
 			strings.Replace(core.Head(s.DistillLast, 16), "T", " ", 1), s.DistillRuns, s.DistillItems, s.DistillCost))
 	}
 	if s.CandidateN == 0 {
-		out = append(out, "  3 待核实候选：没有")
+		line := "  3 要你核实的候选：没有"
+		if s.Queued > 0 {
+			line += fmt.Sprintf("（%d 条等自动分诊）", s.Queued)
+		}
+		out = append(out, line)
 	} else {
 		var parts []string
 		for i, g := range s.Candidates {
@@ -245,7 +251,11 @@ func (s *Status) Text(prog string) string {
 			}
 			parts = append(parts, fmt.Sprintf("%s %d", g.Target, len(g.Items)))
 		}
-		out = append(out, fmt.Sprintf("  3 待核实候选 %d 条（与条目冲突 %d）：%s → `%s inbox`", s.CandidateN, s.Conflicts, strings.Join(parts, "、"), prog))
+		line := fmt.Sprintf("  3 要你核实的候选 %d 条（与条目冲突 %d）：%s → `%s inbox`", s.CandidateN, s.Conflicts, strings.Join(parts, "、"), prog)
+		if s.Queued > 0 {
+			line += fmt.Sprintf("；另有 %d 条等自动分诊", s.Queued)
+		}
+		out = append(out, line)
 	}
 	if len(s.Proposals) == 0 {
 		out = append(out, "  4 待确认的核实提议：没有")

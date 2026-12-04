@@ -158,7 +158,7 @@ func TestTriage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"merge": 1, "supersede": 1, "archive": 2, "expire": 1, "dedupe": 1, "human": 2}
+	want := map[string]int{"merge": 1, "supersede": 1, "archive": 2, "expire": 1, "dedupe": 1, "hold": 2, "human": 0}
 	for k, n := range want {
 		if sum.Count(k) != n {
 			t.Errorf("%s: got %d want %d (%+v)", k, sum.Count(k), n, sum.Actions)
@@ -185,7 +185,7 @@ func TestTriage(t *testing.T) {
 		t.Errorf("KB should be clean after triage: %q", s)
 	}
 
-	// inbox 只剩交给人的和还在等的低置信补充；全部处理掉的卡归档
+	// 核实不了的补充搁置、不写入也不打扰人：inbox 只剩还在等的低置信补充；全部处理掉的卡归档
 	groups, _, _ := inbox.Pending(ws)
 	var pending []string
 	for _, g := range groups {
@@ -193,7 +193,7 @@ func TestTriage(t *testing.T) {
 			pending = append(pending, it.Claim)
 		}
 	}
-	if strings.Join(pending, "|") != "重试次数写在配置里|偶尔会有人说起的低置信补充|应该新建一个限流条目" {
+	if len(pending) != 0 || inbox.Queued(ws) != 1 { // 只剩还在等别的会话印证的低置信补充，它不算人的待办
 		t.Errorf("pending after triage: %v", pending)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "done", "d.md")); err != nil {
@@ -257,8 +257,14 @@ func TestTriageConflictNeedsAgreementAndCleanEntry(t *testing.T) {
 	tk.WriteFile(t, p, tk.ReadFile(t, p)+"\n人正在改。\n")
 	f.verify["网关会重试 3 次"] = map[string]any{"verdict": "supported", "quotes": quote("func Retry() int { return 3 }"), "reason": "Retry", "sentence": "重试 3 次"}
 	sum, _ = triage.New(ws, st, f.ask).Run(nil)
-	if sum.Count("human") != 1 || !strings.Contains(sum.Actions[0].Reason, "未提交") || strings.Contains(tk.ReadFile(t, p), "补充（自动核实）") {
+	if sum.Count("defer") != 1 || !strings.Contains(sum.Actions[0].Reason, "未提交") || strings.Contains(tk.ReadFile(t, p), "补充（自动核实）") {
 		t.Fatalf("dirty entry must not be touched: %+v", sum.Actions)
+	}
+	// 人提交了改动之后，下一次运行接着处理（没有因为“交给人”而被跳过）
+	tk.Sh(t, ws.Root, "git", "commit", "-qam", "human edit")
+	sum, _ = triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("merge") != 1 {
+		t.Fatalf("deferred claim should be retried once the entry is committed: %+v", sum.Actions)
 	}
 }
 
@@ -270,7 +276,7 @@ func TestTriageArchiveNeedsConfirmedContradictionAndMergedCode(t *testing.T) {
 	refuted := map[string]any{"verdict": "refuted", "quotes": quote("func Retry() int { return 3 }"), "reason": "没有 170"}
 	f := &fake{claimCheck: "unclear", verify: map[string]map[string]any{"网关 170 是限流": refuted}}
 	sum, _ := triage.New(ws, st, f.ask).Run(nil)
-	if sum.Count("archive") != 0 || sum.Count("human") != 1 {
+	if sum.Count("archive") != 0 || sum.Count("hold") != 1 {
 		t.Fatalf("archive needs the recheck to confirm a contradiction: %+v", sum.Actions)
 	}
 
@@ -351,7 +357,7 @@ func TestTriageNotInCode(t *testing.T) {
 		return ask(system, prompt, schema, repos)
 	}
 	sum, _ := tr.Run(nil)
-	if sum.Count("merge") != 2 || sum.Count("human") != 2 {
+	if sum.Count("merge") != 2 || sum.Count("hold") != 2 || sum.Count("human") != 0 {
 		t.Fatalf("%+v", sum.Actions)
 	}
 	body := tk.ReadFile(t, filepath.Join(ws.Root, "packs/demo/references/gw.md"))
@@ -362,7 +368,7 @@ func TestTriageNotInCode(t *testing.T) {
 		t.Errorf("runtime merge:\n%s", body)
 	}
 	for _, a := range sum.Actions {
-		if a.Action == "human" && !strings.Contains(a.Reason, "操作步骤：模型指认的执行记录") && !strings.Contains(a.Reason, "es_headers") && a.Item.Claim != "导出脚本改用 es_headers" {
+		if a.Action == "hold" && !strings.Contains(a.Reason, "操作步骤：模型指认的执行记录") && !strings.Contains(a.Reason, "es_headers") && a.Item.Claim != "导出脚本改用 es_headers" {
 			t.Errorf("error record must not count as verified: %s", a.Reason)
 		}
 	}
@@ -402,5 +408,51 @@ func TestTriageCountsTowardMonthlyBudget(t *testing.T) {
 	}
 	if got := distill.MonthSpent(ws, time.Now()); got < 0.009 {
 		t.Errorf("triage cost should count toward the month: %v", got)
+	}
+}
+
+func TestTriageRoutesNewToExistingEntry(t *testing.T) {
+	ws, st := setup(t)
+	dir := inbox.CardsDir(ws)
+	now := time.Now().Format("2006-01-02T15:04:05")
+	tk.WriteFile(t, filepath.Join(dir, "a.md"), card(now,
+		item("网关失败会重试 3 次", "new", "补充", "high", ""),
+		item("限流放在独立服务里", "new", "补充", "high", ""),
+		item("网关 v2 走新的鉴权", "new", "补充", "high", ""),
+	))
+	f := &fake{verify: map[string]map[string]any{
+		"网关失败会重试 3 次": {"verdict": "supported", "quotes": quote("func Retry() int { return 3 }"), "reason": "Retry", "sentence": "失败重试 3 次"},
+	}}
+	tr := triage.New(ws, st, f.ask)
+	ask := tr.Ask
+	tr.Ask = func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
+		if strings.Contains(system, "找归属") {
+			if !strings.Contains(prompt, "- gw（包 demo）") {
+				panic("route should list the entries")
+			}
+			switch {
+			case strings.Contains(prompt, "重试"):
+				return map[string]any{"entry": "gw", "reason": "讲网关"}, 0.001
+			case strings.Contains(prompt, "v2"):
+				return map[string]any{"entry": "gw-v2", "reason": "编的"}, 0.001
+			}
+			return map[string]any{"entry": "", "reason": "没有讲限流的条目"}, 0.001
+		}
+		return ask(system, prompt, schema, repos)
+	}
+	sum, _ := tr.Run(nil)
+	if sum.Count("merge") != 1 || sum.Count("hold") != 2 || sum.Count("human") != 0 {
+		t.Fatalf("%+v", sum.Actions)
+	}
+	if !strings.Contains(tk.ReadFile(t, filepath.Join(ws.Root, "packs/demo/references/gw.md")), "失败重试 3 次") {
+		t.Error("routed claim should be merged into the existing entry")
+	}
+	for _, a := range sum.Actions {
+		if a.Item.Claim == "网关 v2 走新的鉴权" && !strings.Contains(a.Reason, "不存在") {
+			t.Errorf("a made-up entry id must be rejected: %s", a.Reason)
+		}
+	}
+	if _, _, total := inbox.Pending(ws); total != 0 {
+		t.Errorf("nothing should be left for the human: %d", total)
 	}
 }

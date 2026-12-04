@@ -11,6 +11,7 @@ import (
 
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/distill"
+	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/ledger"
 )
 
@@ -87,9 +88,24 @@ func TestAPIOnExampleKB(t *testing.T) {
 			t.Fatalf("没写的字段应为空串：%+v", e)
 		}
 	}
-	var ib struct{ Cards []cardView }
+	var ib struct {
+		Cards  []cardView
+		Queued int
+	}
+	// 开着自动分诊：还没分诊过的不算人的待办
 	get(t, h, "/api/inbox", &ib)
-	if len(ib.Cards) != 1 || len(ib.Cards[0].Items) != 3 {
+	if len(ib.Cards) != 0 || ib.Queued == 0 {
+		t.Fatalf("untriaged claims should wait for triage: %+v", ib)
+	}
+	cardName := ""
+	if names, _ := filepath.Glob(filepath.Join(inbox.CardsDir(ws), "*.md")); len(names) == 1 {
+		cardName = filepath.Base(names[0])
+	}
+	for _, c := range []string{"打分改成按词数归一", "hook 超时 2 秒", "没有判定的也要能读"} {
+		ledger.Append(ws, inbox.TriageLog, map[string]any{"time": ledger.UTC(), "id": inbox.ClaimID(cardName, c), "action": "human", "reason": "代码判断不了"})
+	}
+	get(t, h, "/api/inbox", &ib)
+	if len(ib.Cards) != 1 || len(ib.Cards[0].Items) != 3 || ib.Queued != 0 {
 		t.Fatalf("inbox = %+v", ib)
 	}
 	it := ib.Cards[0].Items

@@ -161,7 +161,7 @@ type Record struct {
 	Card    string  `json:"card"`
 	Target  string  `json:"target"`
 	Claim   string  `json:"claim"`
-	Action  string  `json:"action"` // merge | supersede | archive | expire | dedupe | human | undo
+	Action  string  `json:"action"` // merge | supersede | archive | expire | dedupe | hold | human | undo
 	Reason  string  `json:"reason"`
 	Quotes  []Quote `json:"quotes,omitempty"`
 	Old     string  `json:"old,omitempty"`
@@ -298,9 +298,6 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 	verified := 0
 	for _, it := range items {
 		switch {
-		case it.Target == "new":
-			t.record(&sum, Action{Item: it, Action: "human", Reason: "建议新建条目，需要人决定放哪里、怎么写"})
-			continue
 		case it.Confidence == "low" && it.Sightings < 2:
 			if cfg.ExpireDays > 0 && now.Sub(it.Created) > time.Duration(cfg.ExpireDays)*24*time.Hour {
 				t.record(&sum, Action{Item: it, Action: "expire", Reason: fmt.Sprintf("低置信，%d 天内没有别的会话再提到", cfg.ExpireDays)})
@@ -312,7 +309,24 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 			continue
 		}
 		verified++
-		a, cost := t.verify(it)
+		var a Action
+		cost := 0.0
+		if it.Target == "new" {
+			// 建议新建的：先找有没有合适的已有条目，有就按补充核实；没有就搁置，不替人新建空壳条目
+			id, why, c := t.route(it)
+			cost += c
+			if id == "" {
+				a = Action{Item: it, Action: "hold", Reason: "没有合适的已有条目可以放（" + why + "），先搁置，没有写入"}
+			} else {
+				it.Target = id
+			}
+		}
+		if a.Action == "" {
+			var c float64
+			a, c = t.verify(it)
+			cost += c
+			a = t.settle(a)
+		}
 		a.Cost = cost
 		sum.CostUSD += cost
 		t.record(&sum, a)
@@ -337,7 +351,60 @@ func (t *Triager) overBudget(now time.Time, thisRun float64) bool {
 }
 
 var label = map[string]string{"merge": "并入条目", "supersede": "改掉旧说法", "archive": "归档", "expire": "过期归档",
-	"dedupe": "重复合并", "human": "交给人"}
+	"dedupe": "重复合并", "hold": "搁置（没核实，不写入）", "defer": "条目有未提交改动，下次再处理", "human": "交给人"}
+
+const dirtyReason = "条目有未提交的改动"
+
+// settle 决定核实不了的结论去哪：只有“和条目矛盾、又没法判断谁对”的才交给人——条目可能已经错了，需要人看。
+// 补充类的核实不了就搁置：不写入（保证写进去的都核实过），也不打扰人。条目有未提交改动的下次再处理。
+// triage.runtime: human 时，核实不了的运行时现状照旧交给人（runtime_days 天后过期）。
+func (t *Triager) settle(a Action) Action {
+	if a.Action != "human" {
+		return a
+	}
+	if t.WS.Settings.Triage.Runtime == "human" && strings.HasPrefix(a.Reason, kindLabel["runtime"]+"：") {
+		return a
+	}
+	if strings.HasPrefix(a.Reason, dirtyReason) {
+		a.Action = "defer"
+		return a
+	}
+	if !a.Item.Conflict {
+		a.Action = "hold"
+	}
+	return a
+}
+
+const routeSys = `你在给一条候选事实找归属。给你知识库里所有条目的 id 和标题，以及这条候选事实。
+如果有一个条目明确在讲这条事实所属的主题（同一个服务、流程或问题），entry 填它的 id（逐字复制列表里的 id）；
+没有明确合适的就 entry 填空字符串。拿不准就填空。只输出 JSON。`
+
+var routeSchema = map[string]any{"type": "object", "properties": map[string]any{
+	"entry":  map[string]any{"type": "string"},
+	"reason": map[string]any{"type": "string"}}, "required": []string{"entry", "reason"}}
+
+// route 给“建议新建”的结论找一个已有条目：程序确认返回的 id 真的存在。
+func (t *Triager) route(it Item) (string, string, float64) {
+	entries, _ := t.Store.Entries("", false)
+	if len(entries) == 0 {
+		return "", "知识库里还没有条目", 0
+	}
+	var b strings.Builder
+	for _, e := range entries {
+		fmt.Fprintf(&b, "- %s（包 %s）：%s\n", e.ID, e.Pack, core.Head(e.Title(), 80))
+	}
+	raw, cost := t.Ask(routeSys, fmt.Sprintf("条目：\n%s\n候选事实：%s\n候选给的证据：%s", b.String(), it.Claim, it.Evidence), routeSchema, nil)
+	id, _ := raw["entry"].(string)
+	why, _ := raw["reason"].(string)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "", core.Head(why, 60), cost
+	}
+	if _, err := t.Store.Find(id); err != nil {
+		return "", "模型给的条目 " + id + " 不存在", cost
+	}
+	return id, why, cost
+}
 
 // dedupe 把同一目标下意思相同的结论合并（只留最早的一条，计入 Sightings）。
 func (t *Triager) dedupe(items []Item, sum *Summary) []Item {
@@ -365,7 +432,7 @@ func (t *Triager) dedupe(items []Item, sum *Summary) []Item {
 
 func (t *Triager) record(sum *Summary, a Action) {
 	sum.Actions = append(sum.Actions, a)
-	if t.DryRun {
+	if t.DryRun || a.Action == "defer" {
 		return
 	}
 	r := Record{Time: ledger.UTC(), ID: a.Item.ID, Card: a.Item.File, Target: a.Item.Target, Claim: a.Item.Claim,
@@ -696,7 +763,7 @@ func (t *Triager) apply(a Action, e *core.Entry) Action {
 	root := t.WS.Root
 	isGit := gitx.IsRepo(root) && gitx.TopLevel(root) != ""
 	if isGit && strings.TrimSpace(gitx.Run(root, "status", "--porcelain", "--", e.Path).Stdout) != "" {
-		a.Action, a.Reason = "human", "条目有未提交的改动，没有自动写入（核实通过："+a.Reason+"）"
+		a.Action, a.Reason = "human", dirtyReason+"，没有自动写入（核实通过："+a.Reason+"）"
 		return a
 	}
 	text := readFile(e.Path)
@@ -820,7 +887,7 @@ func Format(sum Summary, dryRun bool) string {
 		head += "（预演，没有写入）"
 	}
 	parts := []string{}
-	for _, k := range []string{"merge", "supersede", "archive", "expire", "dedupe", "human"} {
+	for _, k := range []string{"merge", "supersede", "archive", "expire", "dedupe", "hold", "defer", "human"} {
 		if n := sum.Count(k); n > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", label[k], n))
 		}

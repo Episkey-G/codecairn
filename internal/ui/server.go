@@ -20,6 +20,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/distill"
 	"github.com/Episkey-G/codecairn/internal/fresh"
+	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/report"
 )
@@ -242,7 +243,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"cards": cards(ws), "proposals": proposals(ws)})
+	writeJSON(w, map[string]any{"cards": cards(ws), "proposals": proposals(ws), "queued": inbox.Queued(ws)})
 }
 
 func (s *Server) obs(w http.ResponseWriter, r *http.Request) {
