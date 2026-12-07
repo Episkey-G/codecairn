@@ -375,3 +375,15 @@ func setFront(text, key, value string) string {
 	}
 	return "---\n" + strings.Join(out, "\n") + rest
 }
+
+// SetFront 在条目 frontmatter 里设置一个顶层键（见 setFront），给其他包用。
+func SetFront(text, key, value string) string { return setFront(text, key, value) }
+
+// FlowList 把字符串列表写成 YAML 的行内列表：[a, "b: c"]。
+func FlowList(xs []string) string {
+	q := make([]string, len(xs))
+	for i, x := range xs {
+		q[i] = yamlScalar(x)
+	}
+	return "[" + strings.Join(q, ", ") + "]"
+}

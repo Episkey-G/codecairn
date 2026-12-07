@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/decide"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/gitx"
 	"github.com/Episkey-G/codecairn/internal/ledger"
@@ -139,6 +140,11 @@ func (t *Triager) Reverify(ids []string, out func(string)) (ReverifySummary, err
 	})
 	max := t.WS.Settings.Reverify.MaxItems
 	done := 0
+	var observed map[string]bool
+	if t.Observe {
+		t.DryRun = true
+		observed = decide.Load(t.WS).Observed("reverify", ReverifyRule())
+	}
 	for _, c := range cands {
 		e, err := t.Store.Find(c.id)
 		if err != nil {
@@ -148,6 +154,9 @@ func (t *Triager) Reverify(ids []string, out func(string)) (ReverifySummary, err
 		if p, ok := prev[c.id]; ok && len(ids) == 0 && p.Action == "human" && p.Key == key {
 			sum.Same = append(sum.Same, c.id)
 			continue
+		}
+		if observed[c.id+"@"+key] {
+			continue // 观察档：这条在这个核实点上已经判断过
 		}
 		if (max > 0 && done >= max) || (t.WS.Settings.Triage.MaxUSDPerRun > 0 && sum.CostUSD >= t.WS.Settings.Triage.MaxUSDPerRun) || t.overBudget(now, sum.CostUSD) {
 			sum.Skipped++
@@ -160,12 +169,23 @@ func (t *Triager) Reverify(ids []string, out func(string)) (ReverifySummary, err
 		if !t.DryRun && r.Action != "defer" {
 			ledger.Append(t.WS, ReverifyLog, r)
 		}
+		if t.Observe && r.Action != "defer" {
+			what := ""
+			for _, ed := range r.Edits {
+				what += ed.Old + " → " + ed.New + "；"
+			}
+			decide.Record(t.WS, decide.Decision{Action: "reverify", Key: c.id + "@" + key, Target: c.id, Would: r.Action,
+				What: core.Head(what, 300), Reason: core.Head(r.Reason, 300), Rule: ReverifyRule(), Cost: r.CostUSD})
+		}
 		if out != nil {
 			out(fmt.Sprintf("%s（%s）→ %s：%s", c.id, c.status, reverifyLabel[r.Action], core.Head(r.Reason, 120)))
 		}
 	}
 	return sum, nil
 }
+
+// ReverifyRule 是复核的规则版本。
+func ReverifyRule() string { return decide.Rule(reverifySys, holdsSys) }
 
 var reverifyLabel = map[string]string{"stamp": "仍然成立，已刷新核实点", "update": "已按代码改正", "human": "交给人", "defer": "下次再试"}
 

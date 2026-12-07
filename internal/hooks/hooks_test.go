@@ -416,3 +416,73 @@ func TestHookAttributesByRepoAndLogsUnclaimed(t *testing.T) {
 		t.Fatalf("ignored repo should not be pending: %+v", p)
 	}
 }
+
+func TestPromptMissLogged(t *testing.T) {
+	ws, _, gw, _ := setup(t)
+	cwd := filepath.Join(gw, "internal")
+	hook(t, "prompt", map[string]any{"session_id": "m1", "prompt": "订单导出的定时任务怎么重跑", "cwd": cwd}, ws.Root)
+	hook(t, "prompt", map[string]any{"session_id": "m1", "prompt": "/compact", "cwd": cwd}, ws.Root)
+	hook(t, "prompt", map[string]any{"session_id": "m1", "prompt": "接口返回 170 签名错误怎么办", "cwd": cwd}, ws.Root)
+	lines := strings.Split(strings.TrimSpace(tk.ReadFile(t, ws.State("route-log.jsonl"))), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want a miss line and a hit line (slash commands not logged): %v", lines)
+	}
+	var miss, hit map[string]any
+	_ = json.Unmarshal([]byte(lines[0]), &miss)
+	_ = json.Unmarshal([]byte(lines[1]), &hit)
+	if miss["miss"] != true || miss["q"] != "订单导出的定时任务怎么重跑" {
+		t.Fatalf("miss: %v", miss)
+	}
+	if hit["miss"] != nil || hit["q"] != "接口返回 170 签名错误怎么办" {
+		t.Fatalf("hit: %v", hit)
+	}
+}
+
+func TestPromptMissOff(t *testing.T) {
+	ws, _, gw, _ := setup(t)
+	tk.WriteFile(t, ws.Path("codecairn.yml"), tk.ReadFile(t, ws.Path("codecairn.yml"))+"\nroute:\n  log_prompts: \"off\"\n")
+	hook(t, "prompt", map[string]any{"session_id": "m1", "prompt": "订单导出的定时任务怎么重跑", "cwd": gw}, ws.Root)
+	if _, err := os.Stat(ws.State("route-log.jsonl")); err == nil {
+		t.Fatalf("log_prompts off: nothing should be logged: %s", tk.ReadFile(t, ws.State("route-log.jsonl")))
+	}
+}
+
+func codexHook(t *testing.T, kind string, payload any, root string) string {
+	t.Helper()
+	data, _ := json.Marshal(payload)
+	var out bytes.Buffer
+	hooks.Run(kind, bytes.NewReader(data), &out, "codex", root)
+	return out.String()
+}
+
+func TestCodexHooks(t *testing.T) {
+	ws, _, gw, _ := setup(t)
+	cwd := filepath.Join(gw, "internal")
+	name, c := ctx(t, codexHook(t, "prompt", map[string]any{"session_id": "x1", "hook_event_name": "UserPromptSubmit", "prompt": "接口返回 170 签名错误怎么办", "cwd": cwd, "turn_id": "t1"}, ws.Root))
+	if name != "UserPromptSubmit" || !strings.Contains(c, "references/sig.md") {
+		t.Fatalf("codex prompt: %s %s", name, c)
+	}
+	patch := "*** Begin Patch\n*** Update File: internal/auth/sign.go\n@@\n-a\n+b\n*** End Patch\n"
+	name, c = ctx(t, codexHook(t, "tool", map[string]any{"session_id": "x2", "cwd": gw, "tool_name": "apply_patch", "tool_input": map[string]any{"command": patch}}, ws.Root))
+	if name != "PostToolUse" || !strings.Contains(c, "references/sig.md") || !strings.Contains(c, "你要改的代码") {
+		t.Fatalf("codex apply_patch should hint as an edit: %s %s", name, c)
+	}
+	tk.WriteFile(t, filepath.Join(gw, "internal", "auth", "sign.go"), "package auth\n")
+	_, c = ctx(t, codexHook(t, "tool", map[string]any{"session_id": "x3", "cwd": gw, "tool_name": "Bash", "tool_input": map[string]any{"command": []any{"bash", "-lc", "sed -n 1,40p internal/auth/sign.go"}}}, ws.Root))
+	if !strings.Contains(c, "references/sig.md") {
+		t.Fatalf("codex shell read: %s", c)
+	}
+}
+
+func TestCodexHooksConfig(t *testing.T) {
+	b, _ := json.Marshal(agent.CodexHooksConfig("/bin/codecairn"))
+	s := string(b)
+	for _, want := range []string{`"UserPromptSubmit"`, `"matcher":"Bash|apply_patch"`, `hook prompt --agent codex`, `"async":true`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %s in %s", want, s)
+		}
+	}
+	if strings.Contains(s, "InstructionsLoaded") {
+		t.Error("codex has no InstructionsLoaded")
+	}
+}

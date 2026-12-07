@@ -380,6 +380,10 @@ func TranscriptText(path string, limit int) string {
 		if b, _ := x["isCompactSummary"].(bool); b {
 			continue
 		}
+		if p, ok := x["payload"].(map[string]any); ok { // Codex 的会话记录（~/.codex/sessions/…/rollout-*.jsonl）
+			parts = append(parts, codexPart(x, p)...)
+			continue
+		}
 		msg, _ := x["message"].(map[string]any)
 		content := msg["content"]
 		switch x["type"] {
@@ -424,6 +428,71 @@ func TranscriptText(path string, limit int) string {
 		r = r[len(r)-limit:]
 	}
 	return string(r)
+}
+
+// codexPart 把 Codex 会话记录的一行转成和 Claude 一样的“【用户】【助手】【工具】”片段。
+func codexPart(x, p map[string]any) []string {
+	if x["type"] != "response_item" {
+		return nil
+	}
+	switch p["type"] {
+	case "message":
+		var out []string
+		list, _ := p["content"].([]any)
+		for _, ci := range list {
+			c, _ := ci.(map[string]any)
+			t, _ := c["text"].(string)
+			if strings.TrimSpace(t) == "" || strings.HasPrefix(strings.TrimLeft(t, " \t\n"), "<") {
+				continue
+			}
+			switch p["role"] {
+			case "user":
+				out = append(out, "【用户】"+core.Head(t, 1500))
+			case "assistant":
+				out = append(out, "【助手】"+core.Head(t, 2000))
+			}
+		}
+		return out
+	case "function_call", "custom_tool_call", "local_shell_call":
+		raw := p["arguments"]
+		if raw == nil {
+			raw = p["input"]
+		}
+		if raw == nil {
+			raw = p["action"]
+		}
+		brief := ""
+		switch v := raw.(type) {
+		case string:
+			var m map[string]any
+			if json.Unmarshal([]byte(v), &m) == nil {
+				raw = m
+			} else {
+				brief = v
+			}
+		}
+		if m, ok := raw.(map[string]any); ok {
+			switch c := m["command"].(type) {
+			case string:
+				brief = c
+			case []any:
+				ps := make([]string, len(c))
+				for i, y := range c {
+					ps[i] = fmt.Sprint(y)
+				}
+				brief = strings.Join(ps, " ")
+			}
+		}
+		if brief == "" {
+			return nil
+		}
+		name, _ := p["name"].(string)
+		if name == "" {
+			name = "shell"
+		}
+		return []string{fmt.Sprintf("【工具 %s】%s", name, core.Head(brief, 160))}
+	}
+	return nil
 }
 
 // entryText 是条目的标题和正文：frontmatter（锚点、提交号、指纹）对判断“写没写过”没用，不送。

@@ -42,6 +42,9 @@ type Settings struct {
 		RelToTop  float64 `yaml:"rel_to_top"`
 		TopK      int     `yaml:"top_k"`
 		HintLimit int     `yaml:"hint_limit"`
+		// 提问原文记不记进本机的 route-log（只在 state 目录，不进 git）：
+		// text（默认）记前 200 字，用来找知识缺口（gaps）、补触发词（tune）、抽真实提问做评测（eval harvest）；off 不记
+		LogPrompts string `yaml:"log_prompts"`
 	} `yaml:"route"`
 	Distill struct {
 		// 只处理 cwd 含这些片段的会话；空表示全部捕获到的会话
@@ -81,6 +84,9 @@ type Settings struct {
 	Reverify struct {
 		// 定时任务开了沉淀时，沉淀后自动复核；false 时只能手动 codecairn reverify
 		Auto bool `yaml:"auto"`
+		// Mode 是放权档位，写了就以它为准（见 internal/decide）：off 不做；observe 只记“本来会怎么做”，
+		// 人在 codecairn decisions 里标同意或不同意；auto 直接写（进 git、可撤回）。没写时按 auto 开关
+		Mode string `yaml:"mode"`
 		// 每次运行最多复核几条（按最近使用次数排序，常用的先复核）
 		MaxItems int `yaml:"max_items"`
 	} `yaml:"reverify"`
@@ -90,7 +96,9 @@ type Settings struct {
 	// Triage 是候选卡的自动分诊（见 internal/triage）
 	Triage struct {
 		// 定时任务开了沉淀时，沉淀后自动分诊；false 时只能手动 codecairn triage
-		Auto  bool   `yaml:"auto"`
+		Auto bool `yaml:"auto"`
+		// Mode：off | observe | auto，同 reverify.mode
+		Mode  string `yaml:"mode"`
 		Model string `yaml:"model"`
 		// 单次调用上限（美元）、每次运行最多核实几条、每次运行最多花多少（美元，0 不限）
 		BudgetPerCall string  `yaml:"budget_per_call"`
@@ -103,6 +111,14 @@ type Settings struct {
 		Runtime     string `yaml:"runtime"`
 		RuntimeDays int    `yaml:"runtime_days"`
 	} `yaml:"triage"`
+	// Tune 是按真实提问补触发词（见 internal/tune，不调模型）：提问没命中、Agent 随后自己打开了某条条目，
+	// 多个会话都这样时，提议给那条补一个触发词，并用 evals.md 回放确认没把别的题改坏
+	Tune struct {
+		// 定时巡检时怎么处理提议：off、observe（默认，只记进 decisions，等人看）、auto（直接写进条目，进 git、可撤回）
+		Mode string `yaml:"mode"`
+		// 至少几个会话这样问过才提议（默认 2）
+		MinSessions int `yaml:"min_sessions"`
+	} `yaml:"tune"`
 	// 知识库的变更日志（进 git、只追加）：新建条目、核实结论都记一行，人能直接读、能 grep
 	LogFile string `yaml:"log_file"`
 	// Naming 是条目命名规范（见 naming.go 和 spec/ENTRY-FORMAT.md 的“命名”一节）
@@ -172,6 +188,7 @@ func DefaultSettings() Settings {
 	s.Triage.Auto, s.Triage.Model, s.Triage.BudgetPerCall = true, "haiku", "0.3"
 	s.Triage.MaxItems, s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 60, 1.0, 14
 	s.Triage.Runtime, s.Triage.RuntimeDays = "merge", 30
+	s.Tune.Mode, s.Tune.MinSessions = "observe", 2
 	s.Naming.MaxLen = 32
 	return s
 }

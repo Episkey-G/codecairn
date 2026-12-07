@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/decide"
 	"github.com/Episkey-G/codecairn/internal/distill"
 	"github.com/Episkey-G/codecairn/internal/gitx"
 	"github.com/Episkey-G/codecairn/internal/inbox"
@@ -182,8 +183,11 @@ type Triager struct {
 	Ask    Asker
 	Now    func() time.Time
 	DryRun bool
-	tmp    string            // 远端主分支快照的临时目录
-	snaps  map[string]string // 仓库名 → 快照目录
+	// Observe 是观察档（见 internal/decide）：照常判断但不写知识库（隐含 DryRun），
+	// 每条“本来会怎么做”记进 decisions.jsonl；同一规则版本下观察过的不再重复判断。
+	Observe bool
+	tmp     string            // 远端主分支快照的临时目录
+	snaps   map[string]string // 仓库名 → 快照目录
 }
 
 // New 构造 Triager；ask 为 nil 时用 claude -p。
@@ -295,7 +299,20 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 	cfg := t.WS.Settings.Triage
 	var sum Summary
 	defer t.cleanup()
+	if t.Observe {
+		t.DryRun = true
+	}
 	items := t.dedupe(Load(t.WS), &sum)
+	if t.Observe {
+		seen := decide.Load(t.WS).Observed("triage", Rule(t.WS))
+		kept := items[:0]
+		for _, it := range items {
+			if !seen[it.ID] {
+				kept = append(kept, it)
+			}
+		}
+		items = kept
+	}
 	now := t.Now()
 	verified := 0
 	for _, it := range items {
@@ -468,8 +485,26 @@ func (t *Triager) dedupe(items []Item, sum *Summary) []Item {
 	return keep
 }
 
+// Rule 是分诊的规则版本：提示词和决定结果的配置。改了任何一个，观察档会重新观察。
+func Rule(ws *core.Workspace) string {
+	c := ws.Settings.Triage
+	return decide.Rule(verifySys, recheckSys, routeSys, recheckClaimSys, practiceSys,
+		fmt.Sprint(c.ExpireDays, c.Runtime, c.RuntimeDays))
+}
+
 func (t *Triager) record(sum *Summary, a Action) {
 	sum.Actions = append(sum.Actions, a)
+	if t.Observe && a.Action != "defer" {
+		what := a.Item.Claim
+		if a.V != nil && a.V.Sentence != "" {
+			what = a.V.Sentence
+		}
+		if a.Action == "supersede" && a.V != nil {
+			what = a.V.Old + " → " + a.V.New
+		}
+		decide.Record(t.WS, decide.Decision{Action: "triage", Key: a.Item.ID, Target: a.Item.Target, Would: a.Action,
+			What: core.Head(what, 300), Reason: core.Head(a.Reason, 300), Rule: Rule(t.WS), Cost: a.Cost})
+	}
 	if t.DryRun || a.Action == "defer" {
 		return
 	}

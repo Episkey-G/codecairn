@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/decide"
 	"github.com/Episkey-G/codecairn/internal/distill"
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/ledger"
@@ -155,6 +156,33 @@ func TestTriage(t *testing.T) {
 		t.Fatal("dry run must not log")
 	}
 
+	// 观察档：不写，记下“本来会怎么做”；同一规则版本下第二次不再为同一条花 token
+	obs := triage.New(ws, st, f.ask)
+	obs.Observe = true
+	if _, err := obs.Run(nil); err != nil {
+		t.Fatal(err)
+	}
+	if tk.ReadFile(t, entryPath) != before {
+		t.Fatal("observe must not write")
+	}
+	ds := decide.Load(ws).Decisions
+	would := map[string]int{}
+	for _, d := range ds {
+		would[d.Would]++
+	}
+	if would["merge"] != 1 || would["supersede"] != 1 || would["archive"] != 2 {
+		t.Fatalf("observed decisions: %v", would)
+	}
+	calls := f.calls
+	obs = triage.New(ws, st, f.ask)
+	obs.Observe = true
+	if _, err := obs.Run(nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.calls-calls > 2 { // 只有没被记成决定的（搁置的新建要再找一次归属）可能再调
+		t.Fatalf("second observe run should skip observed items, made %d calls", f.calls-calls)
+	}
+
 	sum, err = triage.New(ws, st, f.ask).Run(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +230,7 @@ func TestTriage(t *testing.T) {
 	}
 
 	// 第二次运行：不重复处理，不花钱
-	calls := f.calls
+	calls = f.calls
 	sum, _ = triage.New(ws, st, f.ask).Run(nil)
 	if f.calls != calls || sum.Count("merge")+sum.Count("supersede")+sum.Count("human") != 0 {
 		t.Errorf("second run should be a no-op: %+v calls %d→%d", sum.Actions, calls, f.calls)

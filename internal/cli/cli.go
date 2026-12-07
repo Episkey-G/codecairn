@@ -19,6 +19,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/claim"
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/distill"
+	"github.com/Episkey-G/codecairn/internal/doctor"
 	"github.com/Episkey-G/codecairn/internal/evals"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/gitx"
@@ -72,7 +73,18 @@ const usage = `codecairn 命令行。
                                      装每日巡检（check --all --notify + lint），默认 09:00；--distill 另外抽候选（会调模型）
   schedule status | uninstall | run [--distill]
                                      看定时任务和各知识库最近一次巡检；卸载；立刻跑一次（定时器调用的就是它）
-  eval [包…]                         离线路由回放：用各包 evals.md 的题检查不调模型的匹配；有失败时退出码 1
+  gaps [--days N] [--min N] [--json]  知识缺口（0 token，只看本机日志）：反复被问却没有条目命中的提问、路由漏掉的、
+                                     排障条目被反复找上门的、分诊时没地方放的新主题
+  gaps draft <编号> <包>/<id> --kind K [--repo R --path P]
+                                     把一个新主题或知识缺口建成草稿条目（status: draft，说法放进“待核实”）
+  eval [包…]                         离线路由回放：用各包 evals.md 的题（和 holdout.md 的留出题）检查不调模型的匹配；有失败时退出码 1
+  eval harvest [--write]             从本机路由日志抽真实提问做留出题（固定五分之一，tune 从不拿它们调），写进各包 holdout.md
+  tune [--write] [--min N] | tune undo <提交号>
+                                     按真实提问补触发词（0 token）：没命中、Agent 随后自己打开了某条的提问，多个会话都这样时
+                                     提议给它补一个短语，evals.md 回放不回退才提议；--write 写进条目，每条单独提交
+  decisions [--action A] [--all] | decisions agree|disagree <编号> [--note 说明]
+                                     自动动作（triage、reverify、tune）的档位和观察档记下的“本来会怎么做”；
+                                     逐条标同意或不同意，同意率够高再把 <动作>.mode 改成 auto
   bench [包…] --models M1,M2 [--baseline] [--judge M] [--out 报告.md] [--workers N]
                                      答题评测：把各包 evals.md 里的答题题目交给几个模型（haiku，或模型页配的 服务商/模型，
                                      或 codecairn.yml 的 models 里配的），按要点打分，对比效果、token 和花费；
@@ -84,16 +96,20 @@ const usage = `codecairn 命令行。
   inbox [done <文件…>]               列出待处理的候选卡和待确认的核实提议；done 归档处理完的卡
   distill [--since D] [--limit N] [--dry-run] [--notify]
                                      从新会话和自动记忆里抽候选事实（便宜模型），生成候选卡
-  triage [--dry-run] [--limit N] | triage undo <提交号>
+  triage [--dry-run | --observe] [--limit N] | triage undo <提交号>
                                      候选卡自动分诊：对照代码核实，能判定的直接并入条目或归档（进 git、可撤回），
                                      只把代码查不到的留给人；--dry-run 只看会怎么处理（仍会调模型）
-  reverify [<id>…] [--dry-run] [--limit N] | reverify undo <提交号>
+  reverify [<id>…] [--dry-run | --observe] [--limit N] | reverify undo <提交号>
                                      复核过期条目（CHANGED、TOUCHED）：对照代码改动判断，还成立就刷新核实点，
                                      不成立就按代码改正（逐字引用核对 + 独立复核，进 git、可撤回），判断不了的留给人
   report [起始日期]                   各会话对知识包的使用和沉淀统计
-  hook <prompt|tool|stop|instructions|session> [--agent claude]
+  hook <prompt|tool|stop|instructions|session> [--agent claude|codex]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
-  hooks --print [--command CMD]      打印 Claude Code settings.json 的 hooks 片段（命令默认用绝对路径）
+  hooks --print [--agent codex] [--command CMD]
+                                     打印 Claude Code settings.json 的 hooks 片段（--agent codex：Codex 的 ~/.codex/hooks.json；
+                                     命令默认用绝对路径）
+  doctor                             自检：二进制、git、当前目录用哪个知识库、仓库登记（浅克隆、远端）、路由表、
+                                     Claude Code 和 Codex 的 hook 有没有接上或重复、hook 报错、模型密钥、定时任务
   ui [--port N] [--no-open] [--read-only] [--view inbox|entries|lint|obs]
                                      打开本机网页：浏览知识库、看待核实和需复核的条目、看运行状态；
                                      在终端里启动时可以在页面上归档候选、确认或驳回提议、核实条目
@@ -433,6 +449,9 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, nil
 
 	case "eval":
+		if len(rest) > 0 && rest[0] == "harvest" {
+			return harvestCmd(rest[1:], root, env)
+		}
 		a, err := parse(rest, nil, nil)
 		if err != nil {
 			return 0, err
@@ -539,7 +558,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, nil
 
 	case "triage":
-		a, err := parse(rest, []string{"dry-run"}, []string{"limit"})
+		a, err := parse(rest, []string{"dry-run", "observe"}, []string{"limit"})
 		if err != nil {
 			return 0, err
 		}
@@ -568,7 +587,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			return 0, core.Errorf("triage：找不到 claude 命令")
 		}
 		t := triage.New(ws, store, nil)
-		t.DryRun = a.bools["dry-run"]
+		t.DryRun, t.Observe = a.bools["dry-run"], a.bools["observe"]
 		sum, err := t.Run(env.out)
 		if err != nil {
 			return 0, err
@@ -577,7 +596,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, nil
 
 	case "reverify":
-		a, err := parse(rest, []string{"dry-run"}, []string{"limit"})
+		a, err := parse(rest, []string{"dry-run", "observe"}, []string{"limit"})
 		if err != nil {
 			return 0, err
 		}
@@ -603,7 +622,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			return 0, core.Errorf("reverify：找不到 claude 命令")
 		}
 		t := triage.New(ws, store, nil)
-		t.DryRun = a.bools["dry-run"]
+		t.DryRun, t.Observe = a.bools["dry-run"], a.bools["observe"]
 		sum, err := t.Reverify(a.pos, env.out)
 		if err != nil {
 			return 0, err
@@ -662,18 +681,26 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, nil
 
 	case "hooks":
-		a, err := parse(rest, []string{"print"}, []string{"command"})
+		a, err := parse(rest, []string{"print"}, []string{"command", "agent"})
 		if err != nil {
 			return 0, err
 		}
 		if !a.bools["print"] {
-			return 0, core.Errorf("用法：hooks --print [--command CMD]")
+			return 0, core.Errorf("用法：hooks --print [--agent claude|codex] [--command CMD]")
 		}
 		command := a.vals["command"]
 		if command == "" {
 			command = DefaultCommand()
 		}
-		b, err := index.MarshalJSON(agent.HooksConfig(command), "  ")
+		cfg := agent.HooksConfig(command)
+		switch a.vals["agent"] {
+		case "", "claude", "claude-code":
+		case "codex":
+			cfg = agent.CodexHooksConfig(command)
+		default:
+			return 0, core.Errorf("--agent 只支持 claude 和 codex")
+		}
+		b, err := index.MarshalJSON(cfg, "  ")
 		if err != nil {
 			return 0, err
 		}
@@ -915,6 +942,35 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 
 	case "schedule":
 		return scheduleCmd(rest, root, env)
+
+	case "gaps":
+		return gapsCmd(rest, root, env)
+
+	case "tune":
+		return tuneCmd(rest, root, env)
+
+	case "decisions":
+		return decisionsCmd(rest, root, env)
+
+	case "doctor":
+		if _, err := parse(rest, nil, nil); err != nil {
+			return 0, err
+		}
+		fails := 0
+		mark := map[string]string{doctor.OK: "✓", doctor.Warn: "!", doctor.Fail: "✗", doctor.Info: "·"}
+		for _, c := range doctor.Run(doctor.Options{Root: root, Prog: env.Prog}) {
+			env.out(fmt.Sprintf("%s %s：%s", mark[c.Level], c.Name, c.Msg))
+			if c.Fix != "" {
+				env.out("    → " + c.Fix)
+			}
+			if c.Level == doctor.Fail {
+				fails++
+			}
+		}
+		if fails > 0 {
+			return 1, nil
+		}
+		return 0, nil
 
 	case "claim":
 		a, err := parse(rest, []string{"ignore"}, []string{"to"})

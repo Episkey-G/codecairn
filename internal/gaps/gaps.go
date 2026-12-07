@@ -1,0 +1,385 @@
+// Package gaps 从本机的路由日志和分诊记录里找“知识缺口”，全部不调模型：
+//
+//   - Clusters：反复被问、却没有条目命中的提问（hook 记下的 miss），按字面相近归成一类；
+//     问完之后 Agent 自己打开了哪条条目也一并记下：打开了说明知识有、路由漏了（交给 tune 补触发词），
+//     没打开说明知识库里确实没有；
+//   - Recurring：同一条排障 / 坑类条目短期内被很多会话因为类似现象找上门：问题在反复出现；
+//   - NewTopics：分诊时“找不到合适条目、先搁置”的新主题候选，被多次会话提到就值得建一条。
+//
+// 数据只来自 state 目录（route-log.jsonl、triage-log.jsonl），不进 git，也不离开本机。
+package gaps
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/inbox"
+	"github.com/Episkey-G/codecairn/internal/match"
+)
+
+// Rec 是 route-log.jsonl 的一行。
+type Rec struct {
+	Time      string    `json:"time"`
+	Event     string    `json:"event"`
+	SessionID string    `json:"session_id"`
+	Cwd       string    `json:"cwd"`
+	IDs       []string  `json:"ids"`
+	Miss      bool      `json:"miss"`
+	Q         string    `json:"q"`
+	T         time.Time `json:"-"`
+}
+
+const stamp = "2006-01-02T15:04:05Z"
+
+// Load 读路由日志，条目 id 按别名换成现在的 id（改过名的条目统计不断）。
+func Load(ws *core.Workspace) []Rec {
+	all, _ := (&core.Store{WS: ws}).Entries("", false)
+	resolve := core.Resolve(all)
+	var out []Rec
+	eachLine(ws.State("route-log.jsonl"), func(b []byte) {
+		var r Rec
+		if json.Unmarshal(b, &r) != nil {
+			return
+		}
+		t, err := time.Parse(stamp, r.Time)
+		if err != nil {
+			return
+		}
+		r.T = t
+		for i, id := range r.IDs {
+			r.IDs[i] = resolve(id)
+		}
+		out = append(out, r)
+	})
+	sort.SliceStable(out, func(i, j int) bool { return out[i].T.Before(out[j].T) })
+	return out
+}
+
+func eachLine(path string, fn func([]byte)) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
+	for sc.Scan() {
+		if len(sc.Bytes()) > 0 {
+			fn(sc.Bytes())
+		}
+	}
+}
+
+// OpenWindow 是提问之后多久内打开的条目算“为这个提问打开的”。
+const OpenWindow = 30 * time.Minute
+
+// OpenedAfter 是每条提问之后、同一会话 OpenWindow 内打开过的条目（按日志下标）。
+func OpenedAfter(recs []Rec) map[int][]string {
+	bySess := map[string][]int{}
+	for i, r := range recs {
+		if r.SessionID != "" {
+			bySess[r.SessionID] = append(bySess[r.SessionID], i)
+		}
+	}
+	out := map[int][]string{}
+	for _, idx := range bySess {
+		for k, i := range idx {
+			r := recs[i]
+			if r.Event != "prompt" || r.Q == "" {
+				continue
+			}
+			seen := map[string]bool{}
+			for _, j := range idx[k+1:] {
+				o := recs[j]
+				if o.Event == "prompt" && o.Q != "" { // 下一个提问开始，就不再算这一个的
+					break
+				}
+				if o.T.Sub(r.T) > OpenWindow {
+					break
+				}
+				if o.Event != "open" {
+					continue
+				}
+				for _, id := range o.IDs {
+					if !seen[id] {
+						seen[id] = true
+						out[i] = append(out[i], id)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Holdout 判断一个提问是不是留作评测的：按原文哈希固定抽五分之一。
+// tune 永远不拿这些提问补触发词，eval harvest 只从这些提问里抽题，评测分数就不会被调参“背题”抬高。
+func Holdout(q string) bool {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strings.Join(strings.Fields(match.Norm(q)), " ")))
+	return h.Sum32()%5 == 0
+}
+
+// Gap 是一类相近的、没命中条目的提问。
+type Gap struct {
+	Key       string         `json:"key"`       // 稳定的编号：第一条提问的哈希
+	Questions []string       `json:"questions"` // 去重后的原文，最多 5 条
+	Count     int            `json:"count"`     // 一共被问了几次
+	Sessions  int            `json:"sessions"`  // 来自几个会话
+	Terms     []string       `json:"terms"`     // 多数提问共有的词
+	Last      string         `json:"last"`      // 最近一次（本地时间）
+	Opened    map[string]int `json:"opened"`    // 问完之后 Agent 自己打开的条目 → 次数
+	bi        map[string]int
+	members   []map[string]bool
+	sessions  map[string]bool
+}
+
+// Kind 是缺口的类别：routing（知识有，路由漏了）或 missing（知识库里没有）。
+func (g *Gap) Kind() string {
+	if len(g.Opened) > 0 {
+		return "routing"
+	}
+	return "missing"
+}
+
+// TopOpened 是被打开次数最多的条目。
+func (g *Gap) TopOpened() string {
+	best, n := "", 0
+	for id, c := range g.Opened {
+		if c > n || (c == n && id < best) {
+			best, n = id, c
+		}
+	}
+	return best
+}
+
+func jaccard(a, b map[string]bool) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	n := 0
+	for k := range a {
+		if b[k] {
+			n++
+		}
+	}
+	return float64(n) / float64(len(a)+len(b)-n)
+}
+
+// Similar 是两段文字按字二元组 / 词的相似度（0–1）。
+func Similar(a, b string) float64 { return jaccard(match.Bigrams(a), match.Bigrams(b)) }
+
+// Clusters 把 since 之后没命中的提问按相似度（和类里任意一条的 Jaccard ≥ 0.4）归类，
+// 只返回来自至少 minSessions 个会话的类，问得多的在前。
+func Clusters(recs []Rec, since time.Time, minSessions int) []*Gap {
+	opened := OpenedAfter(recs)
+	var gs []*Gap
+	for i, r := range recs {
+		if !r.Miss || r.Q == "" || r.T.Before(since) {
+			continue
+		}
+		bi := match.Bigrams(r.Q)
+		var g *Gap
+		best := 0.0
+		for _, c := range gs {
+			for _, m := range c.members {
+				if s := jaccard(bi, m); s >= 0.4 && s > best {
+					g, best = c, s
+				}
+			}
+		}
+		if g == nil {
+			g = &Gap{Key: key(r.Q), Opened: map[string]int{}, bi: map[string]int{}, sessions: map[string]bool{}}
+			gs = append(gs, g)
+		}
+		g.Count++
+		g.members = append(g.members, bi)
+		for k := range bi {
+			g.bi[k]++
+		}
+		sid := r.SessionID
+		if sid == "" {
+			sid = r.Time
+		}
+		g.sessions[sid] = true
+		if !contains(g.Questions, r.Q) && len(g.Questions) < 5 {
+			g.Questions = append(g.Questions, r.Q)
+		}
+		g.Last = r.T.Local().Format("2006-01-02 15:04")
+		for _, id := range opened[i] {
+			g.Opened[id]++
+		}
+	}
+	var out []*Gap
+	for _, g := range gs {
+		g.Sessions = len(g.sessions)
+		if g.Sessions < minSessions {
+			continue
+		}
+		for k, n := range g.bi {
+			if n*2 >= g.Count && n >= 2 {
+				g.Terms = append(g.Terms, k)
+			}
+		}
+		sort.Strings(g.Terms)
+		if len(g.Terms) > 8 {
+			g.Terms = g.Terms[:8]
+		}
+		out = append(out, g)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Sessions != out[j].Sessions {
+			return out[i].Sessions > out[j].Sessions
+		}
+		return out[i].Count > out[j].Count
+	})
+	return out
+}
+
+func key(s string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(s))
+	return fmt.Sprintf("g%07x", h.Sum32()&0xfffffff)
+}
+
+func contains(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// Recur 是一条被反复找上门的排障 / 坑类条目。
+type Recur struct {
+	ID       string   `json:"id"`
+	Sessions int      `json:"sessions"`
+	Days     int      `json:"days"`
+	Samples  []string `json:"samples"`
+}
+
+// RecurKinds 是会统计“反复出现”的条目种类：它们描述的是问题，问题反复出现说明解法可能只是治标。
+var RecurKinds = map[string]bool{"troubleshoot": true, "pitfall": true}
+
+// Recurring 找 days 天内按提问被 ≥ min 个不同会话命中的排障 / 坑类条目。
+// kinds 是条目 id → kind（来自路由表）。
+func Recurring(recs []Rec, kinds map[string]string, now time.Time, days, min int) []Recur {
+	since := now.AddDate(0, 0, -days)
+	sess := map[string]map[string]bool{}
+	samples := map[string][]string{}
+	for _, r := range recs {
+		if r.Event != "prompt" || r.T.Before(since) || r.SessionID == "" {
+			continue
+		}
+		for _, id := range r.IDs {
+			if !RecurKinds[kinds[id]] {
+				continue
+			}
+			if sess[id] == nil {
+				sess[id] = map[string]bool{}
+			}
+			if !sess[id][r.SessionID] && r.Q != "" && len(samples[id]) < 3 {
+				samples[id] = append(samples[id], r.Q)
+			}
+			sess[id][r.SessionID] = true
+		}
+	}
+	var out []Recur
+	for id, s := range sess {
+		if len(s) >= min {
+			out = append(out, Recur{ID: id, Sessions: len(s), Days: days, Samples: samples[id]})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Sessions != out[j].Sessions {
+			return out[i].Sessions > out[j].Sessions
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// Topic 是一组分诊时搁置的新主题候选：找不到能放进去的已有条目。
+type Topic struct {
+	Key    string   `json:"key"`
+	Claims []string `json:"claims"`
+	Cards  int      `json:"cards"` // 来自几张候选卡（一张卡对应一个会话或记忆文件）
+	Last   string   `json:"last"`
+}
+
+// heldNew 是 triage 搁置“建议新建”时写的原因开头（见 triage.Run）。
+const heldNew = "没有合适的已有条目可以放"
+
+// NewTopics 读 triage-log.jsonl 里因为没有合适条目而搁置的候选，按相似度（Jaccard ≥ 0.3）归类，
+// 只返回来自至少 minCards 张卡的类。
+func NewTopics(ws *core.Workspace, minCards int) []*Topic {
+	type rec struct {
+		Time, ID, Card, Target, Claim, Action, Reason string
+	}
+	latest := map[string]rec{} // 同一条候选可能被处理过几次，以最后一次为准
+	var order []string
+	eachLine(ws.State(inbox.TriageLog), func(b []byte) {
+		var r rec
+		if json.Unmarshal(b, &r) != nil || r.ID == "" {
+			return
+		}
+		if _, ok := latest[r.ID]; !ok {
+			order = append(order, r.ID)
+		}
+		latest[r.ID] = r
+	})
+	type group struct {
+		t     *Topic
+		bis   []map[string]bool
+		cards map[string]bool
+	}
+	var gs []*group
+	for _, id := range order {
+		r := latest[id]
+		if r.Action != "hold" || !strings.HasPrefix(r.Reason, heldNew) || strings.TrimSpace(r.Claim) == "" {
+			continue
+		}
+		bi := match.Bigrams(r.Claim)
+		var g *group
+		for _, c := range gs {
+			for _, m := range c.bis {
+				if jaccard(bi, m) >= 0.3 {
+					g = c
+					break
+				}
+			}
+			if g != nil {
+				break
+			}
+		}
+		if g == nil {
+			g = &group{t: &Topic{Key: key(r.Claim)}, cards: map[string]bool{}}
+			gs = append(gs, g)
+		}
+		g.bis = append(g.bis, bi)
+		g.cards[r.Card] = true
+		if !contains(g.t.Claims, r.Claim) {
+			g.t.Claims = append(g.t.Claims, r.Claim)
+		}
+		if r.Time > g.t.Last {
+			g.t.Last = r.Time
+		}
+	}
+	var out []*Topic
+	for _, g := range gs {
+		g.t.Cards = len(g.cards)
+		if g.t.Cards >= minCards {
+			out = append(out, g.t)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Cards > out[j].Cards })
+	return out
+}

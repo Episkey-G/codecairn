@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/decide"
 	"github.com/Episkey-G/codecairn/internal/distill"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/triage"
+	"github.com/Episkey-G/codecairn/internal/tune"
 )
 
 // Target 是一次巡检要处理的知识库。
@@ -42,6 +44,7 @@ type Last struct {
 	Distill  string `json:"distill,omitempty"`
 	Triage   string `json:"triage,omitempty"`
 	Reverify string `json:"reverify,omitempty"`
+	Tune     string `json:"tune,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
 
@@ -82,7 +85,9 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 	var errs []string
 
 	// 会自动复核时，“需要复核”的通知等复核完再弹，只提醒剩下要人看的
-	reverify := withDistill && ws.Settings.Reverify.Auto
+	triageMode := decide.Mode(ws.Settings.Triage.Mode, ws.Settings.Triage.Auto)
+	reverifyMode := decide.Mode(ws.Settings.Reverify.Mode, ws.Settings.Reverify.Auto)
+	reverify := withDistill && reverifyMode == decide.Auto
 	report, _, err := fresh.CheckAll(ws, store, true, !reverify, prog)
 	if err != nil {
 		errs = append(errs, "check："+err.Error())
@@ -116,24 +121,64 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 				last.Distill = fmt.Sprintf("distill：处理了 %d 个来源", n)
 				out(last.Distill)
 			}
-			if ws.Settings.Triage.Auto {
-				sum, err := triage.New(ws, store, nil).Run(out)
+			if triageMode != decide.Off {
+				t := triage.New(ws, store, nil)
+				t.Observe = triageMode == decide.Observe
+				sum, err := t.Run(out)
 				if err != nil {
 					errs = append(errs, "triage："+err.Error())
 				} else {
-					last.Triage = triage.Format(sum, false)
+					last.Triage = triage.Format(sum, t.Observe)
+					if t.Observe {
+						last.Triage = "（观察档，没写入）" + last.Triage
+					}
 					out(last.Triage)
 				}
 			}
-			if reverify {
-				sum, err := triage.New(ws, store, nil).Reverify(nil, out)
+			if reverifyMode != decide.Off {
+				t := triage.New(ws, store, nil)
+				t.Observe = reverifyMode == decide.Observe
+				sum, err := t.Reverify(nil, out)
 				if err != nil {
 					errs = append(errs, "reverify："+err.Error())
 				} else {
-					last.Reverify = strings.SplitN(triage.FormatReverify(sum, false), "\n", 2)[0]
+					last.Reverify = strings.SplitN(triage.FormatReverify(sum, t.Observe), "\n", 2)[0]
+					if t.Observe {
+						last.Reverify = "（观察档，没写入）" + last.Reverify
+					}
 					out(last.Reverify)
 				}
 			}
+		}
+	}
+	// 补触发词：0 token，不管开没开沉淀都跑
+	if mode := decide.Mode(ws.Settings.Tune.Mode, false); mode != decide.Off {
+		if res, err := tune.Propose(ws, store, ws.Settings.Tune.MinSessions); err != nil {
+			errs = append(errs, "tune："+err.Error())
+		} else if len(res.Proposals) > 0 {
+			applied := 0
+			for _, p := range res.Proposals {
+				if mode == decide.Auto {
+					if c, skip, err := tune.Apply(ws, store, p); err == nil && skip == "" {
+						applied++
+						out(fmt.Sprintf("tune：%s 补触发词“%s” %s", p.ID, p.Phrase, c))
+					}
+					continue
+				}
+				seen := decide.Load(ws).Observed("tune", tune.Rule(ws.Settings.Tune.MinSessions))
+				key := p.ID + "+" + p.Phrase
+				if !seen[key] {
+					decide.Record(ws, decide.Decision{Action: "tune", Key: key, Target: p.ID, Would: "add-trigger",
+						What: "补触发词“" + p.Phrase + "”", Reason: fmt.Sprintf("%d 个会话这样问过、没被提示、之后自己打开了它；evals.md 通过 %d → %d", p.Sessions, p.EvalBefore, p.EvalAfter),
+						Rule: tune.Rule(ws.Settings.Tune.MinSessions)})
+				}
+			}
+			if mode == decide.Auto {
+				last.Tune = fmt.Sprintf("tune：补了 %d 个触发词", applied)
+			} else {
+				last.Tune = fmt.Sprintf("tune：%d 条补触发词的提议（观察档，codecairn decisions 查看）", len(res.Proposals))
+			}
+			out(last.Tune)
 		}
 	}
 	if reverify {

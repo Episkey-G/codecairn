@@ -20,9 +20,9 @@ const (
 	Warn  = "提醒"
 )
 
-// Finding 是一个问题。Where 是 包/id，或 SKILL.md 的路径。
+// Finding 是一个问题。Where 是 包/id，或 SKILL.md 的路径。Kind 是界面上的分组（空表示一般的结构问题）。
 type Finding struct {
-	Level, Where, Msg string
+	Level, Where, Msg, Kind string
 }
 
 func (f Finding) String() string { return fmt.Sprintf("%s %s：%s", f.Level, f.Where, f.Msg) }
@@ -36,7 +36,7 @@ func Run(ws *core.Workspace, store *core.Store) ([]Finding, error) {
 	index.Refresh(ws)
 	var out []Finding
 	add := func(level, where, format string, a ...any) {
-		out = append(out, Finding{level, where, fmt.Sprintf(format, a...)})
+		out = append(out, Finding{level, where, fmt.Sprintf(format, a...), ""})
 	}
 	packs := store.PackDirs(false)
 	ids := map[string][]string{} // id → 所在的包
@@ -107,6 +107,7 @@ func Run(ws *core.Workspace, store *core.Store) ([]Finding, error) {
 		}
 		out = append(out, links(e.Path, where)...)
 	}
+	out = append(out, overlaps(entries)...)
 	for _, p := range packs {
 		skill := filepath.Join(ws.PacksDir(), p, "SKILL.md")
 		if !core.IsFile(skill) {
@@ -154,7 +155,7 @@ func links(path, where string) []Finding {
 			}
 			seen[target] = true
 			if _, err := os.Stat(filepath.Join(filepath.Dir(path), filepath.FromSlash(target))); err != nil {
-				out = append(out, Finding{Error, where, fmt.Sprintf("链接 %s 指向的文件不存在", target)})
+				out = append(out, Finding{Error, where, fmt.Sprintf("链接 %s 指向的文件不存在", target), ""})
 			}
 		}
 	}
@@ -192,5 +193,120 @@ func sortedKeys(m map[string][]string) []string {
 		out = append(out, k)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// anchorKey 是锚定路径去掉末尾通配之后的目录或文件：internal/auth/** → internal/auth。
+func anchorKey(p string) string {
+	p = strings.TrimPrefix(strings.TrimSpace(p), "./")
+	for _, suf := range []string{"/**", "/*", "**", "*"} {
+		p = strings.TrimSuffix(p, suf)
+	}
+	return strings.TrimSuffix(p, "/")
+}
+
+// sharedAnchor 返回两条条目锚定的同一处代码（同仓库，路径相同或一个在另一个下面）；没有时返回空。
+// 锚定整个仓库（** 或空路径）的不算：太宽，几乎和谁都重合。
+func sharedAnchor(a, b *core.Entry) string {
+	for _, x := range a.Anchors {
+		for _, y := range b.Anchors {
+			if x.Repo != y.Repo {
+				continue
+			}
+			for _, px := range x.Paths {
+				kx := anchorKey(px)
+				if kx == "" || strings.ContainsAny(kx, "*?[") {
+					continue
+				}
+				for _, py := range y.Paths {
+					ky := anchorKey(py)
+					if ky == "" || strings.ContainsAny(ky, "*?[") {
+						continue
+					}
+					if kx == ky || strings.HasPrefix(kx, ky+"/") || strings.HasPrefix(ky, kx+"/") {
+						short := kx
+						if len(ky) < len(kx) {
+							short = ky
+						}
+						return x.Repo + ":" + short
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+var idChar = regexp.MustCompile(`[A-Za-z0-9_-]`)
+
+// mentions 判断条目文件里有没有按词提到另一条的 id 或旧名。
+func mentions(text string, e *core.Entry) bool {
+	for _, id := range append([]string{e.ID}, e.Aliases()...) {
+		for off := 0; ; {
+			i := strings.Index(text[off:], id)
+			if i < 0 {
+				break
+			}
+			s, end := off+i, off+i+len(id)
+			if (s == 0 || !idChar.MatchString(text[s-1:s])) && (end == len(text) || !idChar.MatchString(text[end:end+1])) {
+				return true
+			}
+			off = s + 1
+		}
+	}
+	return false
+}
+
+func normSet(xs []string) map[string]bool {
+	out := map[string]bool{}
+	for _, x := range xs {
+		if x = strings.ToLower(strings.TrimSpace(x)); x != "" {
+			out[x] = true
+		}
+	}
+	return out
+}
+
+// overlaps 找锚定同一处代码的条目对（LLM Wiki 的 lint 查“缺交叉引用”和“可能矛盾”，这里只用锚点和触发词，不调模型）：
+//   - 触发词或现象有重合：同一个问题可能写了两遍，或者两条说法不一样（Kind overlap）；
+//   - 否则正文互相没提到：Agent 读到一条时找不到另一条（Kind unlinked）。
+//
+// 用 supersedes 声明过新旧关系的不算。
+func overlaps(entries []*core.Entry) []Finding {
+	texts := make([]string, len(entries))
+	for i, e := range entries {
+		if b, err := os.ReadFile(e.Path); err == nil {
+			texts[i] = string(b)
+		}
+	}
+	var out []Finding
+	for i, a := range entries {
+		for j := i + 1; j < len(entries); j++ {
+			b := entries[j]
+			where := sharedAnchor(a, b)
+			if where == "" {
+				continue
+			}
+			sup := normSet(append(core.AsList(a.Get("supersedes")), core.AsList(b.Get("supersedes"))...))
+			if sup[strings.ToLower(a.ID)] || sup[strings.ToLower(b.ID)] {
+				continue
+			}
+			ta, tb := normSet(append(a.Triggers(), a.Symptoms()...)), normSet(append(b.Triggers(), b.Symptoms()...))
+			var common []string
+			for t := range ta {
+				if tb[t] {
+					common = append(common, t)
+				}
+			}
+			sort.Strings(common)
+			pa, pb := a.Pack+"/"+a.ID, b.Pack+"/"+b.ID
+			switch {
+			case len(common) > 0:
+				out = append(out, Finding{Warn, pa, fmt.Sprintf("和 %s 锚定同一处代码（%s），触发词也重合（%s）：可能重复，或者两条说法不一致；合并，或在其中一条写明区别", pb, where, strings.Join(common, "、")), "overlap"})
+			case !mentions(texts[i], b) && !mentions(texts[j], a):
+				out = append(out, Finding{Warn, pa, fmt.Sprintf("和 %s 锚定同一处代码（%s），正文互相没提到：加一句链接，Agent 读到一条时能顺着找到另一条", pb, where), "unlinked"})
+			}
+		}
+	}
 	return out
 }

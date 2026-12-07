@@ -158,6 +158,8 @@ type NewOptions struct {
 	Repo  string
 	Paths []string
 	Today string
+	// Extra 原样接在正文模板后面（gaps draft 用它放待核实的说法和用户问过的原话）
+	Extra string
 }
 
 // New 生成一条条目模板，返回文件路径和提示。
@@ -239,6 +241,9 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 	}
 	b.WriteString("---\n\n> **速览**：<一两句话给结论>\n\n")
 	b.WriteString(bodies[o.Kind])
+	if o.Extra != "" {
+		b.WriteString("\n" + strings.TrimSpace(o.Extra) + "\n")
+	}
 	p := filepath.Join(store.EntriesDir(o.Pack), o.ID+".md")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return "", nil, err

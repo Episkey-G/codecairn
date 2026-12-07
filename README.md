@@ -84,8 +84,23 @@ codecairn brief <path…>          before changing code: change recipes, pitfall
 codecairn review [--base REF]    before committing: entries your diff touches, invariants as a checklist,
                                  entries to re-verify, and changed files no knowledge covers yet
                                  (--strict: exit 3 if your diff changed what an entry relies on; for pre-push/CI)
-codecairn eval [pack…]           offline routing replay: run each pack's evals.md questions through the
+codecairn eval [pack…]           offline routing replay: run each pack's evals.md questions (and holdout.md) through the
                                  model-free router; exit 1 on any miss. Run it before and after tuning
+codecairn eval harvest [--write] real prompts as held-out questions: a fixed fifth of logged prompts (by hash) where the
+                                 agent then opened an entry go to the pack's holdout.md; `tune` never learns from them
+codecairn gaps [--days N]        knowledge gaps, 0 tokens, local logs only: prompts asked in several sessions that no entry
+                                 matched, prompts after which the agent found an entry by itself (routing gaps), troubleshooting
+                                 entries many sessions keep coming back to (recurring problem), and new topics triage had no
+                                 entry for; `gaps draft <key> <pack>/<id> --kind K` turns one into a draft entry
+codecairn tune [--write]         add triggers from real prompts, 0 tokens: when several sessions asked something that matched
+                                 nothing and then opened the same entry, propose a phrase from their prompts; only proposed if
+                                 the evals.md replay loses nothing. --write commits each one (`tune undo <commit>`)
+codecairn decisions              autonomy per action: triage, reverify and tune each run `off`, `observe` (record what it
+                                 would do, change nothing) or `auto` (`<action>.mode` in codecairn.yml); mark observed
+                                 decisions `agree` / `disagree`, and switch to auto once you agree with enough of them
+codecairn doctor                 self-check: binary, git, which knowledge base this directory uses, repos (missing, no remote,
+                                 shallow), route table, hook activity and errors, model keys, Claude Code plugin vs settings
+                                 hooks firing twice, Codex hooks, the daily timer
 codecairn lint                   model-free structural check: unregistered repos, duplicate ids, dangling
                                  `supersedes` and links, stale SKILL.md index, entries nothing can ever hint
 codecairn schedule install       daily `check --all` + `lint` via launchd / systemd / cron (`--time HH:MM`,
@@ -95,7 +110,7 @@ codecairn claim [DIR --to KB | --ignore]   repositories you worked in that no kn
                                  assign one to a knowledge base or ignore it
 codecairn install                link packs into agent skill dirs; generate fallback path rules
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
-codecairn hooks --print          print the Claude Code hooks snippet
+codecairn hooks --print [--agent codex]   print the Claude Code hooks snippet (or Codex's ~/.codex/hooks.json)
 codecairn distill                cheap-model extraction of candidate facts into an inbox (never edits packs);
                                  Claude via `claude -p`, or DeepSeek / MiniMax / any OpenAI- or Anthropic-compatible API
 codecairn bench --models M1,M2   answer eval: the same questions to several models with the knowledge base's context
@@ -169,6 +184,17 @@ The plugin wires all hooks for every project and adds a skill that teaches agent
 
 It needs the `codecairn` binary (above). If you already pasted `codecairn hooks --print` into a project's settings, remove those hooks there, or both will fire. If you use `hooks --print` instead, print it again after upgrading: it now includes the async `SessionStart` check.
 
+### Codex
+
+Codex runs the same hooks (prompt routing, hints when a command or `apply_patch` touches anchored code, the session-start
+check, capture for `distill`). Print the snippet, merge it into `~/.codex/hooks.json` (or a trusted project's
+`.codex/hooks.json`), then trust it once with `/hooks` inside Codex:
+
+```bash
+codecairn hooks --print --agent codex
+codecairn doctor        # checks both agents' hooks, and that Codex's carry --agent codex
+```
+
 ### What still needs you
 
 `distill` turns sessions into candidate facts; `triage` (run after it by the daily job when distill is on, `triage.auto: true`) decides most of them without you:
@@ -185,6 +211,8 @@ It needs the `codecairn` binary (above). If you already pasted `codecairn hooks 
 | an addition nothing above could prove | **held**: not written and not put in front of you; low-confidence one-offs wait for another session to mention them | — |
 | an entry with uncommitted edits | retried on the next run, after you commit | — |
 | a contradiction the code can't settle, or quoted files with unmerged local commits | **the only thing left in your inbox**, with the reason | — |
+
+Every automatic action has a mode: `off`, `observe` or `auto` (`triage.mode`, `reverify.mode`, `tune.mode`; triage and reverify default to their old `auto: true`, tune defaults to `observe`). In `observe` it decides as usual but only records what it would have done, with the version of its rules, in `.state/decisions.jsonl`; nothing is written and nothing is decided twice under the same rules. `codecairn decisions` (or the ui's 体检 page) lists them for you to agree or disagree with, and says when you have agreed with enough of them to switch that action to `auto`.
 
 Your inbox only holds what triage handed to you; candidates it hasn't reached yet are shown as "waiting for triage", not as your to-do.
 
@@ -220,6 +248,8 @@ Each write is its own commit (entry + `log.md`); `codecairn reverify undo <commi
 Between daily runs, a session-start hook (async, so it never delays the session) re-checks only the entries anchored to the current project's repositories, fetching each repository at most once per 30 minutes. When a hint then says an entry's code changed, it also says how to re-verify it (`codecairn check <id>`, then `codecairn stamp <id> --note`), so the agent fixes the one entry it is about to use and the next session gets it fresh. Every new entry and verification is appended to `log.md` in the knowledge base, which lives in git, so a team sees who verified what and why.
 
 The only runtime requirement is `git`. Hooks run in about 10 ms.
+
+The prompt hook keeps the first 200 characters of each prompt in the knowledge base's local `.state/route-log.jsonl` (never committed, never sent anywhere) so that `gaps`, `tune` and `eval harvest` can work from real questions. Slash commands and very short messages are skipped; set `route.log_prompts: off` to keep no prompt text at all.
 
 ### Other models: DeepSeek, MiniMax, OpenAI-compatible
 

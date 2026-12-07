@@ -129,3 +129,32 @@ func TestNamingAndAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestOverlappingAnchors(t *testing.T) {
+	mk := func(title, trig, paths, body string) string {
+		return "---\ntitle: " + title + "\ntype: ref\nkind: pitfall\nstatus: verified\ntriggers: [" + trig + "]\nanchors:\n  - repo: svc\n    paths: [" + paths + "]\n    verified: abc\n---\n" + body + "\n"
+	}
+	root := testkit.MakeKB(t, t.TempDir(), map[string]string{"svc": "/tmp/svc"}, map[testkit.PackKey]string{
+		{Pack: "demo", ID: "sig-a"}:   mk("签名一", "签名校验", "internal/auth/**", "正文"),
+		{Pack: "demo", ID: "sig-b"}:   mk("签名二", "签名校验", "internal/auth/sign.go", "正文"),
+		{Pack: "demo", ID: "token"}:   mk("令牌", "令牌过期", "internal/auth/**", "见 sig-a"),
+		{Pack: "demo", ID: "billing"}: mk("计费", "计费", "internal/billing/**", "正文"),
+		{Pack: "demo", ID: "whole"}:   mk("全仓库", "全局", "**", "正文"),
+	}, "")
+	ws, store := testkit.Open(t, root)
+	fs, _ := Run(ws, store)
+	got := map[string]string{}
+	for _, f := range fs {
+		if f.Kind != "" {
+			got[f.Kind+" "+f.Where+" "+strings.Fields(f.Msg)[1]] = f.Msg
+		}
+	}
+	for _, want := range []string{"overlap demo/sig-a demo/sig-b", "unlinked demo/sig-b demo/token"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("want %q in %v", want, got)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("token mentions sig-a (linked); billing and whole-repo anchors don't overlap: %v", got)
+	}
+}

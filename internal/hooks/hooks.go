@@ -42,8 +42,14 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 		blocked[h.Entry.ID] = round1(h.Score)
 	}
 	if len(hits) == 0 {
-		if blocked != nil {
-			ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, nil, map[string]any{"scores": map[string]float64{}, "skipped_seen": 0, "out_of_scope": blocked})
+		// 没命中也记一行（只在本机 state 里）：反复被问、却没有知识的提问就是知识缺口（codecairn gaps），
+		// 之后 Agent 自己打开了哪条条目，就说明那条该补触发词（codecairn tune）。route.log_prompts: off 关掉。
+		extra := map[string]any{"scores": map[string]float64{}, "skipped_seen": 0}
+		if q := promptText(ws, ev.Text); q != "" {
+			extra["miss"], extra["q"] = true, q
+		}
+		if blocked != nil || extra["miss"] != nil {
+			ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, nil, withBlocked(extra, blocked))
 		}
 		return ""
 	}
@@ -64,11 +70,28 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 			items = append(items, render.Item{Entry: h.Entry, Note: strings.Join(why, "；")})
 		}
 	}
-	ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, itemIDs(items), withBlocked(map[string]any{"scores": scores, "skipped_seen": len(hits) - len(items)}, blocked))
+	extra := map[string]any{"scores": scores, "skipped_seen": len(hits) - len(items)}
+	if q := promptText(ws, ev.Text); q != "" {
+		extra["q"] = q // 命中时也记原文：eval harvest 从真实提问里抽评测题
+	}
+	ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, itemIDs(items), withBlocked(extra, blocked))
 	if len(items) == 0 {
 		return ""
 	}
 	return render.Hint(items, "按你这句话匹配到", fresh.LoadStatus(ws).Entries, cfg.HintLimit, "")
+}
+
+// promptText 是提问要记下的文字：斜杠命令、系统注入的内容、太短的闲聊不记，最多 200 字。
+func promptText(ws *core.Workspace, text string) string {
+	if ws.Settings.Route.LogPrompts == "off" {
+		return ""
+	}
+	t := strings.TrimSpace(text)
+	if strings.HasPrefix(t, "/") || strings.HasPrefix(t, "<") || len(match.Bigrams(t)) < 3 {
+		return ""
+	}
+	t = strings.Join(strings.Fields(t), " ")
+	return core.Head(t, 200)
 }
 
 // recordOpens 记下 Agent 打开了哪些条目（Read/Edit 条目文件，或命令里出现条目路径），

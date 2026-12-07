@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/decide"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/ledger"
@@ -122,6 +123,21 @@ func (s *Server) actions() map[string]actFn {
 	for k, v := range s.modelActions() {
 		m[k] = v
 	}
+	// 观察档记下的决定：人标同意或不同意（= codecairn decisions agree|disagree <编号>）
+	judge := func(agree bool) actFn {
+		return func(ws *core.Workspace, _ *core.Store, q actReq) (string, error) {
+			d, err := decide.Load(ws).Find(q.ID)
+			if err != nil {
+				return "", err
+			}
+			decide.Judge(ws, d, agree, "")
+			if agree {
+				return "记下了：同意", nil
+			}
+			return "记下了：不同意", nil
+		}
+	}
+	m["decide-agree"], m["decide-disagree"] = judge(true), judge(false)
 	return m
 }
 

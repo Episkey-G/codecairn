@@ -181,3 +181,22 @@ func TestJudgeBatchedPerTarget(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestTranscriptTextCodex(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "rollout.jsonl")
+	lines := []string{
+		`{"timestamp":"2026-12-01T00:00:00Z","type":"session_meta","payload":{"cwd":"/tmp/x"}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"网关签名为什么失败"}]}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"rg Sign internal\"]}"}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"签名先于鉴权"}]}}`,
+	}
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := TranscriptText(p, 0)
+	want := "【用户】网关签名为什么失败\n【工具 shell】bash -lc rg Sign internal\n【助手】签名先于鉴权"
+	if got != want {
+		t.Fatalf("got %q", got)
+	}
+}

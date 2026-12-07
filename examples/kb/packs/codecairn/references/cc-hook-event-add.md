@@ -37,6 +37,8 @@ anchors:
 
 - 只加了处理函数、没加 `HooksConfig`：用户照 `hooks --print` 配置后，新事件永远不会被调用。
 - 新事件的 `Emit` 没有对应的 `hookEventName`：Claude Code 会忽略输出。
+- 新事件也要接到 Codex：`agent.Codex` 和 `agent.CodexHooksConfig` 是另一份（Codex 没有 InstructionsLoaded；改文件走 `apply_patch`，读文件走命令）。
+- `codecairn doctor` 会查 hook 有没有配重复、Codex 的有没有带 `--agent codex`：新加的配置方式也要让它认得。
 
 ## 怎么验证
 

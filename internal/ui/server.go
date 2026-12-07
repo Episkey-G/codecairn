@@ -18,8 +18,10 @@ import (
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/decide"
 	"github.com/Episkey-G/codecairn/internal/distill"
 	"github.com/Episkey-G/codecairn/internal/fresh"
+	"github.com/Episkey-G/codecairn/internal/gaps"
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/report"
@@ -305,12 +307,16 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type finding struct {
-		Kind   string `json:"kind"`
-		ID     string `json:"id"`
-		Title  string `json:"title"`
-		Detail string `json:"detail"`
+		Kind     string `json:"kind"`
+		ID       string `json:"id"`
+		Title    string `json:"title"`
+		Detail   string `json:"detail"`
+		Decision string `json:"decision,omitempty"` // 观察档的决定编号：页面上可以标同意或不同意
 	}
 	out := []finding{}
+	mkFinding := func(kind, id, title, detail string) finding {
+		return finding{Kind: kind, ID: id, Title: title, Detail: detail}
+	}
 	organic := map[string]int{}
 	for _, st := range report.Stats(routeEvents(ws)) {
 		organic[st.ID] = st.Organic
@@ -318,21 +324,21 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 	for _, e := range es {
 		switch {
 		case e.Fresh == "CHANGED" || e.Fresh == "GONE":
-			out = append(out, finding{"stale", e.ID, e.Title, "锚定的代码变了，需要复核"})
+			out = append(out, mkFinding("stale", e.ID, e.Title, "锚定的代码变了，需要复核"))
 		case e.Status == "draft":
-			out = append(out, finding{"draft", e.ID, e.Title, "草稿，还没核实"})
+			out = append(out, mkFinding("draft", e.ID, e.Title, "草稿，还没核实"))
 		}
 		if len(e.Naming) > 0 {
-			out = append(out, finding{"naming", e.ID, e.Title, "命名不合规范：" + strings.Join(e.Naming, "；")})
+			out = append(out, mkFinding("naming", e.ID, e.Title, "命名不合规范："+strings.Join(e.Naming, "；")))
 		}
 		if len(e.Triggers) == 0 {
-			out = append(out, finding{"no-triggers", e.ID, e.Title, "没有触发词，只能靠读写文件触发"})
+			out = append(out, mkFinding("no-triggers", e.ID, e.Title, "没有触发词，只能靠读写文件触发"))
 		}
 		if organic[e.ID] > 0 {
-			out = append(out, finding{"missed", e.ID, e.Title, fmt.Sprintf("Agent 自己打开了 %d 次但没被提示：路由漏了，补触发词", organic[e.ID])})
+			out = append(out, mkFinding("missed", e.ID, e.Title, fmt.Sprintf("Agent 自己打开了 %d 次但没被提示：路由漏了，补触发词", organic[e.ID])))
 		}
 		if e.Hinted == 0 && organic[e.ID] == 0 && e.Status != "draft" {
-			out = append(out, finding{"unused", e.ID, e.Title, "从没被提示或打开过"})
+			out = append(out, mkFinding("unused", e.ID, e.Title, "从没被提示或打开过"))
 		}
 	}
 	blocked := map[string]int{}
@@ -345,24 +351,70 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 	})
 	for _, e := range es {
 		if n := blocked[e.ID]; n > 0 {
-			out = append(out, finding{"blocked", e.ID, e.Title, fmt.Sprintf("在锚定仓库之外被命中 %d 次，按作用域没有提示；如果它是通用知识，可以标 scope: global", n)})
+			out = append(out, mkFinding("blocked", e.ID, e.Title, fmt.Sprintf("在锚定仓库之外被命中 %d 次，按作用域没有提示；如果它是通用知识，可以标 scope: global", n)))
 		}
+	}
+	// 知识缺口（codecairn gaps 同一套统计）：没命中的提问、路由漏掉的、反复出现的问题、没地方放的新主题
+	title := map[string]string{}
+	for _, e := range es {
+		title[e.ID] = e.Title
+	}
+	gr := gaps.Build(ws, time.Now(), gaps.Options{})
+	for _, g := range gr.Missing {
+		out = append(out, mkFinding("gap", g.Key, "“"+core.Head(g.Questions[0], 60)+"”",
+			fmt.Sprintf("%d 个会话问过 %d 次，知识库里没有。建草稿：codecairn gaps draft %s <包>/<id> --kind <种类>", g.Sessions, g.Count, g.Key)))
+	}
+	for _, g := range gr.Routing {
+		id := g.TopOpened()
+		out = append(out, mkFinding("gap-route", id, "“"+core.Head(g.Questions[0], 60)+"”",
+			fmt.Sprintf("%d 个会话这样问过，没提示，Agent 自己翻到了「%s」：codecairn tune 会提议补触发词", g.Sessions, title[id])))
+	}
+	for _, x := range gr.Recur {
+		out = append(out, mkFinding("recur", x.ID, title[x.ID],
+			fmt.Sprintf("%d 天内 %d 个会话因为类似现象找到它：问题在反复出现，看看给的是不是治标的办法，根因是不是该修了", x.Days, x.Sessions)))
+	}
+	for _, t := range gr.Topics {
+		out = append(out, mkFinding("topic", t.Key, core.Head(t.Claims[0], 80),
+			fmt.Sprintf("%d 张候选卡提到、找不到条目放（%d 条说法）。建草稿：codecairn gaps draft %s <包>/<id> --kind <种类>", t.Cards, len(t.Claims), t.Key)))
+	}
+	// 观察档记下、还没人看过的决定（triage、reverify、tune 的 mode: observe）
+	pend := decide.Load(ws).Pending("")
+	if len(pend) > 30 {
+		pend = pend[:30]
+	}
+	for _, d := range pend {
+		detail := fmt.Sprintf("%s · 本来会%s", decide.ActionLabel[d.Action], d.Label())
+		if d.Action == "tune" {
+			detail = "本来会" + d.What
+		} else if d.What != "" {
+			detail += "：" + d.What
+		}
+		if d.Reason != "" {
+			detail += "（" + d.Reason + "）"
+		}
+		t := title[d.Target]
+		if t == "" {
+			t = d.Target
+		}
+		out = append(out, finding{Kind: "observe", ID: d.Target, Title: t, Detail: detail, Decision: d.ID})
 	}
 	// 结构问题（断链、重复 id、包缺 SKILL.md 等）用 codecairn lint 同一套检查。
 	if fs, err := lint.Run(ws, store); err == nil {
 		for _, f := range fs {
 			kind := "structure"
-			if f.Level == lint.Error {
+			if f.Kind != "" {
+				kind = f.Kind
+			} else if f.Level == lint.Error {
 				kind = "structure-error"
 			}
 			id := f.Where[strings.LastIndex(f.Where, "/")+1:]
-			out = append(out, finding{kind, id, f.Where, f.Msg})
+			out = append(out, mkFinding(kind, id, f.Where, f.Msg))
 		}
 	}
 	for _, c := range cards(ws) {
 		for _, it := range c.Items {
 			if it.Conflict {
-				out = append(out, finding{"conflict", it.Target, it.Claim, "候选和现有条目冲突，来自 " + c.File})
+				out = append(out, mkFinding("conflict", it.Target, it.Claim, "候选和现有条目冲突，来自 "+c.File))
 			}
 		}
 	}
