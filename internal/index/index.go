@@ -195,7 +195,7 @@ func WriteRoute(store *core.Store) (*Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Route{Generated: time.Now().Format("2006-01-02T15:04:05"), Entries: recs}
+	r := &Route{Generated: time.Now().Format(time.RFC3339), Entries: recs}
 	if err := WriteJSONAtomic(store.WS.State("route.json"), r); err != nil {
 		return nil, err
 	}

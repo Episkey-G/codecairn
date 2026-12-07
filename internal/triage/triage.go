@@ -72,7 +72,11 @@ func Load(ws *core.Workspace) []Item {
 		text := string(data)
 		created := time.Time{}
 		if m := createdRe.FindStringSubmatch(text); m != nil {
-			created, _ = time.ParseInLocation("2006-01-02T15:04:05", m[1], time.Local)
+			if t, err := time.Parse(time.RFC3339, m[1]); err == nil {
+				created = t
+			} else {
+				created, _ = time.ParseInLocation("2006-01-02T15:04:05", m[1], time.Local)
+			}
 		}
 		if created.IsZero() {
 			if fi, err := os.Stat(f); err == nil {

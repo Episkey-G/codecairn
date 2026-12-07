@@ -249,7 +249,7 @@ func onInstructions(ws *core.Workspace, ev *agent.Event) string {
 	for _, k := range []string{"session_id", "cwd", "file_path", "memory_type", "load_reason", "trigger_file_path", "globs"} {
 		rec[k] = ev.Raw[k]
 	}
-	rec["time"] = time.Now().Format("2006-01-02T15:04:05")
+	rec["time"] = time.Now().Format(time.RFC3339)
 	ledger.Append(ws, "instructions-loaded.jsonl", rec)
 	return ""
 }

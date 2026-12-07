@@ -672,7 +672,7 @@ func (d *Distiller) WriteCard(src Source, items []Item) (string, error) {
 	}
 	sort.Strings(targets)
 	lines := []string{"---", "status: pending", "source: " + src.Label, "source_key: " + src.Key,
-		"created: " + time.Now().Format("2006-01-02T15:04:05"), "targets: [" + strings.Join(targets, ", ") + "]", "---", "",
+		"created: " + time.Now().Format(time.RFC3339), "targets: [" + strings.Join(targets, ", ") + "]", "---", "",
 		"# 候选：" + src.Label, "", fmt.Sprintf("由 codecairn distill（%s）抽取，未核实。周整理时逐条对照代码核实，再改条目或丢弃。", d.WS.Settings.Distill.Model), ""}
 	for _, i := range items {
 		tag := map[string]string{"conflict": "⚠ 与条目冲突", "new": "补充"}[i.Verdict]

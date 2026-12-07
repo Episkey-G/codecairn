@@ -164,7 +164,7 @@ func Propose(ws *core.Workspace, store *core.Store, id, note string) (string, er
 		return "", core.Errorf("%s 没有可以核实的锚点（%s）", id, reason)
 	}
 	proposer := sessionID()
-	p := &Proposal{ID: e.ID, Pack: e.Pack, Created: time.Now().Format("2006-01-02T15:04:05"), Proposer: proposer,
+	p := &Proposal{ID: e.ID, Pack: e.Pack, Created: time.Now().Format(time.RFC3339), Proposer: proposer,
 		Note: strings.TrimSpace(note), Heads: map[string]HeadPair{}, Order: heads.Repos, EntrySHA256: fileSHA(e.Path)}
 	for _, r := range heads.Repos {
 		p.Heads[r] = HeadPair{heads.By[r].Old, heads.By[r].New}

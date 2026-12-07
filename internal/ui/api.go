@@ -298,7 +298,7 @@ type distillRun struct {
 }
 
 // distillRuns 把 distill-log 里的逐来源记录按运行聚合：相邻记录间隔不到 30 分钟算同一次运行。
-func distillRuns(ws *core.Workspace) (runs []distillRun, daily map[string]float64, tokens bool) {
+func distillRuns(ws *core.Workspace, loc *time.Location) (runs []distillRun, daily map[string]float64, tokens bool) {
 	daily = map[string]float64{}
 	var last time.Time
 	eachJSON(ws.State("distill-log.jsonl"), func(d map[string]any) {
@@ -313,7 +313,7 @@ func distillRuns(ws *core.Workspace) (runs []distillRun, daily map[string]float6
 		if _, ok := d["input_tokens"]; ok {
 			tokens = true
 		}
-		daily[t.Local().Format("2006-01-02")] += cost
+		daily[t.In(loc).Format("2006-01-02")] += cost
 		if len(runs) == 0 || t.Sub(last) > 30*time.Minute {
 			runs = append(runs, distillRun{Time: ts})
 		}
@@ -355,8 +355,9 @@ func pendingCaptures(ws *core.Workspace, since time.Time) int {
 }
 
 // hourly 统计最近 24 小时每小时的提示次数：有条目被提示的、没有匹配的。
-func hourly(ws *core.Workspace, now time.Time) []map[string]any {
-	start := now.Truncate(time.Hour).Add(-23 * time.Hour)
+func hourly(ws *core.Workspace, now time.Time, loc *time.Location) []map[string]any {
+	l := now.In(loc)
+	start := time.Date(l.Year(), l.Month(), l.Day(), l.Hour(), 0, 0, 0, loc).Add(-23 * time.Hour)
 	hit, miss := make([]int, 24), make([]int, 24)
 	eachJSON(ws.State("route-log.jsonl"), func(d map[string]any) {
 		ev := str(d, "event")
@@ -379,7 +380,7 @@ func hourly(ws *core.Workspace, now time.Time) []map[string]any {
 	})
 	out := make([]map[string]any, 24)
 	for i := range out {
-		out[i] = map[string]any{"hour": start.Add(time.Duration(i) * time.Hour).Local().Format("15:04"), "hit": hit[i], "miss": miss[i]}
+		out[i] = map[string]any{"hour": start.Add(time.Duration(i) * time.Hour).In(loc).Format("15:04"), "at": start.Add(time.Duration(i) * time.Hour).UTC().Format(time.RFC3339), "hit": hit[i], "miss": miss[i]}
 	}
 	return out
 }

@@ -350,7 +350,7 @@ func SaveStatus(ws *core.Workspace, results []*Result, replace bool) error {
 		sf = LoadStatus(ws)
 	}
 	now := time.Now()
-	sf.CheckedAt = now.Format("2006-01-02T15:04:05")
+	sf.CheckedAt = now.Format(time.RFC3339)
 	usage := ledger.LoadUsage(ws, now)
 	for _, r := range results {
 		va := ""

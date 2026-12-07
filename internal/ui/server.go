@@ -69,6 +69,17 @@ func (s *Server) workspaces() []wsInfo {
 }
 
 // open 按请求里的 ws（知识库名）打开知识库；没给或找不到时用启动时的那个。
+// locOf 是看页面的人所在的时区：浏览器每次请求带上 tz（IANA 名）。
+// 不跟 ui 进程的 TZ 走：终端里的 TZ 可能和系统、浏览器不一样，按小时、按天分桶会整体错位。
+func locOf(r *http.Request) *time.Location {
+	if name := r.URL.Query().Get("tz"); name != "" {
+		if loc, err := time.LoadLocation(name); err == nil {
+			return loc
+		}
+	}
+	return time.Local
+}
+
 func (s *Server) open(r *http.Request) (*core.Workspace, *core.Store, error) {
 	root := s.Current
 	if name := r.URL.Query().Get("ws"); name != "" {
@@ -170,7 +181,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	runs, _, _ := distillRuns(ws)
+	runs, _, _ := distillRuns(ws, locOf(r))
 	var lastRun time.Time
 	if len(runs) > 0 {
 		lastRun, _ = parseTime(runs[0].Time)
@@ -255,9 +266,10 @@ func (s *Server) obs(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	runs, daily, tokens := distillRuns(ws)
+	loc := locOf(r)
+	runs, daily, tokens := distillRuns(ws, loc)
 	days := make([]map[string]any, 0, 14)
-	now := time.Now()
+	now := time.Now().In(loc)
 	for i := 13; i >= 0; i-- {
 		d := now.AddDate(0, 0, -i).Format("2006-01-02")
 		days = append(days, map[string]any{"day": d, "cost_usd": daily[d]})
@@ -277,7 +289,7 @@ func (s *Server) obs(w http.ResponseWriter, r *http.Request) {
 	stats := report.Stats(routeEvents(ws))
 	sort.Slice(stats, func(i, j int) bool { return stats[i].Hinted > stats[j].Hinted })
 	writeJSON(w, map[string]any{
-		"hourly": hourly(ws, now), "route": tail(ws.State("route-log.jsonl"), 200),
+		"hourly": hourly(ws, now, loc), "route": tail(ws.State("route-log.jsonl"), 200),
 		"errors": tail(ws.State("hook-errors.jsonl"), 50), "runs": runs, "daily_cost": days,
 		"has_tokens": tokens, "efficacy": stats, "titles": titles,
 		"budget_per_call": ws.Settings.Distill.BudgetPerCall, "model": ws.Settings.Distill.Model,

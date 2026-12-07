@@ -33,9 +33,11 @@ function wsScope(w) {
   return parts.length ? " · 用于 " + parts.map(esc).join("、") : "";
 }
 
+// 按小时、按天的统计按浏览器所在时区分桶，不跟 ui 进程的 TZ 走
+const TZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { return ""; } })();
 async function api(path) {
-  const sep = path.includes("?") ? "&" : "?";
-  const r = await fetch(`/api/${path}${S.ws ? sep + "ws=" + encodeURIComponent(S.ws) : ""}`);
+  const q = [S.ws ? "ws=" + encodeURIComponent(S.ws) : "", TZ ? "tz=" + encodeURIComponent(TZ) : ""].filter(Boolean).join("&");
+  const r = await fetch(`/api/${path}${q ? (path.includes("?") ? "&" : "?") + q : ""}`);
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   return r.json();
 }
