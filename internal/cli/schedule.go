@@ -17,13 +17,13 @@ var Sys = schedule.Default
 
 func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 	if len(rest) == 0 {
-		return 0, core.Errorf("用法：schedule install [--time HH:MM] [--distill] [--scheduler …] | status | uninstall | run [--distill] [--catch-up]")
+		return 0, core.Errorf("用法：schedule install [--time HH:MM] [--distill] [--digest 'fri 18:00'|off] [--scheduler …] | status | uninstall | run [--distill] [--catch-up] | digest")
 	}
 	sub, rest := rest[0], rest[1:]
 	sys := Sys()
 	switch sub {
 	case "install":
-		a, err := parse(rest, []string{"distill"}, []string{"time", "scheduler"})
+		a, err := parse(rest, []string{"distill"}, []string{"time", "scheduler", "digest"})
 		if err != nil {
 			return 0, err
 		}
@@ -42,13 +42,16 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 		if !strings.HasPrefix(cmd, "/") {
 			return 0, core.Errorf("找不到 codecairn 的绝对路径，定时器启动时会找不到它：先 make install，或把它放进 PATH")
 		}
-		cfg, err := sys.Install(schedule.Options{Scheduler: a.vals["scheduler"], At: a.vals["time"], Distill: a.bools["distill"], Command: cmd, Root: root})
+		cfg, err := sys.Install(schedule.Options{Scheduler: a.vals["scheduler"], At: a.vals["time"], Distill: a.bools["distill"], Command: cmd, Root: root, Digest: a.vals["digest"]})
 		if err != nil {
 			return 0, err
 		}
 		env.out(fmt.Sprintf("已安装每日巡检：每天 %s（本地时间），用 %s，写在 %s", cfg.At, cfg.Scheduler, core.Display(cfg.File)))
 		if tz := os.Getenv("TZ"); tz != "" {
 			env.out(fmt.Sprintf("注意：你的 shell 设了 TZ=%s，但 %s 按系统时区理解 %s；两者不同时实际运行时间会错开。", tz, cfg.Scheduler, cfg.At))
+		}
+		if cfg.Digest != "off" {
+			env.out(fmt.Sprintf("周摘要：每周 %s 发一条通知，说这一周自动做了什么、还有什么要你处理（--digest off 关闭）", cfg.Digest))
 		}
 		env.out("巡检这些知识库：")
 		for _, t := range targets {
@@ -90,6 +93,9 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 				what += " + distill"
 			}
 			env.out(fmt.Sprintf("定时巡检：每天 %s，%s（%s），做 %s", cfg.At, cfg.Scheduler, core.Display(cfg.File), what))
+			if cfg.Digest != "" && cfg.Digest != "off" {
+				env.out(fmt.Sprintf("周摘要：每周 %s", cfg.Digest))
+			}
 			if len(kinds) > 1 {
 				env.out(fmt.Sprintf("注意：系统里同时有 %s 的任务，会重复跑；运行 %s schedule uninstall 后重新安装", strings.Join(kinds, "、"), env.Prog))
 			}
@@ -175,6 +181,7 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 				}
 				if ok, why := schedule.Due(cfg.At, cfg.InstalledAt, lastAt, time.Now()); !ok {
 					env.out(fmt.Sprintf("%s %s：%s，跳过", stamp, t.Name, why))
+					digest(cfg, t, env)
 					continue
 				}
 			}
@@ -186,11 +193,47 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 			} else if !last.OK {
 				failed++
 			}
+			digest(cfg, t, env)
 		}
 		if failed > 0 {
 			return 1, nil
 		}
 		return 0, nil
+	case "digest":
+		if _, err := parse(rest, nil, nil); err != nil {
+			return 0, err
+		}
+		if root != "" {
+			r, err := core.DiscoverRoot(root, env.Cwd)
+			if err != nil {
+				return 0, err
+			}
+			root = r
+		}
+		for _, t := range schedule.Targets(root) {
+			ws, err := core.NewWorkspace(t.Root, nil)
+			if err != nil {
+				continue
+			}
+			env.out(fmt.Sprintf("%s：%s", t.Name, schedule.SendDigest(ws, env.Prog, time.Now())))
+		}
+		return 0, nil
 	}
-	return 0, core.Errorf("不认识的 schedule 子命令 %s（install、status、uninstall、run）", sub)
+	return 0, core.Errorf("不认识的 schedule 子命令 %s（install、status、uninstall、run、digest）", sub)
+}
+
+// digest 在定时器触发时（--catch-up）看要不要发这个库的周摘要：到了每周的时间点、这一期还没发过。
+func digest(cfg *schedule.Config, t schedule.Target, env *Env) {
+	if cfg == nil {
+		return
+	}
+	spec := cfg.Digest
+	if spec == "" {
+		spec = schedule.DefaultDigest // 装了周摘要之前的安装记录：也发
+	}
+	ws, err := core.NewWorkspace(t.Root, nil)
+	if err != nil || !schedule.DigestDue(spec, cfg.InstalledAt, schedule.DigestLast(ws), time.Now()) {
+		return
+	}
+	env.out(fmt.Sprintf("周摘要 %s：%s", t.Name, schedule.SendDigest(ws, env.Prog, time.Now())))
 }

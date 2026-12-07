@@ -188,7 +188,7 @@ It needs the `codecairn` binary (above). If you already pasted `codecairn hooks 
 
 Your inbox only holds what triage handed to you; candidates it hasn't reached yet are shown as "waiting for triage", not as your to-do.
 
-Nothing is written on the model's word alone: every supported or refuted verdict must quote the code, and codecairn checks each quote verbatim against the remote main branch before acting (the model reads a snapshot of that branch, not your checkout). Archiving needs a second, independent check that the code contradicts the candidate; "not mentioned in the code" is not enough. Each write is its own commit in the knowledge base (entry + `log.md`); `codecairn triage undo <commit>` reverts it and puts the candidate back for you. Limits: `triage.max_items` per run (20) and `triage.max_usd_per_run` (1.0).
+Nothing is written on the model's word alone: every supported or refuted verdict must quote the code, and codecairn checks each quote verbatim against the remote main branch before acting (the model reads a snapshot of that branch, not your checkout). Archiving needs a second, independent check that the code contradicts the candidate; "not mentioned in the code" is not enough. Each write is its own commit in the knowledge base (entry + `log.md`); `codecairn triage undo <commit>` reverts it and puts the candidate back for you. Limits: `triage.max_items` per run (60) and `triage.max_usd_per_run` (1.0).
 
 ### Daily check
 
@@ -199,7 +199,10 @@ codecairn schedule install --time 09:00   # every registered knowledge base: fet
 codecairn schedule run                    # run it once now
 codecairn schedule status                 # timer, and each knowledge base's last result
 codecairn schedule uninstall              # removes the timer, its log and its record
+codecairn schedule digest                 # send this week's digest now
 ```
+
+Once a week (`--digest "fri 18:00"` by default, `--digest off` to turn it off) the same timer sends one digest notification per knowledge base: what codecairn did on its own since the last digest (merged, corrected, re-verified, archived, held back, with the cost; reverted changes don't count) and what is left for you (candidates triage handed to you, repositories waiting for `codecairn claim`). Clicking it opens the inbox, or the overview when nothing needs you. If the computer was off at that time, the digest goes out at the next run.
 
 It covers every knowledge base in `~/.config/codecairn/config.yml` (knowledge bases you register later are picked up automatically), or only one with `codecairn --root <dir> schedule install`. You get a desktop notification (macOS) only when an entry needs re-checking or lint finds an error; results land in each knowledge base's `.state/` (`last-check.txt`, `schedule-last.json`, `schedule.log`). With [terminal-notifier](https://github.com/julienXX/terminal-notifier) installed (`brew install terminal-notifier`), clicking a notification opens `codecairn ui` in Terminal on the matching page (entries to re-check, new candidates, lint); without it notifications still arrive but clicking does nothing. Add `--distill` to also extract candidate facts from new sessions every day: that calls `claude -p` (model and per-call cap from `distill:` in `codecairn.yml`), which uses your subscription quota or is billed per token on an API account.
 

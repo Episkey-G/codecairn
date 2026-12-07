@@ -400,11 +400,10 @@ func (t *Triager) resettle(sum *Summary) {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	done := handled(t.WS)
 	for _, id := range ids {
 		r := latest[id]
 		c, onCard := conflict[id]
-		if r.Action != "human" || !onCard || c || !done[id] {
+		if r.Action != "human" || !onCard || c || strings.HasPrefix(r.Reason, dirtyReason) {
 			continue
 		}
 		it := Item{ID: r.ID, File: r.Card, Target: r.Target, Claim: r.Claim}
