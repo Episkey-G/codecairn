@@ -170,7 +170,7 @@ func DefaultSettings() Settings {
 	s.Reverify.Auto, s.Reverify.MaxItems = true, 10
 	s.LogFile = "log.md"
 	s.Triage.Auto, s.Triage.Model, s.Triage.BudgetPerCall = true, "haiku", "0.3"
-	s.Triage.MaxItems, s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 20, 1.0, 14
+	s.Triage.MaxItems, s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 60, 1.0, 14
 	s.Triage.Runtime, s.Triage.RuntimeDays = "merge", 30
 	s.Naming.MaxLen = 32
 	return s
