@@ -20,7 +20,7 @@ async function loadHist(key) {
   catch (e) { HIST[key] = {error: e.message, commits: []}; }
   render();
 }
-const S = {view:"overview", ws:"", data:{}, sel:{entries:"", inbox:""}, det:false, filter:"all", pack:"", mode:"list", dtab:"body", obs:"sum", rf:"all", ri:-1};
+const S = {view:"overview", ws:"", data:{}, sel:{entries:"", inbox:""}, det:false, filter:"all", pack:"", mode:"list", dtab:"body", obs:"sum", rf:"all", ri:-1, ud:"30", uf:"used", pf:"all", pe:""};
 try { S.ws = localStorage.getItem("cc.ws") || ""; } catch (e) {}
 // 写操作的令牌只在终端打开的那个地址里（?t=…）。拿到后存进本标签页，并从地址栏去掉。
 let TOKEN = "";
@@ -44,6 +44,7 @@ async function api(path) {
 async function load() {
   const [wsl, ov, es, ib, obs, lint, ses, models] = await Promise.all([api("workspaces"), api("overview"), api("entries"), api("inbox"), api("obs"), api("lint"), api("session"), api("models")]);
   Object.assign(S.data, {wsl, ov, es, ib, obs, lint, models});
+  for (const k in USE) delete USE[k];
   S.rw = ses.writable && !!TOKEN;
   S.data.items = ib.cards.flatMap(c => c.items.map((it, i) => ({...it, id: `${c.file}#${i}`, file: c.file, source: c.source, created: c.created})));
   if (!S.sel.entries && es.length) S.sel.entries = (es.find(e => e.fresh === "CHANGED") || es[0]).id;
@@ -288,8 +289,86 @@ function lint() {
 
 // ---------- 可观测性 ----------
 function obs() {
-  top("可观测性", "· 本机运行状态", seg("obs", [["sum","概况"],["route","路由日志"],["distill","沉淀与花费"],["eff","提示效果"]], S.obs));
-  ({sum: obsSum, route: obsRoute, distill: obsDistill, eff: obsEff})[S.obs]();
+  if (S.obs === "eff") S.obs = "use";
+  top("可观测性", "· 本机运行状态", seg("obs", [["sum","概况"],["use","知识使用"],["prob","问题"],["route","路由日志"],["distill","沉淀与花费"]], S.obs));
+  ({sum: obsSum, use: obsUse, prob: obsProb, route: obsRoute, distill: obsDistill})[S.obs]();
+}
+// 知识使用、问题：按时间窗口（7 / 30 / 90 天）单独拉，切过去才拉
+const USE = {};
+async function loadUse(d) {
+  if (USE[d]) return;
+  USE[d] = {loading: true};
+  try { USE[d] = await api("usage?days=" + d); } catch (e) { USE[d] = {error: e.message}; }
+  if (S.view === "obs") render();
+}
+function useData() {
+  const u = USE[S.ud];
+  if (!u) loadUse(S.ud);
+  if (!u || u.loading) { V.innerHTML = `<div class="empty">正在统计…</div>`; return null; }
+  if (u.error) { V.innerHTML = `<div class="empty">统计失败：${esc(u.error)}</div>`; return null; }
+  return u;
+}
+const pc = (a, b) => b ? Math.round(a / b * 100) : 0;
+const FB = {missed:["c-warn","该用没用"], wrong:["c-warn","用错条目"], incorrect:["c-bad","条目说错"], incomplete:["c-warn","条目不全"], irrelevant:["","打开了用不上"]};
+const FST = {fixed:["c-ok","已处理"], pending:["c-acc","处理中"], logged:["","只记录"]};
+const elink = (id, label) => `<a class="ul" data-goto="${esc(id)}">${esc(label || id)}</a>`;
+const hlink = id => `<a class="ul h" data-hist="${esc(id)}" title="看这条的修改记录">${ic("git")}修改记录</a>`;
+// 按天堆叠的柱状图：series = [[字段, 颜色, 名字], …]，line 是叠在上面的折线字段
+function dayChart(box, rows, series, line) {
+  const draw = () => { if (!box.isConnected || box.clientWidth < 100 || box.clientHeight < 60) return;
+    const W = box.clientWidth, Hh = box.clientHeight, L = 30, B = 22, Tp = 8, n = rows.length, tot = r => series.reduce((a, s) => a + r[s[0]], 0);
+    const mx = Math.max(5, Math.ceil(Math.max(...rows.map(r => Math.max(tot(r), line ? r[line[0]] : 0))) / 5) * 5), bw = (W - L) / n, y = v => Tp + (Hh - Tp - B) * (1 - v / mx);
+    let g = ""; for (let i = 0; i <= 2; i++) { const v = mx * i / 2; g += `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`; }
+    const step = Math.max(1, Math.ceil(n / (W < 520 ? 5 : 10)));
+    rows.forEach((r, i) => { const X = L + i * bw + bw * .16, w = Math.max(1, bw * .68); let acc = 0;
+      series.forEach(s => { const v = r[s[0]]; if (v) g += `<rect x="${X}" y="${y(acc + v)}" width="${w}" height="${y(acc) - y(acc + v)}" fill="${s[1]}" rx="${Math.min(2, w / 3)}"><title>${r.day} ${s[2]} ${v}</title></rect>`; acc += v; });
+      if ((n - 1 - i) % step === 0) g += `<text x="${X + w / 2}" y="${Hh - 6}" text-anchor="${i === n - 1 ? "end" : "middle"}">${r.day.slice(5).replace("-", "/")}</text>`; });
+    if (line) g += `<polyline points="${rows.map((r, i) => `${(L + i * bw + bw / 2).toFixed(1)},${y(r[line[0]]).toFixed(1)}`).join(" ")}" fill="none" stroke="${line[1]}" stroke-width="1.5" stroke-linejoin="round"/>`;
+    box.innerHTML = `<svg>${g}</svg>`; };
+  new ResizeObserver(draw).observe(box);
+}
+function obsUse() {
+  const u = useData(); if (!u) return;
+  const t = u.totals, E = u.entries, win = seg("ud", [["7","7 天"],["30","30 天"],["90","90 天"]], S.ud);
+  const unused = E.filter(e => !e.hinted && !e.opened), prob = E.filter(e => Object.keys(e.problems).length || e.undone);
+  const L = (S.uf === "unused" ? unused : S.uf === "prob" ? prob : E.filter(e => e.hinted || e.opened))
+    .slice().sort((a, b) => S.uf === "unused" ? (a.last || "").localeCompare(b.last || "") : (b.hinted + b.organic) - (a.hinted + a.organic) || b.opened - a.opened);
+  const nP = e => Object.values(e.problems).reduce((a, b) => a + b, 0) + e.undone;
+  const K = [["提问", t.prompts || 0, "次", `${t.sessions || 0} 个会话`], ["提示了条目", pc(t.prompts_hit, t.prompts), "%", `${t.prompts_hit || 0} 次提问命中`], ["提示后真的打开", pc(t.followed, t.hinted), "%", `${t.followed || 0} / ${t.hinted || 0} 次（会话 × 条目）`], ["自己翻到", t.organic || 0, "次", "没提示、Agent 自己打开：路由漏了"], ["用到的条目", `${t.entries_used || 0}`, `/ ${t.entries || 0}`, `${unused.length} 条这段时间没用到`]];
+  const mxP = Math.max(...u.packs.map(p => p.hinted + p.organic), 1);
+  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${t.prompts ? `${u.days} 天 ${t.prompts} 次提问，${pc(t.prompts_hit, t.prompts)}% 提示了条目，提示后打开 ${pc(t.followed, t.hinted)}%` : `最近 ${u.days} 天没有提问记录`}</h1><p>按会话去重：同一会话里同一条目被提示多次只算一次。${u.log_since ? `日志从 ${esc(when(u.log_since))} 开始记。` : "hook 还没记过日志。"}${u.log_prompts === "off" ? " 提问原文没记（route.log_prompts: off），该用没用的情况看不出来。" : ""}</p></div>${win}</div>
+  <div class="kpis">${K.map(k => `<div class="kpi"><div class="lb"><span>${k[0]}</span></div><div class="v">${k[1]}<small>${k[2]}</small></div><div class="s">${esc(k[3])}</div></div>`).join("")}</div>
+  <div class="card" style="margin-top:20px"><h3>每天的提问<span class="lg"><span><i style="background:var(--acc)"></i>提示了条目</span><span><i style="background:var(--line2)"></i>没提示</span><span><i style="background:var(--ok);height:2px"></i>打开条目</span></span></h3><div class="fig" id="ufig"></div></div>
+  <div class="card" style="margin-top:20px"><h3>按分类<span class="lg">浅色是被提示，深色是提示后打开；点一行看这个分类的条目</span></h3>${u.packs.map(p => `<div class="urow" data-pack="${esc(p.pack)}" style="cursor:pointer;grid-template-columns:minmax(0,200px) minmax(0,1fr) auto"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b style="font-weight:500">${esc(p.pack)}</b> <span class="mute">${p.used}/${p.entries} 条用到</span></span><span class="ub"><i style="width:${p.hinted / mxP * 100}%"></i><i style="width:${p.followed / mxP * 100}%"></i></span><em>提示 ${p.hinted} · 打开 ${pc(p.followed, p.hinted)}%${p.organic ? ` · 自己翻到 ${p.organic}` : ""}${p.problems ? ` · <span style="color:var(--warn)">问题 ${p.problems}</span>` : ""}</em></div>`).join("") || `<div class="job"><div class="m">还没有分类</div></div>`}</div>
+  <div class="ftr" style="margin-top:20px">${seg("uf", [["used",`用到的 ${E.length - unused.length}`],["prob",`有问题的 ${prob.length}`],["unused",`没用到的 ${unused.length}`]], S.uf)}</div>
+  <div class="card" style="overflow-x:auto"><table class="log wide"><thead><tr><th>条目</th><th>分类</th><th class="num">提示</th><th class="num">提示后打开</th><th class="num">自己翻到</th><th class="num">问题</th><th>最近用到</th><th></th></tr></thead><tbody>${L.slice(0, 300).map(e => `<tr><td>${elink(e.id, e.title)}<div class="mute mono" style="font-size:11.5px">${esc(e.id)}${e.fresh === "CHANGED" || e.fresh === "GONE" ? ` · <span style="color:var(--bad)">${FL[e.fresh]}</span>` : ""}${e.status === "draft" ? " · 草稿" : ""}</div></td><td>${esc(e.pack)}</td><td class="num">${e.hinted || ""}</td><td class="num">${e.hinted ? `${e.followed} <span class="mute">${pc(e.followed, e.hinted)}%</span>` : ""}</td><td class="num">${e.organic ? `<span style="color:var(--warn)">${e.organic}</span>` : ""}</td><td class="num">${nP(e) ? `<a class="ul" data-uprob="${esc(e.id)}" style="color:var(--warn)">${nP(e)}</a>` : ""}</td><td class="t">${e.last ? esc(when(e.last)) : `<span class="mute">从没用过</span>`}</td><td>${hlink(e.id)}</td></tr>`).join("") || `<tr><td colspan="8" class="mute">没有</td></tr>`}</tbody></table></div>
+  ${S.uf === "unused" && unused.length ? `<p class="mute" style="margin:10px 2px">没用到的条目不会被删；过期又 ${u.dormant_days} 天没用到的算休眠，不提醒、不自动复核。</p>` : ""}</div>`;
+  dayChart($("ufig"), u.daily.map(d => ({...d, miss: d.prompts - d.hit})), [["hit", "var(--acc)", "提示了条目"], ["miss", "var(--line2)", "没提示"]], ["opens", "var(--ok)"]);
+}
+function obsProb() {
+  const u = useData(); if (!u) return;
+  const bt = u.by_type, bs = u.by_state, n = u.problems.length, win = seg("ud", [["7","7 天"],["30","30 天"],["90","90 天"]], S.ud);
+  // 同一句提问、同一条目、同一种情况合成一行（新的在前，记下次数和会话数）
+  const P = Object.values(u.problems.filter(p => (S.pf === "all" || p.type === S.pf) && (!S.pe || p.entry === S.pe)).reduce((m, p) => {
+    const k = p.q && (p.type === "missed" || p.type === "wrong") ? [p.type, p.entry, p.q].join("\0") : p.key;
+    if (m[k]) { m[k].n++; m[k].ss.add(p.session_id); } else m[k] = {...p, n: 1, ss: new Set([p.session_id])};
+    return m; }, {}));
+  const top = Object.values(u.problems.reduce((m, p) => { const k = p.entry; (m[k] = m[k] || {id: k, title: p.title, n: 0, types: {}}).n++; m[k].types[p.type] = (m[k].types[p.type] || 0) + 1; return m; }, {})).sort((a, b) => b.n - a.n).slice(0, 8);
+  const K = [["该用没用", bt.missed || 0, "提问没命中，Agent 之后自己翻到了"], ["用错条目", bt.wrong || 0, "提示的都没打开，换了一条"], ["条目说错", bt.incorrect || 0, "会话里发现条目和实际不符"], ["条目不全", bt.incomplete || 0, "会话里用到了条目没写的"], ["改错被撤回", u.undos.length, "AI 自动改的，被撤回了"], ["运行出错", u.fails.length, `hook 和定时任务${u.totals.runs ? `（${u.totals.runs} 次巡检 ${u.totals.run_fails || 0} 次出错）` : ""}`]];
+  const c = u.cost, ct = Object.values(c).reduce((a, b) => a + b, 0);
+  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${n ? `${u.days} 天 ${n} 次知识库没用好，${bs.fixed || 0} 次已经处理，${bs.pending || 0} 次在处理` : `最近 ${u.days} 天没有发现知识库没用好的情况`}</h1><p>该用没用、用错条目从路由日志里看出来，不调模型，会自动补触发词；条目说错、不全${u.feedback_auto ? "由每天的巡检让模型对照会话检查" : "要开 feedback.auto 才会检查"}，写成候选卡，分诊对照代码核实后改进条目。每次修改都能撤回。</p></div>${win}</div>
+  <div class="kpis">${K.map(k => `<div class="kpi"><div class="lb"><span>${k[0]}</span></div><div class="v" style="${k[1] && (k[0] === "条目说错" || k[0] === "运行出错") ? "color:var(--bad)" : ""}">${k[1]}<small>次</small></div><div class="s">${esc(k[2])}</div></div>`).join("")}</div>
+  <div class="cols"><div class="card grow"><h3>每天的问题<span class="lg"><span><i style="background:var(--warn)"></i>知识库没用好</span></span></h3><div class="fig" id="pfig"></div></div>
+  <div class="card"><h3>问题最多的条目</h3>${top.map(x => `<div class="job" style="align-items:center"><div style="flex:1;min-width:0">${elink(x.id, x.title || x.id)}<div class="m">${Object.entries(x.types).map(([k, v]) => `${FB[k] ? FB[k][1] : k} ${v}`).join(" · ")}</div></div><a class="ul" data-uprob="${esc(x.id)}">${x.n} 次</a></div>`).join("") || `<div class="job"><div class="m">没有</div></div>`}
+  <div class="leg" style="border-top:1px solid var(--line);padding-top:12px;margin-top:4px"><div>${u.days} 天模型花费<b>$${ct.toFixed(2)}</b></div>${[["distill","沉淀"],["feedback","检查条目"],["triage","分诊"],["reverify","复核"]].filter(([k]) => c[k]).map(([k, l]) => `<div style="color:var(--mute)">${l}<b style="color:var(--ink2)">$${c[k].toFixed(2)}</b></div>`).join("")}</div></div></div>
+  <div class="ftr" style="margin-top:20px">${seg("pf", [["all",`全部 ${n}`], ...Object.keys(FB).filter(k => bt[k]).map(k => [k, `${FB[k][1]} ${bt[k]}`])], S.pf)}${S.pe ? `<button class="btn" data-pe="">${esc(S.pe)} ✕</button>` : ""}</div>
+  <div class="card">${P.slice(0, 200).map(p => `<div class="job"><span class="chip ${FB[p.type]?.[0] || ""}" style="margin-top:1px">${FB[p.type]?.[1] || esc(p.type)}</span><div style="flex:1;min-width:0">${elink(p.entry, p.title || p.entry)}${p.n > 1 ? `<span class="cnt-x" title="${p.ss.size} 个会话">×${p.n}</span>` : ""} ${hlink(p.entry)}
+    <div class="m">${p.q ? `“${esc(p.q)}”` : ""}${p.type === "wrong" ? ` 提示了 ${(p.hinted || []).map(esc).join("、")}` : ""}${p.type === "missed" ? (p.how === "code" ? " 之后 Agent 去读了这条覆盖的代码" : " 之后 Agent 自己打开了这条") : ""}${p.reason ? ` ${esc(p.reason)}` : ""}</div>
+    ${(p.claims || []).length ? `<div class="m">${p.claims.map(x => "· " + esc(x)).join("<br>")}</div>` : ""}
+    <div class="m" style="margin-top:3px"><span class="chip ${FST[p.state][0]}">${FST[p.state][1]}</span> ${esc(p.state === "pending" && p.ss.size > 1 && (p.type === "missed" || p.type === "wrong") ? `已有 ${p.ss.size} 个会话这样问，下次每日巡检补触发词（evals.md 回放会回退就不补）` : p.outcome)}</div></div><span class="r">${esc(when(p.time))}</span></div>`).join("") || `<div class="job"><span class="dot d-FRESH"></span><div class="m">没有</div></div>`}</div>
+  <div class="cols"><div class="card"><h3>改错被撤回<span class="lg">AI 自动做的修改，被撤回的</span></h3>${u.undos.slice(0, 30).map(x => `<div class="job"><span class="chip">${esc(x.kind)}</span><div style="flex:1;min-width:0">${x.entry ? elink(x.entry, x.title || x.entry) + " " + hlink(x.entry) : ""}<div class="m">${esc(x.what)}${x.commit ? ` · <code>${esc(x.commit.slice(0, 8))}</code>` : ""}</div></div><span class="r">${esc(when(x.time))}</span></div>`).join("") || `<div class="job"><span class="dot d-FRESH"></span><div class="m">没有</div></div>`}</div>
+  <div class="card"><h3>运行出错<span class="lg">hook 出错永远放行，只记在这里</span></h3>${u.fails.slice(0, 30).map(f => `<div class="job"><span class="dot d-UNKNOWN"></span><div style="flex:1;min-width:0"><b>${esc(f.source)}${f.kind ? " · " + esc(f.kind) : ""}</b><div class="m">${esc(f.error)}</div></div><span class="r">${esc(when(f.time))}</span></div>`).join("") || `<div class="job"><span class="dot d-FRESH"></span><div class="m">没有</div></div>`}</div></div></div>`;
+  dayChart($("pfig"), u.daily, [["problems", "var(--warn)", "问题"]]);
 }
 function spark(vals) { const mx = Math.max(...vals, 1), n = vals.length; return `<svg viewBox="0 0 100 26" preserveAspectRatio="none"><polyline points="${vals.map((v, i) => `${(i / (n - 1) * 100).toFixed(1)},${(24 - v / mx * 20).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--acc)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`; }
 function obsSum() {
@@ -334,13 +413,6 @@ function obsDistill() {
   <div class="cols" style="margin-top:20px"><div class="card"><h3>每次运行</h3><div style="overflow-x:auto"><table class="log wide"><thead><tr><th>时间</th><th class="num">来源</th><th class="num">候选</th>${tk ? `<th class="num">输入</th><th class="num">输出</th><th class="num">缓存读</th>` : ""}<th class="num">花费</th></tr></thead><tbody>${o.runs.slice(0, 30).map(r => `<tr><td class="t">${esc(when(r.time))}</td><td class="num">${r.sources}</td><td class="num">${r.items}</td>${tk ? `<td class="num mono">${kt(r.input_tokens)}</td><td class="num mono">${kt(r.output_tokens)}</td><td class="num mono">${kt(r.cache_read_input_tokens)}</td>` : ""}<td class="num mono">$${r.cost_usd.toFixed(4)}</td></tr>`).join("") || `<tr><td colspan="7" style="color:var(--mute)">还没有沉淀记录</td></tr>`}</tbody></table></div></div>
   <div class="card"><h3>每日花费 · USD</h3><div class="costs">${days.map((d, i) => `<div><em>${d.cost_usd ? d.cost_usd.toFixed(2) : ""}</em><span style="height:${d.cost_usd / mx * 70}%"></span><small>${(days.length - 1 - i) % 2 ? "&nbsp;" : d.day.slice(5).replace("-", "/")}</small></div>`).join("")}</div><div class="leg" style="padding-top:14px"><div>平均每条候选<b>${(() => { const it = o.runs.reduce((a, r) => a + r.items, 0), c = o.runs.reduce((a, r) => a + r.cost_usd, 0); return it ? "$" + (c / it).toFixed(4) : "—"; })()}</b></div></div></div></div></div>`;
 }
-function obsEff() {
-  const o = S.data.obs, L = o.efficacy.filter(x => x.Hinted || x.Organic), mx = Math.max(...L.map(x => x.Hinted), 1);
-  const h = L.reduce((a, x) => a + x.Hinted, 0), f = L.reduce((a, x) => a + x.Followed, 0);
-  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${h ? `提示 ${h} 次会话，之后打开读了 ${Math.round(f / h * 100)}%` : "还没有提示记录"}</h1><p>浅色是被提示的会话数，深色是提示后真的打开读了。“自己打开”是没被提示、Agent 自己去读的：路由漏了。</p></div></div>
-  <div class="card" style="margin-top:20px">${L.map(x => `<div class="urow" data-goto="${esc(x.ID)}" style="cursor:pointer"><span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(o.titles[x.ID] || "")}">${esc(x.ID)}</span><span class="ub"><i style="width:${x.Hinted / mx * 100}%"></i><i style="width:${x.Followed / mx * 100}%"></i></span><em>${x.Followed}/${x.Hinted}${x.Organic ? ` · 自己打开 ${x.Organic}` : ""}</em></div>`).join("") || `<div class="job"><div class="m">还没有记录</div></div>`}</div></div>`;
-}
-
 // ---------- 模型 ----------
 // 按服务商配置（参考 Cherry Studio、LobeChat）：左边选服务商，右边填地址和密钥、从服务商拉模型列表挑模型。
 // 每一块单独保存。密钥只进不出：页面只看得到从哪来和末 4 位。
@@ -470,7 +542,9 @@ document.addEventListener("click", ev => {
   if (t.closest("[data-pack-clear]")) { S.pack = ""; render(); return; }
   const s = t.closest("[data-sel]"); if (s) { const [k, ...id] = s.dataset.sel.split(":"); S.sel[k] = id.join(":"); S.det = true; if (k === "entries") history.replaceState(null, "", "#entries/" + encodeURIComponent(S.sel[k])); render(); return; }
   if (t.closest("[data-back]")) { S.det = false; render(); return; }
-  for (const k of ["mode", "f", "dtab", "obs", "rf", "cw"]) { const b = t.closest(`[data-${k}]`); if (b) { S[k === "f" ? "filter" : k] = b.dataset[k]; if (k === "rf") S.ri = -1; render(); return; } }
+  const hi = t.closest("[data-hist]"); if (hi) { openEntry(hi.dataset.hist, "hist"); return; }
+  const up = t.closest("[data-uprob]"); if (up) { S.pe = up.dataset.uprob; S.pf = "all"; S.obs = "prob"; location.hash = "obs"; render(); V.querySelector(".ftr")?.scrollIntoView({block: "start"}); return; }
+  for (const k of ["mode", "f", "dtab", "obs", "rf", "cw", "ud", "uf", "pf", "pe"]) { const b = t.closest(`[data-${k}]`); if (b) { S[k === "f" ? "filter" : k] = b.dataset[k]; if (k === "rf") S.ri = -1; render(); return; } }
   const ri = t.closest("[data-ri]"); if (ri) { S.ri = S.ri === +ri.dataset.ri ? -1 : +ri.dataset.ri; render(); return; }
   const pv = t.closest("[data-prov]"); if (pv) { S.prov = pv.dataset.prov; render(); return; }
   const p = t.closest("[data-pack]"); if (p) { S.pack = p.dataset.pack; location.hash = "entries"; render(); return; }

@@ -320,33 +320,49 @@ func str(m map[string]any, k string) string {
 
 // Outcome 是一条记录现在的处理结果，给人看的一句话。
 func Outcome(ws *core.Workspace, r Record, route *index.Route, triage map[string][]string) string {
+	text, _ := Status(ws, r, route, triage)
+	return text
+}
+
+// Status 和 Outcome 一样，另外给出状态：fixed（已修好或已写入）、pending（等下一步自动处理）、logged（只记录，不修）。
+func Status(ws *core.Workspace, r Record, route *index.Route, triage map[string][]string) (string, string) {
 	switch r.Type {
 	case "missed", "wrong":
 		cfg := ws.Settings.Route
-		for _, h := range match.FindText(route.Entries, r.Q, cfg.TopK, cfg.MinScore, cfg.RelToTop) {
-			if h.Entry.ID == r.Entry {
-				return "已修好：这句话现在能路由到它"
+		if route != nil {
+			for _, h := range match.FindText(route.Entries, r.Q, cfg.TopK, cfg.MinScore, cfg.RelToTop) {
+				if h.Entry.ID == r.Entry {
+					return "已修好：这句话现在能路由到它", "fixed"
+				}
 			}
 		}
 		if gaps.Holdout(r.Q) {
-			return "这句留作评测题，不拿来补触发词"
+			return "这句留作评测题，不拿来补触发词", "logged"
 		}
-		return "等补触发词：至少 2 个会话这样问过，且 evals.md 回放不回退时自动补"
+		return "等补触发词：至少 2 个会话这样问过，且 evals.md 回放不回退时自动补", "pending"
 	case "incorrect", "incomplete":
 		if r.Card == "" {
-			return "没有能写进条目的说法"
+			return "没有能写进条目的说法", "logged"
 		}
 		if acts := triage[r.Card]; len(acts) > 0 {
-			return "分诊：" + strings.Join(acts, "、")
+			state := "pending"
+			for _, a := range acts {
+				for _, w := range []string{"已并入", "已替换原句", "标注有出入", "新建", "归档"} {
+					if strings.Contains(a, w) {
+						state = "fixed"
+					}
+				}
+			}
+			return "分诊：" + strings.Join(acts, "、"), state
 		}
 		if core.IsFile(filepath.Join(inbox.CardsDir(ws), r.Card)) {
-			return "等分诊对照代码核实（候选卡 " + r.Card + "）"
+			return "等分诊对照代码核实（候选卡 " + r.Card + "）", "pending"
 		}
-		return "候选卡已处理"
+		return "候选卡已处理", "fixed"
 	case "irrelevant":
-		return "只记录：被提示或打开了但用不上"
+		return "只记录：被提示或打开了但用不上", "logged"
 	}
-	return ""
+	return "", "logged"
 }
 
 // TriageByCard 读 triage-log：候选卡 → 各条的处理（中文）。

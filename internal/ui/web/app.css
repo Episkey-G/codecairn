@@ -301,3 +301,14 @@ h4 .cnt{margin-left:0}
 .cm-x{display:flex;align-items:center;gap:10px;padding:10px 14px;font-size:12px}.cm-x code{font-size:11.5px}
 .ac-u.on{opacity:1}
 .day h4{display:flex;gap:8px;align-items:center;font-size:12.5px;color:var(--mute);font-weight:500;margin:22px 2px 10px}.day:first-child h4{margin-top:0}
+/* 可观测性：知识使用、问题 */
+.ul{color:var(--ink);cursor:pointer;font-weight:500;text-decoration:none}
+.ul:hover{color:var(--acc)}
+.ul.h{font-weight:400;font-size:12px;color:var(--mute);display:inline-flex;align-items:center;gap:3px;margin-left:8px;white-space:nowrap}
+.ul.h .i{width:12px;height:12px}
+.ul.h:hover{color:var(--acc)}
+.hello .seg{align-self:flex-start;flex-shrink:0}
+.hello>div:first-child{flex:1 1 420px;min-width:0}
+.ftr .seg{max-width:100%;overflow-x:auto}.seg button{white-space:nowrap}
+table.log th.num,table.log.wide th.num{text-align:right}
+.job .cnt-x{font-size:12px;color:var(--ink2);background:var(--hover);border-radius:5px;padding:0 6px;margin-left:6px;font-variant-numeric:tabular-nums}

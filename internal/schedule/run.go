@@ -13,6 +13,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/distill"
 	"github.com/Episkey-G/codecairn/internal/feedback"
 	"github.com/Episkey-G/codecairn/internal/fresh"
+	"github.com/Episkey-G/codecairn/internal/ledger"
 	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/triage"
 	"github.com/Episkey-G/codecairn/internal/tune"
@@ -49,6 +50,9 @@ type Last struct {
 	Feedback string `json:"feedback,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
+
+// RunsLog 是历次定时巡检的结果，一次一行。
+const RunsLog = "schedule-runs.jsonl"
 
 // LoadLast 读一个知识库最近一次定时巡检的结果；没有时返回 nil。
 func LoadLast(ws *core.Workspace) *Last {
@@ -204,6 +208,7 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 	}
 	b, _ := json.MarshalIndent(last, "", "  ")
 	_ = os.WriteFile(ws.State("schedule-last.json"), append(b, '\n'), 0o644)
+	ledger.Append(ws, RunsLog, last) // 每次都留一行：可观测性页看历次运行有没有出错
 	line := fmt.Sprintf("%s %s", last.At, last.Check)
 	if last.Lint != "" {
 		line += " | " + last.Lint

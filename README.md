@@ -140,8 +140,11 @@ codecairn ui [--port N] [--view V]
                                  (one card per pack) and what the AI did, entries with anchors, backlinks and their
                                  change history (every commit with its diff, who made it and the undo command), a
                                  knowledge-base-wide change log, candidates to verify, a model-free lint
-                                 page, and observability (routing log incl. out-of-scope hits, distill cost,
-                                 hint efficacy). Refreshes live when files change; switches between workspaces
+                                 page, and observability: knowledge usage over 7/30/90 days (per pack and entry:
+                                 hinted, opened after the hint, found without a hint, never used), problems (should
+                                 have used, wrong entry, entry wrong or incomplete, automatic edits that were undone,
+                                 hook and scheduled-run errors, model cost) with links to each entry and its change
+                                 history, the routing log incl. out-of-scope hits, and distill cost. Refreshes live when files change; switches between workspaces
                                  Started from a terminal, it can also archive candidate cards, confirm or reject
                                  verification proposals, re-check and stamp entries (a one-time token in the opened
                                  URL; launched by an agent without a terminal it stays read-only; --read-only forces it)
