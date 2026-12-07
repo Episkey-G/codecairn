@@ -113,8 +113,10 @@ const usage = `codecairn 命令行。
   ui [--port N] [--no-open] [--read-only] [--view inbox|entries|lint|obs]
                                      打开本机网页：浏览知识库、看待核实和需复核的条目、看运行状态；
                                      在终端里启动时可以在页面上归档候选、确认或驳回提议、核实条目
-  claim [目录 --to 库名 | --ignore]  认不出归属的仓库：不带参数列出（有会话但哪个库都不认的仓库）；
-                                     --to 归到某个库（登记进 repos.conf，之前的会话补进沉淀）；--ignore 以后不再记
+  claim [目录 --to 库名 | --ignore | --auto]
+                                     认不出归属的仓库：不带参数列出（有会话但哪个库都不认的仓库）；
+                                     --to 归到某个库（登记进 repos.conf，之前的会话补进沉淀）；--ignore 以后不再记；
+                                     --auto 自动认领（定时任务每天会做）：同组织归到认它的库，新组织新建一个库
   root [路径]                         显示当前用哪个知识库；带路径时设为默认（hook 在项目目录里运行，靠它找到知识库）
 
 全局：--root <知识库目录>（也可用环境变量 CODECAIRN_ROOT）。
@@ -973,7 +975,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, nil
 
 	case "claim":
-		a, err := parse(rest, []string{"ignore"}, []string{"to"})
+		a, err := parse(rest, []string{"ignore", "auto"}, []string{"to"})
 		if err != nil {
 			return 0, err
 		}
@@ -1058,6 +1060,16 @@ func fingerprint(root, target, text string, env *Env) (int, error) {
 
 func claimCmd(a *args, env *Env) error {
 	uc := core.LoadUserConfig()
+	if a.bools["auto"] {
+		msgs := claim.Auto(uc)
+		if len(msgs) == 0 {
+			env.out("没有可以自动认领的仓库（没有 remote 的本地仓库不动；auto_kb: off 时不做）")
+		}
+		for _, m := range msgs {
+			env.out(m)
+		}
+		return nil
+	}
 	if len(a.pos) == 0 {
 		pending := claim.Pending(uc)
 		if len(pending) == 0 {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"github.com/Episkey-G/codecairn/internal/claim"
 	"os"
 	"runtime"
 	"strings"
@@ -33,6 +34,12 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 				return 0, err
 			}
 			root = r
+		}
+		if root == "" {
+			// 认不出归属的仓库：同组织归到认它的库，新组织新建一个库（auto_kb: off 关闭）
+			for _, m := range claim.Auto(core.LoadUserConfig()) {
+				env.out("claim：" + m)
+			}
 		}
 		targets := schedule.Targets(root)
 		if len(targets) == 0 {

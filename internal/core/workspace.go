@@ -110,11 +110,17 @@ type Settings struct {
 		// human 交给人，RuntimeDays 天没人处理就过期归档
 		Runtime     string `yaml:"runtime"`
 		RuntimeDays int    `yaml:"runtime_days"`
+		// 和条目矛盾、代码又判断不了谁对的：note（默认）在条目末尾“有出入（待复核）”一节记下两种说法，原句不动；
+		// human 交给人
+		Conflicts string `yaml:"conflicts"`
+		// 建议新建、又没有合适的已有条目的：create（默认）由 AI 新建条目（核实过的写正文，没核实的标草稿放“待核实”）；
+		// hold 搁置不写
+		NewEntries string `yaml:"new_entries"`
 	} `yaml:"triage"`
 	// Tune 是按真实提问补触发词（见 internal/tune，不调模型）：提问没命中、Agent 随后自己打开了某条条目，
 	// 多个会话都这样时，提议给那条补一个触发词，并用 evals.md 回放确认没把别的题改坏
 	Tune struct {
-		// 定时巡检时怎么处理提议：off、observe（默认，只记进 decisions，等人看）、auto（直接写进条目，进 git、可撤回）
+		// 定时巡检时怎么处理提议：off、observe（只记进 decisions，等人看）、auto（默认，直接写进条目，进 git、可撤回）
 		Mode string `yaml:"mode"`
 		// 至少几个会话这样问过才提议（默认 2）
 		MinSessions int `yaml:"min_sessions"`
@@ -188,7 +194,8 @@ func DefaultSettings() Settings {
 	s.Triage.Auto, s.Triage.Model, s.Triage.BudgetPerCall = true, "haiku", "0.3"
 	s.Triage.MaxItems, s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 60, 1.0, 14
 	s.Triage.Runtime, s.Triage.RuntimeDays = "merge", 30
-	s.Tune.Mode, s.Tune.MinSessions = "observe", 2
+	s.Triage.Conflicts, s.Triage.NewEntries = "note", "create"
+	s.Tune.Mode, s.Tune.MinSessions = "auto", 2
 	s.Naming.MaxLen = 32
 	return s
 }
@@ -267,11 +274,13 @@ type UserConfig struct {
 	Workspaces []WorkspaceRef
 	Fallback   string   // 空或 "none" 表示不兜底
 	Exclude    []string // 真实路径：这些目录下永远不用任何库
+	// AutoKB：认不出归属的仓库由定时任务自动认领（同组织归到认它的库，新组织新建一个库）。auto_kb: off 关闭，改回人工 claim
+	AutoKB bool
 }
 
 // LoadUserConfig 读用户配置；文件不存在或解析失败时返回空配置。
 func LoadUserConfig() UserConfig {
-	uc := UserConfig{Path: UserConfigPath()}
+	uc := UserConfig{Path: UserConfigPath(), AutoKB: true}
 	data, err := os.ReadFile(uc.Path)
 	if err != nil {
 		return uc
@@ -310,6 +319,14 @@ func LoadUserConfig() UserConfig {
 		if d = strings.TrimSpace(d); d != "" {
 			uc.Exclude = append(uc.Exclude, RealPath(ExpandUser(d)))
 		}
+	}
+	if v, ok := Str(m.Get("auto_kb")); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "off", "false", "no":
+			uc.AutoKB = false
+		}
+	} else if b, ok := m.Get("auto_kb").(bool); ok {
+		uc.AutoKB = b
 	}
 	fb, hasFallback := Str(m.Get("fallback"))
 	uc.Fallback = strings.TrimSpace(fb)

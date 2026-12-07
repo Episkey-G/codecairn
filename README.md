@@ -167,7 +167,9 @@ How a session finds its knowledge base (`codecairn root` prints which one and wh
 
 1. **A registered repository**: the session is inside a repository listed in that knowledge base's `repos.conf`, or in another clone of one.
 2. **The same owner**: the repository's remote has the same host and organization as repositories that knowledge base already has (for example `git.example.com/platform`), and no other knowledge base claims that owner. It is registered in `repos.conf` automatically and the change is noted in `log.md`. Your personal GitHub repositories never land in a work knowledge base this way, because the owner differs.
-3. **Nobody claims it**: no hints and no tokens spent. The session is only noted in `~/.local/state/codecairn/unclaimed.jsonl`. `codecairn claim` lists these repositories; `codecairn claim ~/side-projects/blog --to personal` registers one (its earlier sessions are then distilled), `--ignore` stops noting it.
+3. **Nobody claims it**: no hints and no tokens spent during the session; it is only noted in `~/.local/state/codecairn/unclaimed.jsonl`. The daily job then claims it on its own (`auto_kb`, on by default): a repository from an organization nobody claims yet (your personal GitHub, a new company) gets **its own knowledge base**, `codecairn-<org>` next to your first one, registered in your config with `remotes: [<host>/<org>]`, so later repositories of that organization land there without asking and work knowledge never mixes with it. Repositories without a remote are left alone. `codecairn claim` still lists what's left; `--to <kb>` and `--ignore` decide by hand; `auto_kb: off` turns the automatic part off.
+
+Inside a knowledge base, knowledge is grouped by **project**, not by repository: a repository under an `@project` root in `repos.conf` belongs to that project; under a `match` directory, to the first directory below it (`~/work/new-biz/api` → `new-biz`); otherwise it is its own project. When triage creates the first entry for a project that no pack covers yet (no pack named after it, and no entry anchored to one of its repositories), it creates a pack for it with a unique naming prefix in `codecairn.yml` and links it into the skill directories, in the same commit as the entry.
 
 Optional keys: `match: [~/code/]` (directory prefixes, checked first, as before), `remotes: [github.com/acme]` (owners a knowledge base claims before it has any of their repositories), and a top-level `exclude: [~/Downloads]`.
 
@@ -195,7 +197,7 @@ codecairn hooks --print --agent codex
 codecairn doctor        # checks both agents' hooks, and that Codex's carry --agent codex
 ```
 
-### What still needs you
+### Nothing needs you
 
 `distill` turns sessions into candidate facts; `triage` (run after it by the daily job when distill is on, `triage.auto: true`) decides most of them without you:
 
@@ -207,12 +209,15 @@ codecairn doctor        # checks both agents' hooks, and that Codex's carry --ag
 | the code refutes it | candidate archived with the reason | one call |
 | a procedure (how to test, what to do on a 401) or a tool whose code you don't have | appended only if the session it came from actually ran it and the output shows success; codecairn reads the commands and their output from the transcript itself (editing or reading a file doesn't count) and cites the command | one call |
 | a runtime fact (certificate expiry, index retention, a benchmark number) | appended as "runtime state, as measured on <date>" only if a command in the source session actually printed it (`triage.runtime: merge`) | one call |
-| a suggested new entry | routed to an existing entry that covers the topic (the id must exist), then verified like an addition; no fitting entry → held | one more call |
+| a suggested new entry | routed to an existing entry that covers the topic (the id must exist), then verified like an addition. No fitting entry → the agent picks the pack, id (per the pack's naming), name, title and triggers and creates the entry: verified content goes in the body (`status: verified`), unverified content goes under "待核实" as a draft (`triage.new_entries: create`; `hold` to keep the old behaviour) | two more calls |
+| a draft's "待核实" lines | verified one by one on later runs like additions; each verified line moves into the body, and when none are left the draft becomes `verified` | one call per line |
 | an addition nothing above could prove | **held**: not written and not put in front of you; low-confidence one-offs wait for another session to mention them | — |
 | an entry with uncommitted edits | retried on the next run, after you commit | — |
-| a contradiction the code can't settle, or quoted files with unmerged local commits | **the only thing left in your inbox**, with the reason | — |
+| a contradiction the code can't settle, or quoted files with unmerged local commits | noted at the end of the entry under "有出入（待复核）" with the other claim, date, source and why it couldn't be settled; the original sentence is left as is, so whoever uses the entry sees both (`triage.conflicts: note`; `human` to put it in your inbox instead) | — |
 
-Every automatic action has a mode: `off`, `observe` or `auto` (`triage.mode`, `reverify.mode`, `tune.mode`; triage and reverify default to their old `auto: true`, tune defaults to `observe`). In `observe` it decides as usual but only records what it would have done, with the version of its rules, in `.state/decisions.jsonl`; nothing is written and nothing is decided twice under the same rules. `codecairn decisions` (or the ui's 体检 page) lists them for you to agree or disagree with, and says when you have agreed with enough of them to switch that action to `auto`.
+Every write is its own commit in the knowledge base and a line in `log.md`; `codecairn triage undo <commit>` reverts any of them. The weekly digest reports what was done instead of asking.
+
+Every automatic action has a mode: `off`, `observe` or `auto` (`triage.mode`, `reverify.mode`, `tune.mode`; triage and reverify default to their old `auto: true`, tune defaults to `auto`). In `observe` it decides as usual but only records what it would have done, with the version of its rules, in `.state/decisions.jsonl`; nothing is written and nothing is decided twice under the same rules. `codecairn decisions` (or the ui's 体检 page) lists them for you to agree or disagree with, and says when you have agreed with enough of them to switch that action to `auto`.
 
 Your inbox only holds what triage handed to you; candidates it hasn't reached yet are shown as "waiting for triage", not as your to-do.
 
@@ -230,7 +235,7 @@ codecairn schedule uninstall              # removes the timer, its log and its r
 codecairn schedule digest                 # send this week's digest now
 ```
 
-Once a week (`--digest "fri 18:00"` by default, `--digest off` to turn it off) the same timer sends one digest notification per knowledge base: what codecairn did on its own since the last digest (merged, corrected, re-verified, archived, held back, with the cost; reverted changes don't count) and what is left for you (candidates triage handed to you, repositories waiting for `codecairn claim`). Clicking it opens the inbox, or the overview when nothing needs you. If the computer was off at that time, the digest goes out at the next run.
+Once a week (`--digest "fri 18:00"` by default, `--digest off` to turn it off) the same timer sends one digest notification per knowledge base: what codecairn did on its own since the last digest (merged, corrected, re-verified, archived, held back, with the cost; reverted changes don't count) including entries and packs it created, drafts it promoted and contradictions it noted; anything still left for you only appears when you turned an automatic step off (`triage.conflicts: human`, `auto_kb: off`). Clicking it opens the inbox, or the overview when nothing needs you. If the computer was off at that time, the digest goes out at the next run.
 
 It covers every knowledge base in `~/.config/codecairn/config.yml` (knowledge bases you register later are picked up automatically), or only one with `codecairn --root <dir> schedule install`. You get a desktop notification (macOS) only when an entry needs re-checking or lint finds an error; results land in each knowledge base's `.state/` (`last-check.txt`, `schedule-last.json`, `schedule.log`). With [terminal-notifier](https://github.com/julienXX/terminal-notifier) installed (`brew install terminal-notifier`), clicking a notification opens `codecairn ui` in Terminal on the matching page (entries to re-check, new candidates, lint); without it notifications still arrive but clicking does nothing. Add `--distill` to also extract candidate facts from new sessions every day: that calls `claude -p` (model and per-call cap from `distill:` in `codecairn.yml`), which uses your subscription quota or is billed per token on an API account.
 

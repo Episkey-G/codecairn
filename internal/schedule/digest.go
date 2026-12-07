@@ -86,6 +86,8 @@ type Week struct {
 	Since                          time.Time
 	Merged, Corrected, Archived    int
 	Held, Rechecked, Fixed         int
+	Created, Drafted, Promoted     int
+	Disputed                       int
 	CostUSD                        float64
 	NeedsYou, Conflicts, Proposals int
 	Unclaimed                      int
@@ -119,6 +121,14 @@ func Summarize(ws *core.Workspace, since time.Time) Week {
 			continue
 		}
 		switch r.Action {
+		case "create":
+			w.Created++
+		case "draft":
+			w.Drafted++
+		case "promote":
+			w.Promoted++
+		case "dispute":
+			w.Disputed++
 		case "merge":
 			w.Merged++
 		case "supersede":
@@ -146,7 +156,9 @@ func Summarize(ws *core.Workspace, since time.Time) Week {
 		}
 	})
 	_, w.Conflicts, w.NeedsYou = inbox.Pending(ws)
-	w.Unclaimed = len(claim.Pending(core.LoadUserConfig()))
+	if uc := core.LoadUserConfig(); !uc.AutoKB { // 自动认领开着时不再为没 remote 的本地仓库问人
+		w.Unclaimed = len(claim.Pending(uc))
+	}
 	return w
 }
 
@@ -169,8 +181,8 @@ func (w Week) Message() string {
 	for _, x := range []struct {
 		n int
 		s string
-	}{{w.Merged, "并入 %d 条"}, {w.Corrected, "改正 %d 处"}, {w.Fixed, "按代码更新 %d 条"}, {w.Rechecked, "复核 %d 条仍成立"},
-		{w.Archived, "归档 %d 条"}, {w.Held, "搁置 %d 条没核实的"}} {
+	}{{w.Created, "新建条目 %d 条"}, {w.Drafted, "新建草稿 %d 条"}, {w.Promoted, "草稿转正 %d 条"}, {w.Merged, "并入 %d 条"}, {w.Corrected, "改正 %d 处"}, {w.Fixed, "按代码更新 %d 条"}, {w.Rechecked, "复核 %d 条仍成立"},
+		{w.Disputed, "标注有出入 %d 处"}, {w.Archived, "归档 %d 条"}, {w.Held, "搁置 %d 条没核实的"}} {
 		if x.n > 0 {
 			did = append(did, fmt.Sprintf(x.s, x.n))
 		}

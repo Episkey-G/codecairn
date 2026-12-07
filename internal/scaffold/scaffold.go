@@ -90,7 +90,10 @@ _inbox/
 `
 
 // Init 在 dir 生成知识库骨架。dir 里已经有 codecairn.yml 时拒绝。
-func Init(dir, pack string) ([]string, error) {
+func Init(dir, pack string) ([]string, error) { return InitDesc(dir, pack, "") }
+
+// InitDesc 同 Init，desc 非空时用它作包的描述。
+func InitDesc(dir, pack, desc string) ([]string, error) {
 	if pack == "" {
 		pack = "main"
 	}
@@ -101,7 +104,9 @@ func Init(dir, pack string) ([]string, error) {
 	if core.IsFile(filepath.Join(dir, core.ConfigName)) {
 		return nil, core.Errorf("%s 里已经有 %s", dir, core.ConfigName)
 	}
-	desc := fmt.Sprintf("%s 的工程知识：排障 SOP、链路地图、坑和不变量、改动配方。涉及这些系统的排查、改代码、改配置时先用本 skill。（把这句改成用户实际会说的话：系统名、报错原文、常见现象）", pack)
+	if desc == "" {
+		desc = fmt.Sprintf("%s 的工程知识：排障 SOP、链路地图、坑和不变量、改动配方。涉及这些系统的排查、改代码、改配置时先用本 skill。（把这句改成用户实际会说的话：系统名、报错原文、常见现象）", pack)
+	}
 	files := map[string]string{
 		core.ConfigName:                          configTmpl,
 		"repos.conf":                             reposTmpl,
@@ -160,6 +165,14 @@ type NewOptions struct {
 	Today string
 	// Extra 原样接在正文模板后面（gaps draft 用它放待核实的说法和用户问过的原话）
 	Extra string
+	// Body 非空时代替速览和正文模板（分诊自动建条目时用：只写核实过的内容，不留空模板）
+	Body string
+	// Status 默认 draft；分诊建条目时内容全部核实过就是 verified
+	Status string
+	// Triggers 是初始触发词
+	Triggers []string
+	// SourceRepo 记下这条知识是在哪个登记仓库的会话里产生的（还没锚定到具体路径时，核实草稿去这里找依据）
+	SourceRepo string
 }
 
 // New 生成一条条目模板，返回文件路径和提示。
@@ -205,8 +218,19 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 	} else {
 		b.WriteString("name: <短名，10 字左右>\n")
 	}
-	fmt.Fprintf(&b, "title: %s\ntype: %s\nkind: %s\nstatus: draft\nverified_at: %s\n", title, typ, o.Kind, o.Today)
-	b.WriteString("triggers: []            # 用户会说的短语、报错原文片段、命令名\n")
+	status := o.Status
+	if status == "" {
+		status = "draft"
+	}
+	fmt.Fprintf(&b, "title: %s\ntype: %s\nkind: %s\nstatus: %s\nverified_at: %s\n", title, typ, o.Kind, status, o.Today)
+	if len(o.Triggers) > 0 {
+		fmt.Fprintf(&b, "triggers: [%s]\n", strings.Join(o.Triggers, ", "))
+	} else {
+		b.WriteString("triggers: []            # 用户会说的短语、报错原文片段、命令名\n")
+	}
+	if o.SourceRepo != "" {
+		fmt.Fprintf(&b, "source_repo: %s\n", o.SourceRepo)
+	}
 	if o.Kind == "troubleshoot" {
 		b.WriteString("symptoms: []            # 现象原文，按字二元组和错误码匹配\n")
 	}
@@ -239,8 +263,12 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 		b.WriteString("anchors: []             # 讲的是哪段代码：codecairn new 时加 --repo 和 --path 会自动填好\n")
 		notes = append(notes, "没给 --repo：这条知识没有锚定到代码，不会参与新鲜度检查，也不会在碰到代码时出现")
 	}
-	b.WriteString("---\n\n> **速览**：<一两句话给结论>\n\n")
-	b.WriteString(bodies[o.Kind])
+	if o.Body != "" {
+		b.WriteString("---\n\n" + strings.TrimSpace(o.Body) + "\n")
+	} else {
+		b.WriteString("---\n\n> **速览**：<一两句话给结论>\n\n")
+		b.WriteString(bodies[o.Kind])
+	}
 	if o.Extra != "" {
 		b.WriteString("\n" + strings.TrimSpace(o.Extra) + "\n")
 	}
@@ -255,4 +283,50 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 		"填好正文和 triggers；对照代码核实后把 status 改成 verified（或请 Agent 核实后 stamp --note）",
 		"然后用 codecairn find \"<用户会怎么问>\" 试一下能不能路由到")
 	return p, notes, nil
+}
+
+// NewPack 在知识库里新建一个知识包（SKILL.md、evals.md、条目目录），并在 codecairn.yml 的 naming 里给它配一个不重复的前缀。
+// 包已经存在时只补前缀。返回新建或补上的文件。
+func NewPack(ws *core.Workspace, pack, desc string) ([]string, error) {
+	if !nameRe.MatchString(pack) {
+		return nil, core.Errorf("包名只能用小写字母、数字和连字符：%s", pack)
+	}
+	dir := filepath.Join(ws.PacksDir(), pack)
+	var made []string
+	files := map[string]string{
+		"SKILL.md": fmt.Sprintf(skillTmpl, pack, desc, pack, index.Start, index.End),
+		"evals.md": fmt.Sprintf(evalsTmpl, pack),
+	}
+	for _, name := range []string{"SKILL.md", "evals.md"} {
+		p := filepath.Join(dir, name)
+		if core.IsFile(p) {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return made, err
+		}
+		if err := os.WriteFile(p, []byte(files[name]), 0o644); err != nil {
+			return made, err
+		}
+		made = append(made, p)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ws.Settings.EntriesDir), 0o755); err != nil {
+		return made, err
+	}
+	if !ws.NamingOn(pack) {
+		if err := ws.AddPackNaming(pack, ws.NewPrefix(pack)); err != nil {
+			return made, err
+		}
+		made = append(made, filepath.Join(ws.Root, core.ConfigName))
+	}
+	return made, nil
+}
+
+// PackDesc 是自动建包时的描述：说清是哪个项目、目前有哪些知识；之后条目多了由 index 刷新目录，描述可以再改。
+func PackDesc(project, firstTitle string) string {
+	d := project + " 项目的工程知识"
+	if firstTitle != "" {
+		d += "：" + firstTitle + " 等"
+	}
+	return d + "。在 " + project + " 里排查问题、改代码、改配置时先用本 skill。（codecairn 按项目自动建的分类）"
 }

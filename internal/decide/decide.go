@@ -250,7 +250,7 @@ func (st *State) Pending(action string) []Decision {
 var (
 	ActionLabel = map[string]string{"triage": "分诊", "reverify": "复核", "tune": "补触发词"}
 	WouldLabel  = map[string]string{"add-trigger": "补触发词", "merge": "并入条目", "supersede": "替换原句", "archive": "归档候选",
-		"expire": "过期归档", "hold": "搁置", "human": "交给人", "stamp": "刷新核实点", "update": "按代码改正", "dedupe": "去重"}
+		"expire": "过期归档", "hold": "搁置", "human": "交给人", "stamp": "刷新核实点", "create": "新建条目", "draft": "新建草稿", "dispute": "标注有出入", "promote": "草稿转正", "update": "按代码改正", "dedupe": "去重"}
 )
 
 // Label 是“本来会做什么”的说法。

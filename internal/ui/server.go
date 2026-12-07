@@ -178,7 +178,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		"root": core.Display(ws.Root), "entries": len(es), "fresh": freshCounts(es),
 		"candidates": nCand, "conflicts": nConf, "proposals": len(proposals(ws)),
 		"captured": pendingCaptures(ws, lastRun), "last_distill": runs, "checked_at": fresh.LoadStatus(ws).CheckedAt,
-		"queue": queue(es, cs),
+		"queue": queue(es, cs), "packs": packViews(ws, store, es, time.Now()), "activity": activity(ws, 30),
 	})
 }
 

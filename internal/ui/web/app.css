@@ -252,3 +252,24 @@ h4 .cnt{margin-left:0}
 .esrch svg{width:14px;height:14px;color:var(--mute);flex:none}
 .esrch input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:inherit;font:inherit;font-size:13px}
 .esrch:focus-within{border-color:var(--acc)}
+
+/* 分类总览 */
+.pks{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px;margin-top:24px}
+.pk{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:16px 18px 14px;cursor:pointer;transition:border-color .12s,background .12s;display:flex;flex-direction:column;gap:10px;border-top:3px solid var(--pc)}
+.pk:hover{background:var(--hover)}
+.pk-h{display:flex;align-items:center;gap:8px}.pk-h b{font-size:15px;font-weight:600}.pk-h .sp{flex:1}
+.pk-n{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.02em}.pk-n small{font-size:12px;color:var(--mute);font-weight:400}
+.pk-d{margin:0;color:var(--ink2);font-size:12.5px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pk-s{display:flex;flex-wrap:wrap;gap:6px}.pk-s .chip b{font-weight:600;margin-left:4px;color:var(--mute)}
+.pk-f{display:flex;align-items:center;gap:8px;color:var(--mute);font-size:12px;border-top:1px solid var(--line);padding-top:10px}.pk-f .sp{flex:1}.pk-f .i{width:13px;height:13px;flex:none}
+.pk-f span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pk-f .ok{color:var(--ok)}.pk-f .warn{color:var(--warn)}.pk-f .bad{color:var(--bad)}
+.mute{color:var(--mute)}
+.ac{display:grid;grid-template-columns:92px auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 16px;border-top:1px solid var(--line);font-size:13px}
+.card h3+.ac{border-top:0}
+.ac-t{color:var(--mute);font-size:12px;font-variant-numeric:tabular-nums}
+.ac-x{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ac-x code{font-size:12px}
+.ac.undone{opacity:.5}
+.ac-u{display:inline-flex;align-items:center;gap:4px;background:none;border:1px solid var(--line);color:var(--ink2);border-radius:6px;padding:2px 8px;font-size:12px;cursor:pointer;opacity:0;transition:opacity .12s}
+.ac:hover .ac-u{opacity:1}.ac-u .i{width:12px;height:12px}
+@media(max-width:760px){.pks{grid-template-columns:1fr}.ac{grid-template-columns:auto minmax(0,1fr) auto}.ac-t{grid-column:1/-1}.ac-u{opacity:1;justify-self:end}.card h3 .mute{display:none}}

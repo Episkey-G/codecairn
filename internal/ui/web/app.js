@@ -68,27 +68,33 @@ function side() {
   $("wsRoot").textContent = "\u200e" + (ov.root || "") + "\u200e"; $("wsRoot").title = ov.root || "";
   $("wsMenu").innerHTML = wsl.map(w => `<a data-ws="${esc(w.name)}" class="${w === cur ? "on" : ""}">${esc(w.name)}<small>${esc(w.root)}${wsScope(w)}</small></a>`).join("") || "<a>只有一个知识库</a>";
   const need = es.filter(e => e.fresh === "CHANGED" || e.fresh === "GONE").length;
-  const items2 = [["overview","home","总览",0],["inbox","inbox","待核实",items.length],["entries","book","知识",need],["lint","alert","体检",lint.length],["obs","pulse","可观测性",0],["models","cpu","模型",missingUsed().length]];
+  // 待核实只在还有要人看的候选时出现（triage.conflicts: human 之类关掉了自动处理时）
+  const items2 = [["overview","home","分类",0], ...(items.length ? [["inbox","inbox","待核实",items.length]] : []),["entries","book","知识",need],["lint","alert","体检",lint.length],["obs","pulse","可观测性",0],["models","cpu","模型",missingUsed().length]];
   $("nav").innerHTML = items2.map(x => `<a href="#${x[0]}" class="${S.view === x[0] ? "on" : ""}">${ic(x[1])}${x[2]}<span class="cnt ${x[3] ? "hot" : ""}">${x[3] || ""}</span></a>`).join("");
   const packs = {}; es.forEach(e => packs[e.pack] = (packs[e.pack] || 0) + 1);
-  $("packs").innerHTML = Object.keys(packs).sort().map(p => `<div class="pack" data-pack="${esc(p)}"><span class="sq" style="background:var(--acc)"></span>${esc(p)}<span class="cnt">${packs[p]}</span></div>`).join("") + `<div class="pack" data-pack=""><span class="sq" style="background:var(--line2)"></span>全部<span class="cnt">${es.length}</span></div>`;
+  $("packs").innerHTML = Object.keys(packs).sort().map(p => `<div class="pack" data-pack="${esc(p)}"><span class="sq" style="background:${pcol(p)}"></span>${esc(p)}<span class="cnt">${packs[p]}</span></div>`).join("") + `<div class="pack" data-pack=""><span class="sq" style="background:var(--line2)"></span>全部<span class="cnt">${es.length}</span></div>`;
 }
 function top(title, sub, extra = "") { T.innerHTML = `<div class="crumb">${title} <span>${sub}</span></div><div class="sp"></div>${extra}`; }
 const seg = (key, opts, cur) => `<div class="seg">${opts.map(o => `<button data-${key}="${o[0]}" class="${cur === o[0] ? "on" : ""}">${o[1]}</button>`).join("")}</div>`;
 
-// ---------- 总览 ----------
+// ---------- 分类总览（只读）----------
+// 原来要人确认的事都由 AI 处理了：首页只看知识库有哪些业务分类、每类有什么，以及 AI 最近做了什么（可撤回）。
+const PCOL = ["#7b8cff", "#4fb6a5", "#d9a84e", "#c77dba", "#6aa8e8", "#e07a6a", "#8fbf5a", "#b39ddb"];
+const pcol = name => { const ps = (S.data.ov?.packs || []).map(p => p.name).sort(); const i = ps.indexOf(name); return PCOL[(i < 0 ? 0 : i) % PCOL.length]; };
 function overview() {
-  const {ov, es} = S.data, f = ov.fresh, need = f.CHANGED + f.GONE, n = ov.entries;
+  const {ov} = S.data, f = ov.fresh, n = ov.entries, packs = ov.packs || [], acts = ov.activity || [];
   const last = ov.last_distill[0];
-  top("总览", "· " + esc(ov.root));
-  const stages = [["inbox","spark","捕获",ov.captured,"个会话等下次沉淀",""],["inbox","inbox","待核实",ov.candidates,`条候选${ov.conflicts ? `，${ov.conflicts} 条冲突` : ""}`,"inbox"],["inbox","check","待入包",ov.proposals,"条提议等你确认","inbox"],["entries","alert","需复核",need,"条知识的代码变了","entries"]];
-  const qk = {review:["c-bad","需复核","entries"], conflict:["c-bad","冲突","inbox"], draft:["c-warn","草稿","entries"]};
-  const todo = ov.candidates + need + ov.proposals;
-  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${todo ? `有 ${todo} 件事等你处理` : "一切都是最新的"}</h1><p>${n} 条知识 · ${f.FRESH} 条和代码一致${last ? ` · 上次沉淀 ${esc(when(last.time))}` : ""}${ov.checked_at ? ` · 上次巡检 ${esc(when(ov.checked_at))}` : ""}</p></div>${todo ? `<button class="btn pri" data-go="${ov.candidates ? "inbox" : "entries"}">开始处理 <kbd>I</kbd></button>` : ""}</div>
-  <div class="flow">${stages.map(s => `<div class="stage ${s[5] && s[3] ? "act" : ""}" data-go="${s[0]}"><div class="lb">${ic(s[1])}${s[2]}</div><div class="num">${s[3]}</div><div class="ds">${s[4]}</div><span class="go">${ic("arrow")}</span></div>`).join("")}</div>
-  <div class="cols"><div class="card"><h3>处理队列</h3>${ov.queue.map(x => `<div class="q" data-open="${qk[x.kind][2]}:${esc(x.id)}"><span class="chip ${qk[x.kind][0]}">${qk[x.kind][1]}</span><span class="tt">${esc(x.title)}</span><span class="arr">${ic("arrow")}</span></div>`).join("") || `<div class="empty" style="height:auto;padding:28px">${ic("check")}没有要处理的</div>`}</div>
-  <div class="card"><h3>新鲜度</h3><div class="stack">${["FRESH","TOUCHED","CHANGED","GONE","UNKNOWN"].map(k => f[k] ? `<span class="${dcls(k)}" style="flex:${f[k]}"></span>` : "").join("")}</div><div class="leg">${["FRESH","TOUCHED","CHANGED","GONE","UNKNOWN"].filter(k => f[k] || k !== "GONE").map(k => `<div><span class="sq ${dcls(k)}"></span>${FL[k]}<b>${f[k]}</b></div>`).join("")}</div>
-  <p class="ev" style="padding:0 16px 14px;margin:0;color:var(--mute);font-size:12.5px">一致：锚定的代码没变 · 有改动：路径有提交但说法还在 · 需复核：说法的依据变了</p></div></div></div>`;
+  top("分类", "· " + esc(ov.root));
+  const subs = p => p.subjects.filter(s => s.key !== "-" || p.subjects.length > 1).slice(0, 8);
+  const card = p => `<div class="pk" data-pack="${esc(p.name)}" style="--pc:${pcol(p.name)}">
+    <div class="pk-h"><span class="sq" style="background:var(--pc)"></span><b>${esc(p.name)}</b>${p.prefix ? `<span class="chip">${esc(p.prefix)}-</span>` : ""}${p.auto_made ? `<span class="chip c-acc" title="${esc(when(p.auto_made))} 由 AI 按新项目自动建">AI 新建</span>` : ""}<span class="sp"></span><span class="pk-n">${p.entries}<small> 条</small></span></div>
+    ${p.desc ? `<p class="pk-d">${esc(p.desc.replace(/（codecairn 按项目自动建的分类）/, ""))}</p>` : ""}
+    <div class="pk-s">${subs(p).map(s => `<span class="chip">${esc(s.label)}<b>${s.count}</b></span>`).join("") || `<span class="mute">还没有条目</span>`}</div>
+    <div class="pk-f">${p.repos.length ? `${ic("git")}<span title="${esc(p.repos.join("、"))}">${esc(p.repos.slice(0, 4).join("、"))}${p.repos.length > 4 ? ` 等 ${p.repos.length} 个仓库` : ""}</span>` : `<span></span>`}<span class="sp"></span>${p.new_week ? `<span class="ok">本周 +${p.new_week}</span>` : ""}${p.drafts ? `<span class="warn">${p.drafts} 草稿</span>` : ""}${p.stale ? `<span class="bad">${p.stale} 待复核</span>` : ""}</div></div>`;
+  const act = a => `<div class="ac ${a.undone ? "undone" : ""}"><span class="ac-t">${esc(when(a.time))}</span><span class="chip ${a.action === "dispute" ? "c-warn" : a.action === "archive" ? "" : "c-ok"}">${esc(a.label)}</span><span class="ac-x"><a class="wl" data-goto="${esc(a.target)}"><code>${esc(a.target)}</code></a> ${esc(a.text || a.reason)}${a.undone ? " <span class=\"mute\">（已撤回）</span>" : ""}</span>${a.undo && !a.undone ? `<button class="ac-u" data-copy="${esc(a.undo)}" title="复制撤回命令：${esc(a.undo)}">${ic("back")}撤回</button>` : ""}</div>`;
+  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${packs.length} 个业务分类 · ${n} 条知识</h1><p>新项目的第一条知识进来时会自动建新分类 · ${f.FRESH + f.TOUCHED} 条和代码一致${last ? ` · 上次沉淀 ${esc(when(last.time))}` : ""}${ov.checked_at ? ` · 上次巡检 ${esc(when(ov.checked_at))}` : ""}</p></div></div>
+  <div class="pks">${packs.map(card).join("") || `<div class="empty" style="height:auto;padding:28px">还没有知识包</div>`}</div>
+  <div class="card" style="margin-top:20px"><h3>AI 最近做了什么<span class="mute" style="font-weight:400;font-size:12px">每一步都单独提交进知识库的 git，点“撤回”复制命令</span></h3>${acts.map(act).join("") || `<div class="empty" style="height:auto;padding:28px">${ic("check")}还没有自动动作</div>`}</div></div>`;
 }
 function when(s) {
   const d = new Date(s.endsWith("Z") ? s : s.replace(" ", "T"));

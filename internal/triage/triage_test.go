@@ -276,8 +276,15 @@ func TestTriageConflictNeedsAgreementAndCleanEntry(t *testing.T) {
 		"old": "网关调用后端的超时是 10 秒。", "new": "网关调用后端的超时是 30 秒。"}
 	f := &fake{recheck: "unclear", verify: map[string]map[string]any{"网关超时是 30 秒": v}}
 	sum, _ := triage.New(ws, st, f.ask).Run(nil)
-	if sum.Count("human") != 1 || !strings.Contains(sum.Actions[0].Reason, "独立复核") {
-		t.Fatalf("disagreeing recheck should go to a human: %+v", sum.Actions)
+	if sum.Count("dispute") != 1 || !strings.Contains(sum.Actions[0].Reason, "独立复核") || sum.Actions[0].Commit == "" {
+		t.Fatalf("disagreeing recheck should be noted in the entry, not handed to a human: %+v", sum.Actions)
+	}
+	if body := tk.ReadFile(t, filepath.Join(ws.Root, "packs/demo/references/gw.md")); !strings.Contains(body, "有出入（待复核）") ||
+		!strings.Contains(body, "网关超时是 30 秒（") || !strings.Contains(body, "网关调用后端的超时是 10 秒。") {
+		t.Fatalf("the dispute note should keep the old sentence and add the other claim:\n%s", body)
+	}
+	if _, _, total := inbox.Pending(ws); total != 0 {
+		t.Errorf("nothing should be left for the human: %d", total)
 	}
 
 	// 条目有未提交的改动：不动它
@@ -452,6 +459,7 @@ func TestTriageRoutesNewToExistingEntry(t *testing.T) {
 	f := &fake{verify: map[string]map[string]any{
 		"网关失败会重试 3 次": {"verdict": "supported", "quotes": quote("func Retry() int { return 3 }"), "reason": "Retry", "sentence": "失败重试 3 次"},
 	}}
+	ws.Settings.Triage.NewEntries = "hold"
 	tr := triage.New(ws, st, f.ask)
 	ask := tr.Ask
 	tr.Ask = func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
@@ -505,11 +513,145 @@ func TestTriageResettlesOldHumanRecords(t *testing.T) {
 	f := &fake{verify: map[string]map[string]any{
 		"网关 v2 走新鉴权": {"verdict": "supported", "quotes": quote("func Retry() int { return 3 }"), "reason": "x", "sentence": "v2 走新鉴权"}}}
 	sum, _ := triage.New(ws, st, f.ask).Run(nil)
-	if sum.Count("hold") != 2 || sum.Count("merge") != 1 {
-		t.Fatalf("old additions should be held, the dirty one retried: %+v", sum.Actions)
+	if sum.Count("hold") != 2 || sum.Count("merge") != 1 || sum.Count("dispute") != 1 {
+		t.Fatalf("old additions should be held, the dirty one retried, the conflict noted: %+v", sum.Actions)
 	}
-	groups, _, total := inbox.Pending(ws)
-	if total != 1 || groups[0].Items[0].Claim != "网关超时是 30 秒" {
-		t.Errorf("only the conflict should stay with the human: %+v", groups)
+	if _, _, total := inbox.Pending(ws); total != 0 {
+		t.Errorf("nothing should stay with the human: %d", total)
+	}
+}
+
+func TestTriageConflictsHumanModeKeepsHuman(t *testing.T) {
+	ws, st := setup(t)
+	ws.Settings.Triage.Conflicts = "human"
+	now := time.Now().Format("2006-01-02T15:04:05")
+	tk.WriteFile(t, filepath.Join(inbox.CardsDir(ws), "a.md"), card(now, item("网关超时是 30 秒", "gw", "⚠ 与条目冲突", "high", "")))
+	f := &fake{recheck: "unclear", verify: map[string]map[string]any{"网关超时是 30 秒": {"verdict": "supported",
+		"quotes": quote("const Timeout = 30 * time.Second"), "reason": "常量", "old": "网关调用后端的超时是 10 秒。", "new": "30 秒"}}}
+	if sum, _ := triage.New(ws, st, f.ask).Run(nil); sum.Count("human") != 1 {
+		t.Fatalf("triage.conflicts: human should still hand it over: %+v", sum.Actions)
+	}
+}
+
+func TestTriageCreatesNewEntriesAndPromotesDrafts(t *testing.T) {
+	ws, st := setup(t)
+	now := time.Now().Format("2006-01-02T15:04:05")
+	ledger.Append(ws, "capture.jsonl", map[string]any{"session_id": "s1", "cwd": filepath.Join(ws.Repos["svc"], "app"), "transcript_path": "/nope"})
+	tk.WriteFile(t, filepath.Join(inbox.CardsDir(ws), "a.md"), "---\nstatus: pending\nsource: 会话 s1\nsource_key: s1\ncreated: "+now+
+		"\ntargets: [new]\n---\n\n# 候选\n\n"+item("网关的重试次数固定为 3", "new", "补充", "high", "")+"\n"+item("限流阈值是 100 QPS", "new", "补充", "high", "")+"\n")
+	f := &fake{verify: map[string]map[string]any{
+		"网关的重试次数固定为 3": {"verdict": "supported", "quotes": quote("func Retry() int { return 3 }"), "reason": "Retry", "sentence": "网关失败重试固定 3 次。"},
+	}}
+	tr := triage.New(ws, st, f.ask)
+	ask := tr.Ask
+	placed := 0
+	tr.Ask = func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
+		switch {
+		case strings.Contains(system, "找归属"):
+			return map[string]any{"entry": "", "reason": "没有合适的"}, 0.001
+		case strings.Contains(system, "新建一个条目"):
+			if !strings.Contains(prompt, "包 demo") || !strings.Contains(prompt, "来自仓库：svc") {
+				panic("place should see the packs and the source repo: " + prompt)
+			}
+			placed++
+			if strings.Contains(prompt, "重试") {
+				return map[string]any{"pack": "demo", "id": "GW Retry!", "name": "重试", "title": "网关重试次数", "kind": "fact", "triggers": []any{"重试"}}, 0.001
+			}
+			return map[string]any{"pack": "demo", "id": "gw-ratelimit", "name": "限流", "title": "限流阈值", "kind": "nope"}, 0.001
+		}
+		return ask(system, prompt, schema, repos)
+	}
+	sum, _ := tr.Run(nil)
+	if sum.Count("create") != 1 || sum.Count("draft") != 1 || placed != 2 {
+		t.Fatalf("one verified entry and one draft expected: %+v", sum.Actions)
+	}
+	ok := tk.ReadFile(t, filepath.Join(ws.Root, "packs/demo/references/gw-retry.md"))
+	if !strings.Contains(ok, "status: verified") || !strings.Contains(ok, "网关失败重试固定 3 次。") || !strings.Contains(ok, "repo: svc") ||
+		!strings.Contains(ok, "app/handler.go") || !strings.Contains(ok, "triggers: [重试]") {
+		t.Fatalf("verified entry:\n%s", ok)
+	}
+	draft := filepath.Join(ws.Root, "packs/demo/references/gw-ratelimit.md")
+	d := tk.ReadFile(t, draft)
+	if !strings.Contains(d, "status: draft") || !strings.Contains(d, "## 待核实\n\n- 限流阈值是 100 QPS") || !strings.Contains(d, "source_repo: svc") || !strings.Contains(d, "kind: fact") {
+		t.Fatalf("draft entry:\n%s", d)
+	}
+	if out := tk.Sh(t, ws.Root, "git", "status", "--porcelain", "--", "packs"); strings.TrimSpace(out) != "" {
+		t.Errorf("new entries should be committed: %s", out)
+	}
+	// 同一次运行里刚核实过的草稿说法不再重复核实；之后代码支持了，下一次运行转正
+	calls := f.calls
+	if sum, _ := tr.Run(nil); len(sum.Actions) != 0 || f.calls != calls {
+		t.Fatalf("draft line just checked should not be re-verified: %+v", sum.Actions)
+	}
+	tk.WriteFile(t, draft, strings.Replace(d, "- 限流阈值是 100 QPS", "- 限流阈值是 100 QPS\n- 网关会重试 3 次", 1))
+	tk.Sh(t, ws.Root, "git", "commit", "-qam", "more")
+	f.verify["网关会重试 3 次"] = map[string]any{"verdict": "supported", "quotes": quote("func Retry() int { return 3 }"), "reason": "Retry", "sentence": "重试 3 次"}
+	sum, _ = tr.Run(nil)
+	if sum.Count("merge") != 1 {
+		t.Fatalf("a supported draft line should be merged: %+v", sum.Actions)
+	}
+	d = tk.ReadFile(t, draft)
+	if strings.Contains(d, "- 网关会重试 3 次\n") || !strings.Contains(d, "status: draft") || !strings.Contains(d, "限流阈值是 100 QPS") {
+		t.Fatalf("the verified line moves out of 待核实, the draft stays a draft while lines remain:\n%s", d)
+	}
+	// 剩下的一条也核实通过：转正，“待核实”一节去掉
+	tk.Sh(t, ws.Root, "git", "commit", "-qam", "x", "--allow-empty")
+	ledger.Append(ws, inbox.TriageLog, map[string]any{"time": ledger.UTC(), "id": "x", "action": "noop"})
+	f.verify["限流阈值是 100 QPS"] = map[string]any{"verdict": "supported", "quotes": quote("const Timeout = 30 * time.Second"), "reason": "x", "sentence": "限流 100"}
+	tk.WriteFile(t, draft, strings.Replace(d, "- 限流阈值是 100 QPS", "- 限流阈值是 100 QPS。", 1))
+	tk.Sh(t, ws.Root, "git", "commit", "-qam", "reword")
+	sum, _ = tr.Run(nil)
+	if sum.Count("promote") != 1 {
+		t.Fatalf("last pending line verified should promote the draft: %+v", sum.Actions)
+	}
+	d = tk.ReadFile(t, draft)
+	if !strings.Contains(d, "status: verified") || strings.Contains(d, "待核实") {
+		t.Fatalf("promoted entry:\n%s", d)
+	}
+}
+
+func TestTriageNewProjectGetsItsOwnPack(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ws, st := setup(t)
+	u2 := tk.NewUpstream(t)
+	biz := filepath.Dir(u2.Local)
+	ws.Repos["billing"] = u2.Local
+	ws.Projects["billing-biz"], ws.ProjectOrder = biz, append(ws.ProjectOrder, "billing-biz")
+	now := time.Now().Format("2006-01-02T15:04:05")
+	ledger.Append(ws, "capture.jsonl", map[string]any{"session_id": "s2", "cwd": u2.Local, "transcript_path": "/nope"})
+	tk.WriteFile(t, filepath.Join(inbox.CardsDir(ws), "a.md"), "---\nstatus: pending\nsource: 会话 s2\nsource_key: s2\ncreated: "+now+
+		"\ntargets: [new]\n---\n\n# 候选\n\n"+item("账单按自然月出", "new", "补充", "high", "")+"\n")
+	tr := triage.New(ws, st, (&fake{}).ask)
+	ask := tr.Ask
+	tr.Ask = func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
+		switch {
+		case strings.Contains(system, "找归属"):
+			return map[string]any{"entry": "", "reason": "没有"}, 0.001
+		case strings.Contains(system, "新建一个条目"):
+			if !strings.Contains(prompt, "pack 必须填 billing-biz") || !strings.Contains(prompt, "前缀 bi") {
+				panic("a new project should get a new pack: " + prompt)
+			}
+			return map[string]any{"pack": "demo", "id": "cycle-month", "name": "账期", "title": "账单周期", "kind": "fact"}, 0.001
+		}
+		return ask(system, prompt, schema, repos)
+	}
+	sum, _ := tr.Run(nil)
+	if sum.Count("draft") != 1 || sum.Actions[0].NewPack != "billing-biz" {
+		t.Fatalf("new project → new pack with a draft: %+v", sum.Actions)
+	}
+	if !core.IsFile(filepath.Join(ws.Root, "packs/billing-biz/references/bi-cycle-month.md")) ||
+		!strings.Contains(tk.ReadFile(t, filepath.Join(ws.Root, "packs/billing-biz/SKILL.md")), "billing-biz 项目的工程知识") {
+		t.Fatal("pack and entry should be created")
+	}
+	ws2, err := core.NewWorkspace(ws.Root, nil)
+	if err != nil || ws2.PackNaming("billing-biz").Prefix != "bi" {
+		t.Fatalf("prefix should be written to codecairn.yml: %v %+v", err, ws2.Settings.Naming)
+	}
+	if out := tk.Sh(t, ws.Root, "git", "status", "--porcelain"); strings.TrimSpace(out) != "" {
+		t.Errorf("everything should be committed: %s", out)
+	}
+	if _, err := os.Lstat(filepath.Join(os.Getenv("HOME"), ".claude/skills/billing-biz")); err != nil {
+		t.Errorf("new pack should be linked for agents: %v", err)
 	}
 }

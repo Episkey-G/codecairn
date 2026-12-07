@@ -47,6 +47,7 @@ type Item struct {
 	Created                                             time.Time
 	Sightings                                           int    // 同一目标下被几次会话提到（去重后合并计数）
 	SourceKey                                           string // 候选卡的来源：会话 id 或记忆文件
+	DraftLine                                           string // 草稿条目“待核实”里的原句（草稿转正时核实的就是它）
 }
 
 var (
@@ -164,13 +165,14 @@ type Record struct {
 	Card    string  `json:"card"`
 	Target  string  `json:"target"`
 	Claim   string  `json:"claim"`
-	Action  string  `json:"action"` // merge | supersede | archive | expire | dedupe | hold | human | undo
+	Action  string  `json:"action"` // create | draft | merge | supersede | dispute | promote | archive | expire | dedupe | hold | human | undo
 	Reason  string  `json:"reason"`
 	Quotes  []Quote `json:"quotes,omitempty"`
 	Old     string  `json:"old,omitempty"`
 	New     string  `json:"new,omitempty"`
 	Commit  string  `json:"commit,omitempty"`
 	CostUSD float64 `json:"cost_usd,omitempty"`
+	NewPack string  `json:"new_pack,omitempty"` // 顺带新建的知识包
 }
 
 // Asker 调一次模型。repos 是允许它只读的仓库目录（为空表示不给工具）。
@@ -274,6 +276,8 @@ type Action struct {
 	V      *Verdict
 	Commit string
 	Cost   float64
+	// NewPack 是这次顺带新建的知识包（新项目的第一条知识）
+	NewPack string
 }
 
 // Summary 是一次分诊的结果。
@@ -334,7 +338,11 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 			// 建议新建的：先找有没有合适的已有条目，有就按补充核实；没有就搁置，不替人新建空壳条目
 			id, why, c := t.route(it)
 			cost += c
-			if id == "" {
+			if id == "" && cfg.NewEntries != "hold" {
+				var c float64
+				a, c = t.create(it, why)
+				cost += c
+			} else if id == "" {
 				a = Action{Item: it, Action: "hold", Reason: "没有合适的已有条目可以放（" + why + "），先搁置，没有写入"}
 			} else {
 				it.Target = id
@@ -353,6 +361,7 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 			out(fmt.Sprintf("%s %s → %s：%s", it.Target, core.Head(it.Claim, 40), label[a.Action], core.Head(a.Reason, 120)))
 		}
 	}
+	t.promoteDrafts(&sum, &verified, out)
 	t.resettle(&sum)
 	t.expireRuntime(&sum, now)
 	if !t.DryRun {
@@ -370,7 +379,7 @@ func (t *Triager) overBudget(now time.Time, thisRun float64) bool {
 	return distill.MonthSpent(t.WS, now)+thisRun >= d.MonthlyBudgetUSD
 }
 
-var label = map[string]string{"merge": "并入条目", "supersede": "改掉旧说法", "archive": "归档", "expire": "过期归档",
+var label = map[string]string{"create": "新建条目", "draft": "新建草稿条目", "dispute": "标注有出入", "promote": "草稿转正", "merge": "并入条目", "supersede": "改掉旧说法", "archive": "归档", "expire": "过期归档",
 	"dedupe": "重复合并", "hold": "搁置（没核实，不写入）", "defer": "条目有未提交改动，下次再处理", "human": "交给人"}
 
 const (
@@ -394,6 +403,10 @@ func (t *Triager) settle(a Action) Action {
 	}
 	if !a.Item.Conflict {
 		a.Action = "hold"
+		return a
+	}
+	if t.WS.Settings.Triage.Conflicts != "human" {
+		return t.dispute(a)
 	}
 	return a
 }
@@ -420,11 +433,11 @@ func (t *Triager) resettle(sum *Summary) {
 	for _, id := range ids {
 		r := latest[id]
 		c, onCard := conflict[id]
-		if r.Action != "human" || !onCard || c || strings.HasPrefix(r.Reason, dirtyReason) {
+		if r.Action != "human" || !onCard || strings.HasPrefix(r.Reason, dirtyReason) || r.Target == "new" {
 			continue
 		}
-		it := Item{ID: r.ID, File: r.Card, Target: r.Target, Claim: r.Claim}
-		if a := t.settle(Action{Item: it, Action: "human", Reason: r.Reason}); a.Action == "hold" {
+		it := Item{ID: r.ID, File: r.Card, Target: r.Target, Claim: r.Claim, Conflict: c}
+		if a := t.settle(Action{Item: it, Action: "human", Reason: r.Reason}); a.Action != "human" && a.Action != "defer" {
 			t.record(sum, a)
 		}
 	}
@@ -488,8 +501,8 @@ func (t *Triager) dedupe(items []Item, sum *Summary) []Item {
 // Rule 是分诊的规则版本：提示词和决定结果的配置。改了任何一个，观察档会重新观察。
 func Rule(ws *core.Workspace) string {
 	c := ws.Settings.Triage
-	return decide.Rule(verifySys, recheckSys, routeSys, recheckClaimSys, practiceSys,
-		fmt.Sprint(c.ExpireDays, c.Runtime, c.RuntimeDays))
+	return decide.Rule(verifySys, recheckSys, routeSys, recheckClaimSys, practiceSys, placeSys,
+		fmt.Sprint(c.ExpireDays, c.Runtime, c.RuntimeDays, c.Conflicts, c.NewEntries))
 }
 
 func (t *Triager) record(sum *Summary, a Action) {
@@ -509,7 +522,7 @@ func (t *Triager) record(sum *Summary, a Action) {
 		return
 	}
 	r := Record{Time: ledger.UTC(), ID: a.Item.ID, Card: a.Item.File, Target: a.Item.Target, Claim: a.Item.Claim,
-		Action: a.Action, Reason: a.Reason, Commit: a.Commit, CostUSD: a.Cost}
+		Action: a.Action, Reason: a.Reason, Commit: a.Commit, CostUSD: a.Cost, NewPack: a.NewPack}
 	if a.V != nil {
 		r.Quotes = a.V.Quotes
 		if a.Action == "supersede" {
@@ -525,6 +538,11 @@ func (t *Triager) repoDirs(e *core.Entry, it Item) map[string]string {
 	for _, a := range e.Anchors {
 		if p, ok := t.WS.Repos[a.Repo]; ok && gitx.IsRepo(p) {
 			out[a.Repo] = p
+		}
+	}
+	if n := e.S("source_repo"); n != "" {
+		if p, ok := t.WS.Repos[n]; ok && gitx.IsRepo(p) {
+			out[n] = p
 		}
 	}
 	text := it.Claim + " " + it.Evidence
@@ -614,11 +632,16 @@ func (t *Triager) cleanup() {
 }
 
 func (t *Triager) verify(it Item) (Action, float64) {
-	human := func(reason string, v *Verdict) Action { return Action{Item: it, Action: "human", Reason: reason, V: v} }
 	e, err := t.Store.Find(it.Target)
 	if err != nil {
-		return human("目标条目找不到："+err.Error(), nil), 0
+		return Action{Item: it, Action: "human", Reason: "目标条目找不到：" + err.Error()}, 0
 	}
+	return t.verifyEntry(it, e)
+}
+
+// verifyEntry 对照条目 e 核实一条结论；e 可以是还没写到磁盘上的新条目（正文为空）。
+func (t *Triager) verifyEntry(it Item, e *core.Entry) (Action, float64) {
+	human := func(reason string, v *Verdict) Action { return Action{Item: it, Action: "human", Reason: reason, V: v} }
 	repos := t.repoDirs(e, it)
 	if len(repos) == 0 {
 		return human("条目没有本地可查的仓库", nil), 0
@@ -638,8 +661,12 @@ func (t *Triager) verify(it Item) (Action, float64) {
 		kind = "冲突：它和条目里的某句话矛盾（" + it.Note + "）。supported 表示代码支持候选、条目原句已不成立，" +
 			"此时 old 填条目里那句原话（逐字复制，必须是条目正文里原样出现的一句），new 填改正后的句子；refuted 表示代码支持条目原句。"
 	}
+	full := readFile(e.Path)
+	if full == "" {
+		full = "（新条目，还没有正文）"
+	}
 	prompt := fmt.Sprintf("仓库：\n%s\n\n条目 %s 全文：\n%s\n----\n候选事实：%s\n候选给的证据：%s\n\n%s",
-		strings.Join(lines, "\n"), e.ID, core.Head(readFile(e.Path), 16000), it.Claim, it.Evidence, kind)
+		strings.Join(lines, "\n"), e.ID, core.Head(full, 16000), it.Claim, it.Evidence, kind)
 	raw, cost := t.Ask(verifySys, prompt, verifySchema, dirs)
 	v := parseVerdict(raw)
 	if v == nil {
@@ -852,6 +879,15 @@ func (t *Triager) apply(a Action, e *core.Entry) Action {
 		}
 		text = strings.TrimRight(text, "\n") + "\n- " + a.V.Sentence + "（依据：" + cite + "）\n"
 		note = "并入：" + a.V.Sentence + "\n\n依据：" + cite + "\n\n来源候选：" + a.Item.File
+		if a.Item.DraftLine != "" {
+			var done bool
+			text, done = dropPending(text, a.Item.DraftLine)
+			note = "草稿里待核实的一条核实通过：" + a.V.Sentence + "\n\n依据：" + cite
+			if done {
+				a.Action = "promote"
+				note += "\n\n待核实的都核实过了，草稿转正（status: verified）"
+			}
+		}
 	case "supersede":
 		fm := len(text) - len(core.BodyOf(text))
 		text = text[:fm] + strings.Replace(text[fm:], a.V.Old, a.V.New, 1)
@@ -862,20 +898,26 @@ func (t *Triager) apply(a Action, e *core.Entry) Action {
 		return a
 	}
 	ledger.Journal(t.WS, "", "triage-"+a.Action, e.ID, "agent", note)
-	if isGit {
-		logPath := t.WS.Path(t.WS.Settings.LogFile)
-		paths := []string{e.Path}
-		if core.IsFile(logPath) {
-			paths = append(paths, logPath)
-		}
-		msg := fmt.Sprintf("codecairn triage: %s %s\n\n%s", label[a.Action], e.ID, core.Head(note, 600))
-		add := append([]string{"add", "--"}, paths...)
-		commit := append([]string{"commit", "-q", "--no-verify", "-m", msg, "--"}, paths...)
-		if gitx.Run(root, add...).OK() && gitx.Run(root, commit...).OK() {
-			a.Commit = strings.TrimSpace(gitx.Run(root, "rev-parse", "--short=12", "HEAD").Stdout)
-		}
-	}
+	a.Commit = t.commit(fmt.Sprintf("codecairn triage: %s %s\n\n%s", label[a.Action], e.ID, core.Head(note, 600)), e.Path)
 	return a
+}
+
+// commit 把这些文件（加上 log.md）单独提交一次，返回提交号；知识库不是 git 仓库或提交失败时返回空。
+func (t *Triager) commit(msg string, files ...string) string {
+	root := t.WS.Root
+	if !gitx.IsRepo(root) || gitx.TopLevel(root) == "" {
+		return ""
+	}
+	paths := append([]string{}, files...)
+	if logPath := t.WS.Path(t.WS.Settings.LogFile); core.IsFile(logPath) {
+		paths = append(paths, logPath)
+	}
+	add := append([]string{"add", "--"}, paths...)
+	commit := append([]string{"commit", "-q", "--no-verify", "-m", msg, "--"}, paths...)
+	if gitx.Run(root, add...).OK() && gitx.Run(root, commit...).OK() {
+		return strings.TrimSpace(gitx.Run(root, "rev-parse", "--short=12", "HEAD").Stdout)
+	}
+	return ""
 }
 
 func citeOf(qs []Quote) string {
@@ -960,7 +1002,7 @@ func Format(sum Summary, dryRun bool) string {
 		head += "（预演，没有写入）"
 	}
 	parts := []string{}
-	for _, k := range []string{"merge", "supersede", "archive", "expire", "dedupe", "hold", "defer", "human"} {
+	for _, k := range []string{"create", "draft", "promote", "merge", "supersede", "dispute", "archive", "expire", "dedupe", "hold", "defer", "human"} {
 		if n := sum.Count(k); n > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", label[k], n))
 		}
