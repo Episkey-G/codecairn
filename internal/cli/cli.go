@@ -82,6 +82,9 @@ const usage = `codecairn 命令行。
   tune [--write] [--min N] | tune undo <提交号>
                                      按真实提问补触发词（0 token）：没命中、Agent 随后自己打开了某条的提问，多个会话都这样时
                                      提议给它补一个短语，evals.md 回放不回退才提议；--write 写进条目，每条单独提交
+  feedback [--review [--limit N]] [--days N]
+                                     知识库没用好的情况和处理结果：该用没用、用错条目（看路由日志，tune 补触发词）；
+                                     --review 让模型看会话里打开过的条目有没有说错、不全（写成候选卡，分诊核实后写进条目）
   decisions [--action A] [--all] | decisions agree|disagree <编号> [--note 说明]
                                      自动动作（triage、reverify、tune）的档位和观察档记下的“本来会怎么做”；
                                      逐条标同意或不同意，同意率够高再把 <动作>.mode 改成 auto
@@ -950,6 +953,9 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 
 	case "tune":
 		return tuneCmd(rest, root, env)
+
+	case "feedback":
+		return feedbackCmd(rest, root, env)
 
 	case "decisions":
 		return decisionsCmd(rest, root, env)

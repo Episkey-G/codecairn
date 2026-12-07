@@ -125,6 +125,14 @@ type Settings struct {
 		// 至少几个会话这样问过才提议（默认 2）
 		MinSessions int `yaml:"min_sessions"`
 	} `yaml:"tune"`
+	// Feedback 是使用反馈（见 internal/feedback）：该用没用、用错条目只看路由日志（0 token，交给 tune 补触发词）；
+	// 条目说错、不全要模型读会话，结论写成候选卡交给 triage 核实后写进条目
+	Feedback struct {
+		// 定时任务开了沉淀时，沉淀后自动看；false 时只能手动 codecairn feedback --review
+		Auto bool `yaml:"auto"`
+		// 每次最多看几次“会话 × 打开过的条目”（每次一个模型调用）
+		MaxItems int `yaml:"max_items"`
+	} `yaml:"feedback"`
 	// 知识库的变更日志（进 git、只追加）：新建条目、核实结论都记一行，人能直接读、能 grep
 	LogFile string `yaml:"log_file"`
 	// Naming 是条目命名规范（见 naming.go 和 spec/ENTRY-FORMAT.md 的“命名”一节）
@@ -195,6 +203,7 @@ func DefaultSettings() Settings {
 	s.Triage.MaxItems, s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 60, 1.0, 14
 	s.Triage.Runtime, s.Triage.RuntimeDays = "merge", 30
 	s.Triage.Conflicts, s.Triage.NewEntries = "note", "create"
+	s.Feedback.Auto, s.Feedback.MaxItems = true, 10
 	s.Tune.Mode, s.Tune.MinSessions = "auto", 2
 	s.Naming.MaxLen = 32
 	return s

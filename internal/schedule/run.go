@@ -11,6 +11,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/decide"
 	"github.com/Episkey-G/codecairn/internal/distill"
+	"github.com/Episkey-G/codecairn/internal/feedback"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/triage"
@@ -45,6 +46,7 @@ type Last struct {
 	Triage   string `json:"triage,omitempty"`
 	Reverify string `json:"reverify,omitempty"`
 	Tune     string `json:"tune,omitempty"`
+	Feedback string `json:"feedback,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
 
@@ -121,6 +123,16 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 				last.Distill = fmt.Sprintf("distill：处理了 %d 个来源", n)
 				out(last.Distill)
 			}
+			// 使用反馈：该用没用、用错条目记下来（tune 补触发词），条目说错、不全写成候选卡，紧接着的分诊会核实写入
+			if ws.Settings.Feedback.Auto {
+				sum, err := feedback.Run(ws, store, feedback.DistillAsker(ws, store), ws.Settings.Feedback.MaxItems, false, out)
+				if err != nil {
+					errs = append(errs, "feedback："+err.Error())
+				} else {
+					last.Feedback = sum.String()
+					out(last.Feedback)
+				}
+			}
 			if triageMode != decide.Off {
 				t := triage.New(ws, store, nil)
 				t.Observe = triageMode == decide.Observe
@@ -151,6 +163,7 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 			}
 		}
 	}
+	feedback.Sync(ws) // 该用没用、用错条目：0 token，不管开没开沉淀都记
 	// 补触发词：0 token，不管开没开沉淀都跑
 	if mode := decide.Mode(ws.Settings.Tune.Mode, false); mode != decide.Off {
 		if res, err := tune.Propose(ws, store, ws.Settings.Tune.MinSessions); err != nil {

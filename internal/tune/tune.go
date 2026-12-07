@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/decide"
@@ -183,27 +184,19 @@ func Propose(ws *core.Workspace, store *core.Store, minSessions int) (*Result, e
 	for _, e := range base {
 		byID[e.ID] = e
 	}
-	recs := gaps.Load(ws)
-	opened := gaps.OpenedAfter(recs)
 	res := &Result{}
 	asks := map[string][]ask{}
-	for i, r := range recs {
-		if !r.Miss || r.Q == "" {
+	// 该用没用（没命中，之后自己翻到条目或去读了它覆盖的代码）和用错条目（命中的没打开，自己打开了另一条）：
+	// 都说明这句话该路由到 c.Entry
+	for _, c := range gaps.Cases(gaps.Load(ws), time.Time{}) {
+		if byID[c.Entry] == nil {
 			continue
 		}
-		ids := opened[i]
-		if len(ids) == 0 {
-			continue
-		}
-		if gaps.Holdout(r.Q) {
+		if gaps.Holdout(c.Q) {
 			res.Held++
 			continue
 		}
-		for _, id := range ids {
-			if byID[id] != nil {
-				asks[id] = append(asks[id], ask{r.Q, r.SessionID})
-			}
-		}
+		asks[c.Entry] = append(asks[c.Entry], ask{c.Q, c.SessionID})
 	}
 	evalBase, err := evals.Replay(ws, store, base, nil, "evals.md")
 	if err != nil {

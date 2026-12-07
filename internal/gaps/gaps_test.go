@@ -144,3 +144,43 @@ func TestHarvest(t *testing.T) {
 		t.Fatal("skip existing")
 	}
 }
+
+func TestCases(t *testing.T) {
+	recs := []gaps.Rec{
+		{Event: "prompt", SessionID: "a", Q: "验签报错", Miss: true, T: time.Now().Add(-3 * time.Hour)},
+		{Event: "open", SessionID: "a", IDs: []string{"sig"}, T: time.Now().Add(-3*time.Hour + time.Minute)},
+		{Event: "prompt", SessionID: "b", Q: "改网关代码", Miss: true, T: time.Now().Add(-2 * time.Hour)},
+		{Event: "tool", SessionID: "b", IDs: []string{"sig"}, T: time.Now().Add(-2*time.Hour + time.Minute)},
+		{Event: "prompt", SessionID: "c", Q: "导出报表失败", IDs: []string{"export"}, T: time.Now().Add(-time.Hour)},
+		{Event: "open", SessionID: "c", IDs: []string{"sig"}, T: time.Now().Add(-time.Hour + time.Minute)},
+		// 提示了也打开了：不算用错
+		{Event: "prompt", SessionID: "d", Q: "签名校验", IDs: []string{"sig"}, T: time.Now().Add(-30 * time.Minute)},
+		{Event: "open", SessionID: "d", IDs: []string{"sig"}, T: time.Now().Add(-29 * time.Minute)},
+		// 超过窗口才打开：不算
+		{Event: "prompt", SessionID: "e", Q: "别的", Miss: true, T: time.Now().Add(-10 * time.Hour)},
+		{Event: "open", SessionID: "e", IDs: []string{"sig"}, T: time.Now().Add(-8 * time.Hour)},
+	}
+	for i := range recs {
+		recs[i].Time = recs[i].T.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	cs := gaps.Cases(recs, time.Time{})
+	got := map[string]gaps.Case{}
+	for _, c := range cs {
+		got[c.SessionID] = c
+	}
+	if len(cs) != 3 {
+		t.Fatalf("cases: %+v", cs)
+	}
+	if c := got["a"]; c.Type != "missed" || c.Entry != "sig" || c.How != "open" {
+		t.Fatalf("a: %+v", c)
+	}
+	if c := got["b"]; c.Type != "missed" || c.Entry != "sig" || c.How != "code" {
+		t.Fatalf("b: %+v", c)
+	}
+	if c := got["c"]; c.Type != "wrong" || c.Entry != "sig" || len(c.Hinted) != 1 || c.Hinted[0] != "export" {
+		t.Fatalf("c: %+v", c)
+	}
+	if got["a"].Key() == got["b"].Key() {
+		t.Fatal("keys collide")
+	}
+}

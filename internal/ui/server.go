@@ -20,9 +20,11 @@ import (
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/decide"
 	"github.com/Episkey-G/codecairn/internal/distill"
+	"github.com/Episkey-G/codecairn/internal/feedback"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/gaps"
 	"github.com/Episkey-G/codecairn/internal/inbox"
+	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/report"
 )
@@ -377,10 +379,39 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 		out = append(out, mkFinding("gap", g.Key, "“"+core.Head(g.Questions[0], 60)+"”",
 			fmt.Sprintf("%d 个会话问过 %d 次，知识库里没有。建草稿：codecairn gaps draft %s <包>/<id> --kind <种类>", g.Sessions, g.Count, g.Key)))
 	}
-	for _, g := range gr.Routing {
-		id := g.TopOpened()
-		out = append(out, mkFinding("gap-route", id, "“"+core.Head(g.Questions[0], 60)+"”",
-			fmt.Sprintf("%d 个会话这样问过，没提示，Agent 自己翻到了「%s」：codecairn tune 会提议补触发词", g.Sessions, title[id])))
+	// 使用反馈（codecairn feedback 同一份记录）：最近 30 天知识库没用好的情况，以及现在处理到哪了。
+	// 路由漏掉的（gaps 的 Routing）在这里逐条出现，不再单独列一组
+	feedback.Sync(ws)
+	route := index.LoadRoute(ws)
+	tri := feedback.TriageByCard(ws)
+	nfb := 0
+	for _, r := range feedback.Recent(ws, time.Now().AddDate(0, 0, -30).UTC().Format("2006-01-02T15:04:05Z")) {
+		if r.Type == "ok" || nfb >= 60 {
+			continue
+		}
+		nfb++
+		t := title[r.Entry]
+		if t == "" {
+			t = r.Entry
+		}
+		detail := ""
+		switch r.Type {
+		case "missed":
+			how := "Agent 之后自己翻到了这条"
+			if r.How == "code" {
+				how = "Agent 之后去读了这条覆盖的代码"
+			}
+			detail = "“" + core.Head(r.Q, 60) + "”没命中任何条目，" + how
+		case "wrong":
+			detail = "“" + core.Head(r.Q, 60) + "”提示了 " + strings.Join(r.Hinted, "、") + "，一条都没打开，Agent 自己打开了这条"
+		default:
+			detail = r.Reason
+			if len(r.Claims) > 0 {
+				detail += "：" + strings.Join(r.Claims, "；")
+			}
+		}
+		detail += "。→ " + feedback.Outcome(ws, r, route, tri)
+		out = append(out, mkFinding("fb-"+r.Type, r.Entry, t, detail))
 	}
 	for _, x := range gr.Recur {
 		out = append(out, mkFinding("recur", x.ID, title[x.ID],

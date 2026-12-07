@@ -80,22 +80,29 @@ func eachLine(path string, fn func([]byte)) {
 // OpenWindow 是提问之后多久内打开的条目算“为这个提问打开的”。
 const OpenWindow = 30 * time.Minute
 
-// OpenedAfter 是每条提问之后、同一会话 OpenWindow 内打开过的条目（按日志下标）。
-func OpenedAfter(recs []Rec) map[int][]string {
+// After 是一条提问之后、同一会话 OpenWindow 内（到下一条提问为止）发生的事。
+type After struct {
+	Opened []string // Agent 打开的条目（读条目文件，或命令里出现条目路径）
+	Tooled []string // 碰到锚定代码时 hook 提示的条目：Agent 去读了某条知识覆盖的代码
+}
+
+// AfterPrompt 按日志下标给出每条带原文的提问之后发生的事。
+func AfterPrompt(recs []Rec) map[int]After {
 	bySess := map[string][]int{}
 	for i, r := range recs {
 		if r.SessionID != "" {
 			bySess[r.SessionID] = append(bySess[r.SessionID], i)
 		}
 	}
-	out := map[int][]string{}
+	out := map[int]After{}
 	for _, idx := range bySess {
 		for k, i := range idx {
 			r := recs[i]
 			if r.Event != "prompt" || r.Q == "" {
 				continue
 			}
-			seen := map[string]bool{}
+			var a After
+			seenO, seenT := map[string]bool{}, map[string]bool{}
 			for _, j := range idx[k+1:] {
 				o := recs[j]
 				if o.Event == "prompt" && o.Q != "" { // 下一个提问开始，就不再算这一个的
@@ -104,16 +111,31 @@ func OpenedAfter(recs []Rec) map[int][]string {
 				if o.T.Sub(r.T) > OpenWindow {
 					break
 				}
-				if o.Event != "open" {
-					continue
-				}
 				for _, id := range o.IDs {
-					if !seen[id] {
-						seen[id] = true
-						out[i] = append(out[i], id)
+					switch {
+					case o.Event == "open" && !seenO[id]:
+						seenO[id] = true
+						a.Opened = append(a.Opened, id)
+					case o.Event == "tool" && !seenT[id]:
+						seenT[id] = true
+						a.Tooled = append(a.Tooled, id)
 					}
 				}
 			}
+			if len(a.Opened)+len(a.Tooled) > 0 {
+				out[i] = a
+			}
+		}
+	}
+	return out
+}
+
+// OpenedAfter 是每条提问之后、同一会话 OpenWindow 内打开过的条目（按日志下标）。
+func OpenedAfter(recs []Rec) map[int][]string {
+	out := map[int][]string{}
+	for i, a := range AfterPrompt(recs) {
+		if len(a.Opened) > 0 {
+			out[i] = a.Opened
 		}
 	}
 	return out
@@ -381,5 +403,63 @@ func NewTopics(ws *core.Workspace, minCards int) []*Topic {
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Cards > out[j].Cards })
+	return out
+}
+
+// Case 是一次“知识库没用好”的情况（只看路由日志，不调模型）：
+//
+//	missed  该用没用：提问没命中任何条目，之后 Agent 自己翻到了条目（How=open），
+//	        或者去读了某条知识覆盖的代码（How=code，碰代码时 hook 才提示了它）
+//	wrong   用错条目：提问命中了 Hinted 里的条目，Agent 一条都没打开，却自己打开了 Entry
+type Case struct {
+	Type, SessionID, Q, Entry, How, Time string
+	Hinted                               []string
+}
+
+// Key 是去重用的编号：同一会话、同一提问、同一条目只算一次。
+func (c Case) Key() string {
+	return key(c.Type + "\x00" + c.SessionID + "\x00" + c.Q + "\x00" + c.Entry)
+}
+
+// Cases 从路由日志里找出 since 之后的 missed 和 wrong。
+func Cases(recs []Rec, since time.Time) []Case {
+	var out []Case
+	for i, a := range AfterPrompt(recs) {
+		r := recs[i]
+		if r.T.Before(since) || r.SessionID == "" {
+			continue
+		}
+		base := Case{SessionID: r.SessionID, Q: r.Q, Time: r.T.UTC().Format("2006-01-02T15:04:05Z")}
+		if len(r.IDs) == 0 && r.Miss {
+			c := base
+			c.Type = "missed"
+			if len(a.Opened) > 0 {
+				c.Entry, c.How = a.Opened[0], "open"
+			} else {
+				c.Entry, c.How = a.Tooled[0], "code"
+			}
+			out = append(out, c)
+			continue
+		}
+		if len(r.IDs) == 0 || len(a.Opened) == 0 {
+			continue
+		}
+		used := false
+		for _, id := range r.IDs {
+			used = used || contains(a.Opened, id)
+		}
+		if used {
+			continue
+		}
+		for _, id := range a.Opened {
+			if !contains(r.IDs, id) {
+				c := base
+				c.Type, c.Entry, c.How, c.Hinted = "wrong", id, "open", r.IDs
+				out = append(out, c)
+				break
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Time < out[j].Time })
 	return out
 }

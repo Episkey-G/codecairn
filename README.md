@@ -95,6 +95,13 @@ codecairn gaps [--days N]        knowledge gaps, 0 tokens, local logs only: prom
 codecairn tune [--write]         add triggers from real prompts, 0 tokens: when several sessions asked something that matched
                                  nothing and then opened the same entry, propose a phrase from their prompts; only proposed if
                                  the evals.md replay loses nothing. --write commits each one (`tune undo <commit>`)
+codecairn feedback [--review]    usage feedback: when the knowledge base wasn't used well, and what was done about it.
+                                 0 tokens: a prompt that matched nothing after which the agent opened an entry or read code
+                                 an entry covers (should have used it), or a prompt whose hinted entries were all ignored for
+                                 another one (wrong entry); both feed `tune`. --review (daily run, `feedback.auto`, at most
+                                 `feedback.max_items` 10, counts toward the monthly budget) has the model read each finished
+                                 session next to the entries it opened: wrong or missing points become a candidate card that
+                                 triage verifies against the code and writes like any other (revertible commit)
 codecairn decisions              autonomy per action: triage, reverify and tune each run `off`, `observe` (record what it
                                  would do, change nothing) or `auto` (`<action>.mode` in codecairn.yml); mark observed
                                  decisions `agree` / `disagree`, and switch to auto once you agree with enough of them
@@ -220,6 +227,8 @@ codecairn doctor        # checks both agents' hooks, and that Codex's carry --ag
 Every write is its own commit in the knowledge base and a line in `log.md`; `codecairn triage undo <commit>` reverts any of them. The weekly digest reports what was done instead of asking.
 
 Every automatic action has a mode: `off`, `observe` or `auto` (`triage.mode`, `reverify.mode`, `tune.mode`; triage and reverify default to their old `auto: true`, tune defaults to `auto`). In `observe` it decides as usual but only records what it would have done, with the version of its rules, in `.state/decisions.jsonl`; nothing is written and nothing is decided twice under the same rules. `codecairn decisions` (or the ui's 体检 page) lists them for you to agree or disagree with, and says when you have agreed with enough of them to switch that action to `auto`.
+
+Usage feedback closes the loop on how entries are actually used. Every day the scheduled run records three kinds of misses in `.state/feedback.jsonl`: a prompt that should have hit an entry but didn't, a prompt that hinted the wrong entries, and an entry the agent opened that the session showed to be wrong (`incorrect`), missing something (`incomplete`) or of no use (`irrelevant`). The first two become new triggers through `tune` (still guarded by the evals.md replay and the held-out questions); the next two become candidate cards aimed at that entry, so the fix goes through triage's quote checks and lands as a revertible commit. The ui's 体检 page lists each case with what happened to it. Set `feedback.auto: false` to keep only the 0-token part.
 
 Your inbox only holds what triage handed to you; candidates it hasn't reached yet are shown as "waiting for triage", not as your to-do.
 

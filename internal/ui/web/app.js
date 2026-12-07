@@ -277,12 +277,12 @@ function candDetail(c) {
 }
 
 // ---------- 体检 ----------
-const LK = {observe:["c-acc","等你判断"], stale:["c-bad","需复核"], conflict:["c-bad","冲突"], "structure-error":["c-bad","结构错误"], gap:["c-warn","知识缺口"], "gap-route":["c-warn","提问没路由到"], recur:["c-warn","反复出现"], topic:["c-acc","新主题"], missed:["c-warn","路由漏了"], blocked:["c-acc","范围外命中"], overlap:["","可能重复或冲突"], unlinked:["","缺互链"], draft:["c-warn","草稿"], "no-triggers":["","缺触发词"], naming:["","命名"], structure:["","结构提醒"], unused:["","没用过"]};
+const LK = {observe:["c-acc","等你判断"], "fb-incorrect":["c-bad","条目说错"], "fb-incomplete":["c-warn","条目不全"], "fb-wrong":["c-warn","用错条目"], "fb-missed":["c-warn","该用没用"], "fb-irrelevant":["","打开了用不上"], stale:["c-bad","需复核"], conflict:["c-bad","冲突"], "structure-error":["c-bad","结构错误"], gap:["c-warn","知识缺口"], recur:["c-warn","反复出现"], topic:["c-acc","新主题"], missed:["c-warn","路由漏了"], blocked:["c-acc","范围外命中"], overlap:["","可能重复或冲突"], unlinked:["","缺互链"], draft:["c-warn","草稿"], "no-triggers":["","缺触发词"], naming:["","命名"], structure:["","结构提醒"], unused:["","没用过"]};
 function lint() {
   const L = S.data.lint, order = Object.keys(LK);
   top("体检", `· ${L.length} 项`);
   const g = order.map(k => [k, L.filter(x => x.kind === k)]).filter(x => x[1].length);
-  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${L.length ? `${L.length} 个地方值得看一眼` : "知识库很健康"}</h1><p>不调模型的检查：过期、冲突、知识缺口、反复出现的问题、路由漏掉、被作用域拦下、缺触发词、从没用过。</p></div></div>
+  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${L.length ? `${L.length} 个地方值得看一眼` : "知识库很健康"}</h1><p>最近 30 天知识库没用好的地方（该用没用、用错条目、条目说错或不全），每条后面写着 AI 已经怎么处理；下面是不调模型的检查：过期、冲突、知识缺口、反复出现的问题、被作用域拦下、缺触发词、从没用过。</p></div></div>
   ${g.map(([k, xs]) => `<div class="card" style="margin-top:18px"><h3><span><span class="chip ${LK[k][0]}">${LK[k][1]}</span></span><span class="cnt">${xs.length}</span></h3>${xs.map(x => `<div class="lint" ${S.data.es.find(e => e.id === x.id) ? `data-goto="${esc(x.id)}"` : ""}><div style="flex:1"><b>${esc(x.title)}</b><div class="m">${esc(x.detail)}</div></div>${x.decision ? (S.rw ? `${abtn("同意", "check", "decide-agree", {id: x.decision})}${abtn("不同意", "", "decide-disagree", {id: x.decision})}` : `<code class="ro">codecairn decisions agree ${esc(x.decision)}</code>`) : `<code class="ro">${esc(x.id)}</code>`}</div>`).join("")}</div>`).join("")}</div>`;
 }
 

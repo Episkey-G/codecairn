@@ -126,7 +126,7 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 				continue
 			}
 			env.out(fmt.Sprintf("  %s  %s：%s", t.Name, core.Display(t.Root), last.At))
-			for _, s := range []string{last.Check, last.Lint, last.Distill, last.Triage, last.Reverify, last.Tune} {
+			for _, s := range []string{last.Check, last.Lint, last.Distill, last.Feedback, last.Triage, last.Reverify, last.Tune} {
 				if s != "" {
 					env.out("    " + s)
 				}
