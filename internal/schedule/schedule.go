@@ -80,6 +80,7 @@ type Options struct {
 	Distill   bool
 	Command   string // codecairn 的绝对路径
 	Root      string // 非空时只巡检这一个知识库（--root）；空时巡检用户配置里登记的全部
+	Digest    string // 周摘要时间，"fri 18:00"；空用默认，off 关闭
 }
 
 // Config 是安装时记下的参数（status 显示用，卸载时删除）。
@@ -89,6 +90,7 @@ type Config struct {
 	Distill     bool   `json:"distill"`
 	Command     string `json:"command"`
 	Root        string `json:"root,omitempty"`
+	Digest      string `json:"digest,omitempty"`
 	File        string `json:"file"`
 	InstalledAt string `json:"installed_at"`
 }
@@ -177,13 +179,23 @@ func (s *Sys) Install(o Options) (*Config, error) {
 	if old := s.Load(); old != nil && old.Scheduler != o.Scheduler {
 		_ = s.remove(old.Scheduler)
 	}
+	if o.Digest == "" {
+		o.Digest = DefaultDigest
+	}
+	wd, dh, dm, digestOn, err := ParseDigest(o.Digest)
+	if err != nil {
+		return nil, err
+	}
+	if !digestOn {
+		o.Digest = "off"
+	}
 	argv := Argv(o)
-	cfg := &Config{Scheduler: o.Scheduler, At: fmt.Sprintf("%02d:%02d", hh, mm), Distill: o.Distill, Command: o.Command,
+	cfg := &Config{Digest: o.Digest, Scheduler: o.Scheduler, At: fmt.Sprintf("%02d:%02d", hh, mm), Distill: o.Distill, Command: o.Command,
 		Root: o.Root, InstalledAt: time.Now().Format(time.RFC3339)}
 	switch o.Scheduler {
 	case Launchd:
 		cfg.File = s.plistPath()
-		if err := writeFile(cfg.File, s.plist(argv, hh, mm)); err != nil {
+		if err := writeFile(cfg.File, s.plist(argv, hh, mm, digestOn, wd, dh, dm)); err != nil {
 			return nil, err
 		}
 		target := fmt.Sprintf("gui/%d", s.UID)
@@ -196,7 +208,7 @@ func (s *Sys) Install(o Options) (*Config, error) {
 		if err := writeFile(filepath.Join(s.unitDir(), Unit+".service"), s.service(argv)); err != nil {
 			return nil, err
 		}
-		if err := writeFile(cfg.File, timer(hh, mm)); err != nil {
+		if err := writeFile(cfg.File, timer(hh, mm, digestOn, wd, dh, dm)); err != nil {
 			return nil, err
 		}
 		if out, err := s.Run("", "systemctl", "--user", "daemon-reload"); err != nil {
@@ -218,6 +230,9 @@ func (s *Sys) Install(o Options) (*Config, error) {
 		line := fmt.Sprintf("%d %d * * * %s %s >> %s 2>&1", mm, hh, strings.Join(env, " "), shJoin(argv), shq(s.LogPath()))
 		// @reboot：设定时间电脑关着，开机后补跑（--catch-up 判断今天跑过没有）
 		boot := fmt.Sprintf("@reboot %s %s >> %s 2>&1", strings.Join(env, " "), shJoin(argv), shq(s.LogPath()))
+		if digestOn { // 周摘要：同一条命令在那个时间再跑一次，--catch-up 会只发摘要
+			boot += "\n" + fmt.Sprintf("%d %d * * %d %s %s >> %s 2>&1", dm, dh, int(wd), strings.Join(env, " "), shJoin(argv), shq(s.LogPath()))
+		}
 		line = strings.ReplaceAll(line+"\n"+boot, "%", `\%`) // cron 把 % 当换行
 		next := stripRegion(cur) + CronBegin + "\n" + line + "\n" + CronEnd + "\n"
 		if out, err := s.Run(next, "crontab", "-"); err != nil {
@@ -348,7 +363,19 @@ func stripRegion(text string) string {
 	return out
 }
 
-func (s *Sys) plist(argv []string, hh, mm int) string {
+func (s *Sys) plist(argv []string, hh, mm int, digest bool, wd time.Weekday, dh, dm int) string {
+	dict := func(ind string, kv ...[2]int) string { // kv：键（0 Weekday，1 Hour，2 Minute）和值
+		names := []string{"Weekday", "Hour", "Minute"}
+		b := ind + "<dict>\n"
+		for _, x := range kv {
+			b += ind + "\t<key>" + names[x[0]] + "</key>\n" + ind + "\t<integer>" + strconv.Itoa(x[1]) + "</integer>\n"
+		}
+		return b + ind + "</dict>\n"
+	}
+	cal := dict("\t", [2]int{1, hh}, [2]int{2, mm})
+	if digest { // 周摘要的时间点：launchd 的日历可以是一组
+		cal = "\t<array>\n" + dict("\t\t", [2]int{1, hh}, [2]int{2, mm}) + dict("\t\t", [2]int{0, int(wd)}, [2]int{1, dh}, [2]int{2, dm}) + "\t</array>\n"
+	}
 	var args strings.Builder
 	for _, a := range argv {
 		args.WriteString("\t\t<string>" + xmlEsc(a) + "</string>\n")
@@ -369,13 +396,7 @@ func (s *Sys) plist(argv []string, hh, mm int) string {
 	<array>
 ` + args.String() + `	</array>
 	<key>StartCalendarInterval</key>
-	<dict>
-		<key>Hour</key>
-		<integer>` + strconv.Itoa(hh) + `</integer>
-		<key>Minute</key>
-		<integer>` + strconv.Itoa(mm) + `</integer>
-	</dict>
-	<key>RunAtLoad</key>
+` + cal + `	<key>RunAtLoad</key>
 	<true/>
 	<key>EnvironmentVariables</key>
 	<dict>
@@ -410,18 +431,22 @@ StandardError=append:` + s.LogPath() + `
 
 // timer 用 Persistent=true：电脑在设定时间关着或睡着，开机后补跑一次。launchd 的日历任务只补睡眠错过的，
 // 关机错过的靠 RunAtLoad（登录时）；cron 靠 @reboot。后两种都带 --catch-up，今天跑过就不再跑。
-func timer(hh, mm int) string {
+func timer(hh, mm int, digest bool, wd time.Weekday, dh, dm int) string {
+	extra := ""
+	if digest {
+		extra = fmt.Sprintf("OnCalendar=%s *-*-* %02d:%02d:00\n", wd.String()[:3], dh, dm)
+	}
 	return fmt.Sprintf(`# 由 codecairn schedule install 生成；重新安装会覆盖，codecairn schedule uninstall 删除
 [Unit]
 Description=codecairn 每日巡检
 
 [Timer]
 OnCalendar=*-*-* %02d:%02d:00
-Persistent=true
+%sPersistent=true
 
 [Install]
 WantedBy=timers.target
-`, hh, mm)
+`, hh, mm, extra)
 }
 
 func writeFile(path, text string) error {

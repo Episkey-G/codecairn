@@ -109,7 +109,8 @@ func TestLaunchdInstallUninstall(t *testing.T) {
 		"<string>" + Label + "</string>",
 		"<string>/home/u/.local/bin/codecairn</string>\n\t\t<string>schedule</string>\n\t\t<string>run</string>\n\t\t<string>--catch-up</string>\n\t\t<string>--distill</string>",
 		"<key>RunAtLoad</key>\n\t<true/>",
-		"<key>Hour</key>\n\t\t<integer>8</integer>", "<key>Minute</key>\n\t\t<integer>30</integer>",
+		"<array>\n\t\t<dict>\n\t\t\t<key>Hour</key>\n\t\t\t<integer>8</integer>\n\t\t\t<key>Minute</key>\n\t\t\t<integer>30</integer>\n\t\t</dict>",
+		"<key>Weekday</key>\n\t\t\t<integer>5</integer>\n\t\t\t<key>Hour</key>\n\t\t\t<integer>18</integer>", // 周摘要
 		"<key>PATH</key>\n\t\t<string>/usr/bin:/bin:/opt/homebrew/bin</string>",
 		"<key>XDG_CONFIG_HOME</key>\n\t\t<string>/cfg dir</string>", s.LogPath(),
 	} {
@@ -272,7 +273,7 @@ func TestCronRebootCatchUp(t *testing.T) {
 	if _, err := f.sys(t, "linux").Install(opts(Cron)); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(f.cron, "\n@reboot PATH=") || strings.Count(f.cron, "'--catch-up'") != 2 {
+	if !strings.Contains(f.cron, "\n@reboot PATH=") || strings.Count(f.cron, "'--catch-up'") != 3 || !strings.Contains(f.cron, "\n0 18 * * 5 PATH=") {
 		t.Fatalf("关机错过时开机补跑：%q", f.cron)
 	}
 }
@@ -301,5 +302,33 @@ func TestDue(t *testing.T) {
 		if got, why := Due("10:00", c.inst, c.last, c.now); got != c.want {
 			t.Errorf("%s：got %v（%s）", c.name, got, why)
 		}
+	}
+}
+
+func TestDigestDue(t *testing.T) {
+	loc := time.Local
+	fri := time.Date(2026, 12, 4, 18, 0, 0, 0, loc) // 周五
+	inst := fri.AddDate(0, 0, -3).Format(time.RFC3339)
+	cases := []struct {
+		now  time.Time
+		last string
+		want bool
+	}{
+		{fri.Add(-time.Hour), "", false},                        // 本周还没到点，上周的点在安装之前
+		{fri.Add(time.Minute), "", true},                        // 到点了
+		{fri.Add(time.Minute), fri.Format(time.RFC3339), false}, // 已发
+		{fri.AddDate(0, 0, 3), "", true},                        // 周五关机，周一开机补发
+		{fri.AddDate(0, 0, 3), fri.Add(time.Minute).Format(time.RFC3339), false},
+	}
+	for i, c := range cases {
+		if got := DigestDue(DefaultDigest, inst, c.last, c.now); got != c.want {
+			t.Errorf("case %d: got %v", i, got)
+		}
+	}
+	if DigestDue("off", inst, "", fri.Add(time.Minute)) {
+		t.Error("off")
+	}
+	if _, _, _, _, err := ParseDigest("friday 6pm"); err == nil {
+		t.Error("bad spec should fail")
 	}
 }
