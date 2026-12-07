@@ -127,6 +127,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/overview", s.overview)
 	mux.HandleFunc("/api/entries", s.entries)
 	mux.HandleFunc("/api/entry", s.entry)
+	mux.HandleFunc("/api/history", s.history)
 	mux.HandleFunc("/api/inbox", s.inbox)
 	mux.HandleFunc("/api/obs", s.obs)
 	mux.HandleFunc("/api/lint", s.lint)

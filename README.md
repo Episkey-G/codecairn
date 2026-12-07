@@ -129,8 +129,10 @@ codecairn status [--html --open] one view of everything: entries by pack / kind 
                                  review, and the pipeline (captured → distilled → candidates → proposals).
                                  --html writes a searchable local page to state/status.html (mode 0600, never uploaded)
 codecairn ui [--port N] [--view V]
-                                 local read-only web page (127.0.0.1 only, embedded in the binary): overview,
-                                 candidates to verify, entries with anchors and backlinks, a model-free lint
+                                 local read-only web page (127.0.0.1 only, embedded in the binary): categories
+                                 (one card per pack) and what the AI did, entries with anchors, backlinks and their
+                                 change history (every commit with its diff, who made it and the undo command), a
+                                 knowledge-base-wide change log, candidates to verify, a model-free lint
                                  page, and observability (routing log incl. out-of-scope hits, distill cost,
                                  hint efficacy). Refreshes live when files change; switches between workspaces
                                  Started from a terminal, it can also archive candidate cards, confirm or reject
