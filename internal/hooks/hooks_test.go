@@ -189,6 +189,13 @@ func TestInstallLinksRulesAndRelinksAfterMove(t *testing.T) {
 	if !strings.Contains(skill, "## 坑和不变量") || !strings.Contains(skill, "## 现象索引") {
 		t.Fatal(skill)
 	}
+	// 现象表在 SYMPTOMS.md，SKILL.md 只留一句指针
+	if strings.Contains(skill, "| 看到这些 |") || !strings.Contains(skill, "(SYMPTOMS.md)") {
+		t.Fatalf("SKILL.md should only point to SYMPTOMS.md: %s", skill)
+	}
+	if sym := tk.ReadFile(t, filepath.Join(ws.PacksDir(), "demo", "SYMPTOMS.md")); !strings.Contains(sym, "| 返回 170 签名错误 | [sig](references/sig.md) |") {
+		t.Fatalf("SYMPTOMS.md: %s", sym)
+	}
 	// 知识库搬家：旧链接改指到当前位置；别人的链接不动
 	_ = os.Remove(filepath.Join(skills, "demo"))
 	_ = os.Symlink("/old/place/kb/packs/demo", filepath.Join(skills, "demo"))

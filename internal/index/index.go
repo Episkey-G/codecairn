@@ -61,15 +61,9 @@ func Build(entries []*core.Entry, mk [2]string) string {
 		}
 	}
 	if len(sym) > 0 {
-		lines = append(lines, "## 现象索引", "", "| 看到这些 | 先读 |", "|---|---|")
-		for _, e := range sym {
-			cells := make([]string, 0)
-			for _, s := range e.Symptoms() {
-				cells = append(cells, strings.ReplaceAll(s, "|", "/"))
-			}
-			lines = append(lines, fmt.Sprintf("| %s | [%s](%s) |", strings.Join(cells, "；"), e.ID, rel(e)))
-		}
-		lines = append(lines, "")
+		// 现象表单独放进 SYMPTOMS.md：它常占 SKILL.md 一半，hook 已经按现象匹配，只在没有提示时才需要翻
+		lines = append(lines, "## 现象索引", "",
+			fmt.Sprintf("贴了报错或告警原文、上下文里却没有知识包提示时，读 [%s](%s) 按现象找条目（%d 条有现象）。", SymptomsFile, SymptomsFile, len(sym)), "")
 	}
 	for _, sec := range Sections {
 		var sel []*core.Entry
@@ -93,6 +87,31 @@ func Build(entries []*core.Entry, mk [2]string) string {
 	}
 	lines = append(lines, mk[1])
 	return strings.Join(lines, "\n")
+}
+
+// SymptomsFile 是包目录里生成的现象索引文件。
+const SymptomsFile = "SYMPTOMS.md"
+
+// BuildSymptoms 生成一个包的现象索引全文；没有带现象的条目时返回空。
+func BuildSymptoms(pack string, entries []*core.Entry) string {
+	lines := []string{"<!-- 由 `codecairn index` 生成，不要手改 -->", "", "# " + pack + " 现象索引", "",
+		"按看到的报错、告警、现象找条目，只读对应的那一条。", "", "| 看到这些 | 先读 |", "|---|---|"}
+	n := 0
+	for _, e := range entries {
+		if len(e.Symptoms()) == 0 {
+			continue
+		}
+		cells := make([]string, 0)
+		for _, s := range e.Symptoms() {
+			cells = append(cells, strings.ReplaceAll(s, "|", "/"))
+		}
+		lines = append(lines, fmt.Sprintf("| %s | [%s](%s) |", strings.Join(cells, "；"), e.ID, rel(e)))
+		n++
+	}
+	if n == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // PackCount 是一个包重建后的条目数。
@@ -124,6 +143,14 @@ func WriteIndexes(store *core.Store) ([]PackCount, error) {
 		updated := text[:a] + Build(entries, mk) + text[b:]
 		if updated != text {
 			if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
+				return nil, err
+			}
+		}
+		sp := filepath.Join(store.WS.PacksDir(), pack, SymptomsFile)
+		if body := BuildSymptoms(pack, entries); body == "" {
+			_ = os.Remove(sp)
+		} else if old, err := os.ReadFile(sp); err != nil || string(old) != body {
+			if err := os.WriteFile(sp, []byte(body), 0o644); err != nil {
 				return nil, err
 			}
 		}
