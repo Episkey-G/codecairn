@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -48,10 +49,16 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 		if q := promptText(ws, ev.Text); q != "" {
 			extra["miss"], extra["q"] = true, q
 		}
+		out := ""
+		if ws.Settings.Route.CatalogOnMiss != "off" && ev.Cwd != "" {
+			if packs, cat := catalog(ws, ev.SessionID, route.Entries, realOrEmpty(ev.Cwd)); cat != "" {
+				extra["catalog"], out = packs, cat
+			}
+		}
 		if blocked != nil || extra["miss"] != nil {
 			ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, nil, withBlocked(extra, blocked))
 		}
-		return ""
+		return out
 	}
 	ids := make([]string, len(hits))
 	for i, h := range hits {
@@ -79,6 +86,63 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 		return ""
 	}
 	return render.Hint(items, "按你这句话匹配到", fresh.LoadStatus(ws).Entries, cfg.HintLimit, "")
+}
+
+// catalogMax 是没命中时给出的目录最多列几条：目录太长模型反而挑不准。
+const catalogMax = 40
+
+// catalog 是提问没命中时给 Agent 的条目目录：只列“当前目录落在它锚定的仓库里”的包，
+// 每个会话每个包只给一次。零模型的匹配只认字面说法，说法不同（“情报接口”对“内网接口调用环境”）
+// 就交给正在干活的模型自己从目录里挑。返回给了哪些包和要注入的文字。
+func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd string) ([]string, string) {
+	repos := realRepos(ws.Repos)
+	home, _ := os.UserHomeDir()
+	if cwd == "" || cwd == "/" || cwd == core.RealPath(home) {
+		return nil, ""
+	}
+	// 当前目录在包锚定的某个仓库里，或者是装着这些仓库的项目根目录（会话常从多仓库的根目录开）
+	anchored := map[string]bool{}
+	for _, e := range entries {
+		for _, cp := range e.CodePaths {
+			local := strings.TrimRight(repos[cp.Repo], "/")
+			if local != "" && (cwd == local || strings.HasPrefix(cwd, local+"/") || strings.HasPrefix(local, cwd+"/")) {
+				anchored[e.Pack] = true
+			}
+		}
+	}
+	var keys []string
+	for p := range anchored {
+		keys = append(keys, "catalog:"+p)
+	}
+	sort.Strings(keys)
+	var packs []string
+	for _, k := range ledger.SeenFilter(ws, sessionID, keys) {
+		packs = append(packs, strings.TrimPrefix(k, "catalog:"))
+	}
+	if len(packs) == 0 {
+		return nil, ""
+	}
+	lines := []string{"知识包目录（你这句话没有按字面匹配到条目；下面是当前项目相关的知识，本会话只列一次）："}
+	n, more := 0, 0
+	for _, p := range packs {
+		lines = append(lines, fmt.Sprintf("skill `%s`（条目在 references/<id>.md）：", p))
+		for _, e := range entries {
+			if e.Pack != p {
+				continue
+			}
+			if n >= catalogMax {
+				more++
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("- `%s`：%s", e.ID, e.Title))
+			n++
+		}
+	}
+	if more > 0 {
+		lines = append(lines, fmt.Sprintf("（还有 %d 条，见各包 SKILL.md 的目录）", more))
+	}
+	lines = append(lines, "要做的事和其中某条有关（说法不同也算），先读那一条再回答或动手；都无关就忽略。")
+	return packs, strings.Join(lines, "\n")
 }
 
 // promptText 是提问要记下的文字：斜杠命令、系统注入的内容、太短的闲聊不记，最多 200 字。

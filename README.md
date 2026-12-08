@@ -270,6 +270,8 @@ The only runtime requirement is `git`. Hooks run in about 10 ms.
 
 The prompt hook keeps the first 200 characters of each prompt in the knowledge base's local `.state/route-log.jsonl` (never committed, never sent anywhere) so that `gaps`, `tune` and `eval harvest` can work from real questions. Slash commands and very short messages are skipped; set `route.log_prompts: off` to keep no prompt text at all.
 
+When a prompt matches no entry by its wording and the session is inside (or at the root holding) a repository a pack is anchored to, the hook gives the agent that pack's entry list once per session, so the agent itself, already a model, can pick an entry asked about in other words ("threat-intel API" for "where to run internal API calls"). No model is called on the hook path. Set `route.catalog_on_miss: off` to turn it off.
+
 ### Other models: DeepSeek, MiniMax, OpenAI-compatible
 
 Hooks never call a model, so they work the same whichever model your agent runs on (including Claude Code pointed at DeepSeek's or MiniMax's Anthropic-compatible endpoint). Only `distill` and `bench` call a model.

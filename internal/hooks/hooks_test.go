@@ -3,6 +3,7 @@ package hooks_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -490,5 +491,41 @@ func TestCodexHooksConfig(t *testing.T) {
 	}
 	if strings.Contains(s, "InstructionsLoaded") {
 		t.Error("codex has no InstructionsLoaded")
+	}
+}
+
+// 没命中时给当前项目相关包的目录：每个会话每个包一次，项目外不给，可以关掉
+func TestCatalogOnMiss(t *testing.T) {
+	ws, _, gw, base := setup(t)
+	miss := func(sid, q, cwd string) string {
+		return hook(t, "prompt", map[string]any{"session_id": sid, "prompt": q, "cwd": cwd}, ws.Root)
+	}
+	out := miss("s", "调用情报接口查一下这个ip的地区", gw)
+	if out == "" {
+		t.Fatal("miss inside an anchored repo should give the catalog")
+	}
+	if _, c := ctx(t, out); !strings.Contains(c, "知识包目录") || !strings.Contains(c, "`sig`：网关签名校验") || !strings.Contains(c, "skill `demo`") {
+		t.Fatalf("catalog: %s", c)
+	}
+	lines := strings.Split(strings.TrimSpace(tk.ReadFile(t, ws.State("route-log.jsonl"))), "\n")
+	var last map[string]any
+	_ = json.Unmarshal([]byte(lines[len(lines)-1]), &last)
+	if last["miss"] != true || fmt.Sprint(last["catalog"]) != "[demo]" {
+		t.Fatalf("route-log: %v", last)
+	}
+	if out := miss("p", "调用情报接口查一下这个ip的地区", filepath.Dir(gw)); out == "" { // 多仓库的项目根目录
+		t.Fatal("project root holding the anchored repo should give the catalog")
+	}
+	if out := miss("s", "再查一下另一个机器是谁负责", gw); out != "" {
+		t.Fatalf("once per session: %s", out)
+	}
+	other := filepath.Join(base, "personal")
+	_ = os.MkdirAll(other, 0o755)
+	if out := miss("s2", "调用情报接口查一下这个ip的地区", other); out != "" {
+		t.Fatalf("outside the anchored repos: %s", out)
+	}
+	tk.WriteFile(t, filepath.Join(ws.Root, core.ConfigName), "route:\n  catalog_on_miss: off\n")
+	if out := miss("s3", "调用情报接口查一下这个ip的地区", gw); out != "" {
+		t.Fatalf("catalog_on_miss: off: %s", out)
 	}
 }

@@ -45,6 +45,9 @@ type Settings struct {
 		// 提问原文记不记进本机的 route-log（只在 state 目录，不进 git）：
 		// text（默认）记前 200 字，用来找知识缺口（gaps）、补触发词（tune）、抽真实提问做评测（eval harvest）；off 不记
 		LogPrompts string `yaml:"log_prompts"`
+		// 提问没命中、当前目录在某个包锚定的仓库里时，把这个包的条目目录给 Agent（每个会话每个包一次），
+		// 让正在干活的模型自己判断说法不同的提问该读哪条：on（默认）/ off
+		CatalogOnMiss string `yaml:"catalog_on_miss"`
 	} `yaml:"route"`
 	Distill struct {
 		// 只处理 cwd 含这些片段的会话；空表示全部捕获到的会话
