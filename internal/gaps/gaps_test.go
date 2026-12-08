@@ -184,3 +184,36 @@ func TestCases(t *testing.T) {
 		t.Fatal("keys collide")
 	}
 }
+
+// 用户追问“知识库里没有吗”：上一句没命中、Agent 也没翻知识库，追问之后才打开的条目算上一句该用没用
+func TestCasesUserComplaint(t *testing.T) {
+	now := time.Now()
+	recs := []gaps.Rec{
+		{Event: "prompt", SessionID: "f", Q: "调用情报接口查一下这个ip", Miss: true, T: now.Add(-60 * time.Minute)},
+		{Event: "prompt", SessionID: "f", Q: "这个之前知识库里没有吗？这个域名只能在跳板机上调用", IDs: []string{"exec"}, T: now.Add(-57 * time.Minute)},
+		{Event: "open", SessionID: "f", IDs: []string{"exec"}, T: now.Add(-56 * time.Minute)},
+		// 追问不是在说知识库：不算
+		{Event: "prompt", SessionID: "g", Q: "这个告警今天出现多少次", Miss: true, T: now.Add(-40 * time.Minute)},
+		{Event: "prompt", SessionID: "g", Q: "再看看昨天的", T: now.Add(-38 * time.Minute)},
+		{Event: "open", SessionID: "g", IDs: []string{"logs"}, T: now.Add(-37 * time.Minute)},
+		// 追问提示了条目、但 Agent 没打开：用提示的那条
+		{Event: "prompt", SessionID: "h", Q: "按 IP 查机器负责人", Miss: true, T: now.Add(-20 * time.Minute)},
+		{Event: "prompt", SessionID: "h", Q: "为什么没先查知识库？", IDs: []string{"exec"}, T: now.Add(-18 * time.Minute)},
+	}
+	for i := range recs {
+		recs[i].Time = recs[i].T.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	got := map[string]gaps.Case{}
+	for _, c := range gaps.Cases(recs, time.Time{}) {
+		got[c.SessionID+"|"+c.Q] = c
+	}
+	if c, ok := got["f|调用情报接口查一下这个ip"]; !ok || c.Type != "missed" || c.Entry != "exec" || c.How != "user" {
+		t.Fatalf("f: %+v", got)
+	}
+	if _, ok := got["g|这个告警今天出现多少次"]; ok {
+		t.Fatalf("g should not count: %+v", got)
+	}
+	if c, ok := got["h|按 IP 查机器负责人"]; !ok || c.Entry != "exec" || c.How != "user" {
+		t.Fatalf("h: %+v", got)
+	}
+}

@@ -126,11 +126,38 @@ func recordOpens(ws *core.Workspace, ev *agent.Event, entries []*match.Entry) {
 		for _, m := range entryPathRe(ws).FindAllStringSubmatch(ev.Text, -1) {
 			add(m[1], m[2])
 		}
+		// 先 cd 进包或条目目录、再只写文件名的命令（cd …/skills/x/references; grep … a.md b.md）
+		for _, m := range cdRe.FindAllStringSubmatch(ev.Text, -1) {
+			dir := m[2]
+			if ev.Cwd != "" && !filepath.IsAbs(dir) && !strings.HasPrefix(dir, "~") {
+				dir = filepath.Join(ev.Cwd, dir)
+			}
+			p := core.RealPath(dir) + string(filepath.Separator)
+			if !strings.HasPrefix(p, packs) {
+				continue
+			}
+			parts := strings.Split(strings.Trim(strings.TrimPrefix(p, packs), string(filepath.Separator)), string(filepath.Separator))
+			prefix := ""
+			switch {
+			case len(parts) == 2 && parts[1] == ws.Settings.EntriesDir:
+			case len(parts) == 1 && parts[0] != "":
+				prefix = regexp.QuoteMeta(ws.Settings.EntriesDir) + "/"
+			default:
+				continue
+			}
+			rx := regexp.MustCompile(`(?:^|[\s'"=])` + prefix + `([A-Za-z0-9_.-]+)\.md\b`)
+			for _, f := range rx.FindAllStringSubmatch(ev.Text, -1) {
+				add(parts[0], f[1])
+			}
+		}
 	}
 	if len(ids) > 0 {
 		ledger.LogRoute(ws, "open", ev.SessionID, ev.Cwd, ids, map[string]any{"tool": ev.Tool})
 	}
 }
+
+// cdRe 认出命令里的 cd 目标（可带引号）。
+var cdRe = regexp.MustCompile(`(?:^|[;&|(\n]|\s)cd\s+(["']?)([^\s;&|"')]+)(["']?)`)
 
 var entryPathCache = map[string]*regexp.Regexp{}
 

@@ -399,8 +399,11 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 		switch r.Type {
 		case "missed":
 			how := "Agent 之后自己翻到了这条"
-			if r.How == "code" {
+			switch r.How {
+			case "code":
 				how = "Agent 之后去读了这条覆盖的代码"
+			case "user":
+				how = "用户追问知识库之后才用上这条"
 			}
 			detail = "“" + core.Head(r.Q, 60) + "”没命中任何条目，" + how
 		case "wrong":

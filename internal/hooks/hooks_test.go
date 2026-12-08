@@ -252,6 +252,12 @@ func TestRecordsEntryOpens(t *testing.T) {
 		"tool_input": map[string]any{"command": "sed -n 1,40p ~/.claude/skills/demo/references/sig.md"}}, ws.Root)
 	hook(t, "tool", map[string]any{"session_id": "o4", "tool_name": "Bash",
 		"tool_input": map[string]any{"command": "cat packs/demo/references/unknown.md"}}, ws.Root) // 不存在的条目不记
+	hook(t, "tool", map[string]any{"session_id": "o5", "tool_name": "Bash", // 先 cd 进条目目录再用文件名
+		"tool_input": map[string]any{"command": "cd " + filepath.Join(skills, "demo", "references") + "; grep -n x other.md sig.md | head"}}, ws.Root)
+	hook(t, "tool", map[string]any{"session_id": "o6", "tool_name": "Bash", // cd 进包目录再用 references/<id>.md
+		"tool_input": map[string]any{"command": "cd \"" + filepath.Join(skills, "demo") + "\" && sed -n 1,9p references/sig.md"}}, ws.Root)
+	hook(t, "tool", map[string]any{"session_id": "o7", "tool_name": "Bash", // cd 到别处，同名文件不算
+		"tool_input": map[string]any{"command": "cd " + base + "; cat sig.md"}}, ws.Root)
 	var opens []string
 	for _, line := range strings.Split(strings.TrimSpace(tk.ReadFile(t, ws.State("route-log.jsonl"))), "\n") {
 		var ev map[string]any
@@ -260,7 +266,7 @@ func TestRecordsEntryOpens(t *testing.T) {
 			opens = append(opens, ev["session_id"].(string))
 		}
 	}
-	if !reflect.DeepEqual(opens, []string{"o", "o2", "o3"}) {
+	if !reflect.DeepEqual(opens, []string{"o", "o2", "o3", "o5", "o6"}) {
 		t.Fatalf("opens: %v", opens)
 	}
 }

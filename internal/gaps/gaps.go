@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -409,7 +410,8 @@ func NewTopics(ws *core.Workspace, minCards int) []*Topic {
 // Case 是一次“知识库没用好”的情况（只看路由日志，不调模型）：
 //
 //	missed  该用没用：提问没命中任何条目，之后 Agent 自己翻到了条目（How=open），
-//	        或者去读了某条知识覆盖的代码（How=code，碰代码时 hook 才提示了它）
+//	        或者去读了某条知识覆盖的代码（How=code，碰代码时 hook 才提示了它），
+//	        或者用户追问“知识库里没有吗”之后才用上条目（How=user）
 //	wrong   用错条目：提问命中了 Hinted 里的条目，Agent 一条都没打开，却自己打开了 Entry
 type Case struct {
 	Type, SessionID, Q, Entry, How, Time string
@@ -421,10 +423,47 @@ func (c Case) Key() string {
 	return key(c.Type + "\x00" + c.SessionID + "\x00" + c.Q + "\x00" + c.Entry)
 }
 
+// complaintRe 认出用户在追问“知识库里没有吗”“怎么没先查知识库”这类话。
+var complaintRe = regexp.MustCompile(`(?i)(知识库|知识包|\bkb\b|codecairn)[^。？?！!\n]{0,12}(没有吗|没有么|没写|有没有|不是有|里有)|(没|不|别)先?(去)?(查|用|读|看)(一下|下)?(知识库|知识包|kb|codecairn)`)
+
 // Cases 从路由日志里找出 since 之后的 missed 和 wrong。
+//
+// 另有一种 missed（How=user）：提问没命中、Agent 也没翻知识库，用户下一句就追问“知识库里没有吗”，
+// 追问之后打开的条目（没打开就用追问提示的条目）算上一句该用的。
 func Cases(recs []Rec, since time.Time) []Case {
 	var out []Case
-	for i, a := range AfterPrompt(recs) {
+	after := AfterPrompt(recs)
+	next := map[int]int{} // 提问下标 → 同一会话下一条提问的下标
+	last := map[string]int{}
+	for i, r := range recs {
+		if r.Event != "prompt" || r.Q == "" || r.SessionID == "" {
+			continue
+		}
+		if j, ok := last[r.SessionID]; ok {
+			next[j] = i
+		}
+		last[r.SessionID] = i
+	}
+	for i, r := range recs {
+		if _, ok := after[i]; ok || r.Event != "prompt" || !r.Miss || len(r.IDs) > 0 || r.T.Before(since) {
+			continue
+		}
+		j, ok := next[i]
+		if !ok || recs[j].T.Sub(r.T) > OpenWindow || !complaintRe.MatchString(recs[j].Q) {
+			continue
+		}
+		entry := ""
+		if a, ok := after[j]; ok && len(a.Opened) > 0 {
+			entry = a.Opened[0]
+		} else if len(recs[j].IDs) > 0 {
+			entry = recs[j].IDs[0]
+		}
+		if entry != "" {
+			out = append(out, Case{Type: "missed", SessionID: r.SessionID, Q: r.Q, Entry: entry, How: "user",
+				Time: r.T.UTC().Format("2006-01-02T15:04:05Z")})
+		}
+	}
+	for i, a := range after {
 		r := recs[i]
 		if r.T.Before(since) || r.SessionID == "" {
 			continue
