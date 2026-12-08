@@ -278,6 +278,10 @@ func TestPromptScopedToAnchoredRepo(t *testing.T) {
 	if _, c := ctx(t, hook(t, "prompt", p, ws.Root)); !strings.Contains(c, "references/sig.md") {
 		t.Fatalf("inside the anchored repo it should hint: %s", c)
 	}
+	p = map[string]any{"session_id": "s1r", "prompt": "接口返回 170 签名错误怎么办", "cwd": filepath.Dir(gw)}
+	if _, c := ctx(t, hook(t, "prompt", p, ws.Root)); !strings.Contains(c, "references/sig.md") {
+		t.Fatalf("at the project root holding the anchored repo it should hint: %s", c)
+	}
 	other := filepath.Join(base, "personal")
 	_ = os.MkdirAll(other, 0o755)
 	p = map[string]any{"session_id": "s2", "prompt": "接口返回 170 签名错误怎么办", "cwd": other}

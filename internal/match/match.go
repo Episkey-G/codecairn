@@ -14,6 +14,8 @@ package match
 import (
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -43,7 +45,8 @@ type Entry struct {
 
 // InScope 判断条目在当前目录下该不该参与按提问的匹配：
 //   - scope: global，或没有锚点的条目：总是参与（选库这一层已经按目录隔离过）；
-//   - 有锚点的条目：只在 cwd 落在某个锚定仓库的本地目录里时参与；
+//   - 有锚点的条目：cwd 落在某个锚定仓库的本地目录里，或者 cwd 是装着这个仓库的上层目录
+//     （多仓库的项目根目录，会话常从这里开）时参与；家目录和 / 不算上层目录；
 //   - cwd 未知时参与（和以前一样）。
 //
 // repos 是仓库名 → 本地路径（repos.conf / codecairn.yml 的登记）；没登记本地路径的仓库永远不算匹配。
@@ -53,11 +56,31 @@ func InScope(e *Entry, cwd string, repos map[string]string) bool {
 		return true
 	}
 	for _, cp := range e.CodePaths {
-		if local := strings.TrimRight(repos[cp.Repo], "/"); local != "" && (cwd == local || strings.HasPrefix(cwd, local+"/")) {
+		local := strings.TrimRight(repos[cp.Repo], "/")
+		if local == "" {
+			continue
+		}
+		if cwd == local || strings.HasPrefix(cwd, local+"/") || (!tooHigh(cwd) && strings.HasPrefix(local, cwd+"/")) {
 			return true
 		}
 	}
 	return false
+}
+
+// tooHigh 是太靠上、不能当项目根目录的目录：/ 和家目录（及其上层）。
+func tooHigh(dir string) bool {
+	dir = strings.TrimRight(dir, "/")
+	if dir == "" {
+		return true
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	if real, err := filepath.EvalSymlinks(home); err == nil {
+		home = real
+	}
+	return home == dir || strings.HasPrefix(home, dir+"/")
 }
 
 // SplitByScope 把条目分成当前目录下参与匹配的和范围外的。

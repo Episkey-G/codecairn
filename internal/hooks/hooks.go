@@ -96,18 +96,11 @@ const catalogMax = 40
 // 就交给正在干活的模型自己从目录里挑。返回给了哪些包和要注入的文字。
 func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd string) ([]string, string) {
 	repos := realRepos(ws.Repos)
-	home, _ := os.UserHomeDir()
-	if cwd == "" || cwd == "/" || cwd == core.RealPath(home) {
-		return nil, ""
-	}
-	// 当前目录在包锚定的某个仓库里，或者是装着这些仓库的项目根目录（会话常从多仓库的根目录开）
+	// 当前目录在包锚定的某个仓库里，或者是装着这些仓库的项目根目录
 	anchored := map[string]bool{}
 	for _, e := range entries {
-		for _, cp := range e.CodePaths {
-			local := strings.TrimRight(repos[cp.Repo], "/")
-			if local != "" && (cwd == local || strings.HasPrefix(cwd, local+"/") || strings.HasPrefix(local, cwd+"/")) {
-				anchored[e.Pack] = true
-			}
+		if len(e.CodePaths) > 0 && e.Scope != "global" && match.InScope(e, cwd, repos) {
+			anchored[e.Pack] = true
 		}
 	}
 	var keys []string

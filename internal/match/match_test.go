@@ -1,6 +1,7 @@
 package match_test
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -105,6 +106,28 @@ func TestGlob(t *testing.T) {
 			if got := match.GlobToRegex(pat).MatchString(p); got != want {
 				t.Errorf("%s ~ %s: want %v", pat, p, want)
 			}
+		}
+	}
+}
+
+func TestInScopeProjectRoot(t *testing.T) {
+	home, _ := filepath.EvalSymlinks(t.TempDir()) // 调用方传的是真实路径
+	t.Setenv("HOME", home)
+	repo := home + "/code/proj/api"
+	e := &match.Entry{ID: "x", CodePaths: []match.CodePath{{Repo: "api"}}}
+	repos := map[string]string{"api": repo}
+	for cwd, want := range map[string]bool{
+		repo:                  true,
+		repo + "/internal":    true,
+		home + "/code/proj":   true, // 装着仓库的项目根目录
+		home + "/code":        true,
+		home:                  false, // 家目录太靠上
+		"/":                   false,
+		home + "/code/other":  false,
+		home + "/code/proj/a": false,
+	} {
+		if got := match.InScope(e, cwd, repos); got != want {
+			t.Errorf("InScope(%q) = %v, want %v", cwd, got, want)
 		}
 	}
 }
