@@ -82,6 +82,8 @@ const usage = `codecairn 命令行。
   tune [--write] [--min N] | tune undo <提交号>
                                      按真实提问补触发词（0 token）：没命中、Agent 随后自己打开了某条的提问，多个会话都这样时
                                      提议给它补一个短语，evals.md 回放不回退才提议；--write 写进条目，每条单独提交
+  expand [id…] [--max N] [--write]  用模型离线扩写“用户可能怎么问”（doc2query），写进条目的 asks，路由时和现象一样匹配；
+                                     已被别的条目接住的问法不要，evals.md 回放不回退才写；默认挑还没有 asks 的 5 条，每条单独提交
   feedback [--review [--limit N]] [--days N]
                                      知识库没用好的情况和处理结果：该用没用、用错条目（看路由日志，tune 补触发词）；
                                      --review 让模型看会话里打开过的条目有没有说错、不全（写成候选卡，分诊核实后写进条目）
@@ -953,6 +955,9 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 
 	case "tune":
 		return tuneCmd(rest, root, env)
+
+	case "expand":
+		return expandCmd(rest, root, env)
 
 	case "feedback":
 		return feedbackCmd(rest, root, env)

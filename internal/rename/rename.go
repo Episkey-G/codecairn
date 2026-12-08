@@ -383,6 +383,11 @@ func SetFront(text, key, value string) string { return setFront(text, key, value
 func FlowList(xs []string) string {
 	q := make([]string, len(xs))
 	for i, x := range xs {
+		if strings.ContainsAny(x, ",[]{}") { // 流式列表里这些字符会截断元素，一律加引号
+			b, _ := json.Marshal(x)
+			q[i] = string(b)
+			continue
+		}
 		q[i] = yamlScalar(x)
 	}
 	return "[" + strings.Join(q, ", ") + "]"

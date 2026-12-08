@@ -153,6 +153,10 @@ func (e *Entry) Triggers() []string { return AsList(e.Meta.Get("triggers")) }
 // Symptoms 是现象列表。
 func (e *Entry) Symptoms() []string { return AsList(e.Meta.Get("symptoms")) }
 
+// Asks 是“用户可能怎么问”（codecairn expand 用模型离线扩写、回放通过后写入）：路由时和现象一样按字覆盖率匹配，
+// 但不进现象索引。
+func (e *Entry) Asks() []string { return AsList(e.Meta.Get("asks")) }
+
 // Watched 是参与新鲜度检查的锚点：有 watch 路径的才算。
 func (e *Entry) Watched() []Anchor {
 	var out []Anchor

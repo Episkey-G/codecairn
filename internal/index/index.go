@@ -195,7 +195,7 @@ func Records(store *core.Store) ([]*match.Entry, error) {
 				cps = append(cps, match.CodePath{Repo: a.Repo, Base: base, Path: p})
 			}
 		}
-		trig, sym := e.Triggers(), e.Symptoms()
+		trig, sym := e.Triggers(), append(e.Symptoms(), e.Asks()...) // 问法和现象一样按覆盖率匹配
 		if trig == nil {
 			trig = []string{}
 		}

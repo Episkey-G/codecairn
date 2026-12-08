@@ -8,6 +8,7 @@ import (
 
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/testkit"
+	"gopkg.in/yaml.v3"
 )
 
 const cfg = `
@@ -153,4 +154,16 @@ func mustEntries(t *testing.T, s *core.Store) []*core.Entry {
 		t.Fatal(err)
 	}
 	return es
+}
+
+// 元素里有逗号、方括号时流式列表也要能读回原样
+func TestFlowListRoundTrip(t *testing.T) {
+	xs := []string{"签名校验", "cd 发完了，接口还报 Permission error [Channel]，怎么回事？", "a, b", "{x}", "RetCode: 170", "plain"}
+	var got struct{ L []string }
+	if err := yaml.Unmarshal([]byte("l: "+FlowList(xs)), &got); err != nil {
+		t.Fatalf("%v: %s", err, FlowList(xs))
+	}
+	if strings.Join(got.L, "|") != strings.Join(xs, "|") {
+		t.Fatalf("round trip: %q", got.L)
+	}
 }
