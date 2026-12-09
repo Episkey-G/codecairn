@@ -40,6 +40,8 @@ type QView struct {
 type Stat struct {
 	N       int     `json:"n"`
 	Explore float64 `json:"explore"` // 中位数
+	Code    float64 `json:"code"`    // 读代码步数的中位数
+	Query   float64 `json:"query"`   // 执行查询步数的中位数
 	Tools   float64 `json:"tools"`
 	Secs    float64 `json:"secs"`
 	Tokens  float64 `json:"tokens"`
@@ -210,15 +212,27 @@ func Build(ws *core.Workspace, now time.Time, days int, loc *time.Location) *Rep
 	rep.Files = len(files)
 	var all []*QView
 	var earliest time.Time
+	// fork 出来的会话带着父会话的历史（同样的时间、同样的提问），同一问只算一次：留工具调用最多的那份
+	keep := map[string]*Question{}
+	var sessions []*Session
 	for _, p := range files {
-		s := ParseFile(p)
+		if s := ParseFile(p); s != nil {
+			sessions = append(sessions, s)
+			for _, q := range s.Questions {
+				if k := keep[q.key]; k == nil || q.Tools > k.Tools {
+					keep[q.key] = q
+				}
+			}
+		}
+	}
+	for _, s := range sessions {
 		if s == nil || len(s.Questions) == 0 || inKB(ws, s.Cwd) {
 			continue
 		}
 		rs := bySess[s.ID]
 		var sv *SessionView
 		for i, q := range s.Questions {
-			if q.Time.IsZero() || q.Time.Before(from) {
+			if q.Time.IsZero() || q.Time.Before(from) || keep[q.key] != q {
 				continue
 			}
 			if earliest.IsZero() || q.Time.Before(earliest) {
@@ -243,10 +257,12 @@ func Build(ws *core.Workspace, now time.Time, days int, loc *time.Location) *Rep
 					v.KBReads++
 				case "prompt", "tool":
 					sp.hinted = append(sp.hinted, r.IDs...)
-					if r.Event == "prompt" && len(r.IDs) == 0 && r.Skipped > 0 {
-						sp.hinted = append(sp.hinted, "") // 本会话已提示过
-					}
 				}
+			}
+			// 用命令（sed、cat）或子代理读的条目，hook 记不到 open；会话记录里看到了也算用上
+			if len(q.KBSeen) > 0 {
+				sp.opened = append(sp.opened, q.KBSeen...)
+				v.KBReads = max(v.KBReads, len(q.KBSeen))
 			}
 			switch {
 			case len(sp.opened) > 0:
@@ -338,6 +354,7 @@ func Build(ws *core.Workspace, now time.Time, days int, loc *time.Location) *Rep
 		f    func(*QView) float64
 	}{
 		{"explore", func(v *QView) float64 { return float64(v.Explore) }},
+		{"code", func(v *QView) float64 { return float64(v.Code) }},
 		{"secs", func(v *QView) float64 { return v.Secs }},
 		{"tokens", func(v *QView) float64 { return float64(v.Tokens) }},
 		{"tools", func(v *QView) float64 { return float64(v.Tools) }},
@@ -487,6 +504,8 @@ func stat(xs []*QView) Stat {
 		return st
 	}
 	st.Explore = median(vals(xs, func(v *QView) float64 { return float64(v.Explore) }))
+	st.Code = median(vals(xs, func(v *QView) float64 { return float64(v.Code) }))
+	st.Query = median(vals(xs, func(v *QView) float64 { return float64(v.Query) }))
 	st.Tools = median(vals(xs, func(v *QView) float64 { return float64(v.Tools) }))
 	st.Secs = median(vals(xs, func(v *QView) float64 { return v.Secs }))
 	st.Tokens = median(vals(xs, func(v *QView) float64 { return float64(v.Tokens) }))

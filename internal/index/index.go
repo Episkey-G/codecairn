@@ -161,9 +161,16 @@ func WriteIndexes(store *core.Store) ([]PackCount, error) {
 
 // Route 是路由表。
 type Route struct {
+	V         int            `json:"v,omitempty"` // 路由表格式版本；比 RouteVersion 旧的会重建
 	Generated string         `json:"generated,omitempty"`
 	Entries   []*match.Entry `json:"entries"`
 }
+
+// RouteVersion 是路由表的格式版本：2 起带条目速览（gist）。
+const RouteVersion = 2
+
+// gistLimit 是路由表里速览的最大字数：提示总共只有约 900 字。
+const gistLimit = 160
 
 func strPtr(v any) *string {
 	if v == nil {
@@ -203,7 +210,8 @@ func Records(store *core.Store) ([]*match.Entry, error) {
 			sym = []string{}
 		}
 		out = append(out, &match.Entry{ID: e.ID, Pack: e.Pack, Title: e.Title(), Type: strPtr(e.Get("type")),
-			Kind: strPtr(e.Get("kind")), Triggers: trig, Symptoms: sym, CodePaths: cps, Scope: scopeOf(e)})
+			Kind: strPtr(e.Get("kind")), Triggers: trig, Symptoms: sym, CodePaths: cps, Scope: scopeOf(e),
+			Gist: core.Gist(e.Body(), gistLimit)})
 	}
 	return out, nil
 }
@@ -222,7 +230,7 @@ func WriteRoute(store *core.Store) (*Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Route{Generated: time.Now().Format(time.RFC3339), Entries: recs}
+	r := &Route{V: RouteVersion, Generated: time.Now().Format(time.RFC3339), Entries: recs}
 	if err := WriteJSONAtomic(store.WS.State("route.json"), r); err != nil {
 		return nil, err
 	}
@@ -235,7 +243,13 @@ func LoadRoute(ws *core.Workspace) *Route {
 	if r := Refresh(ws); r != nil {
 		return r
 	}
-	return readRoute(ws)
+	r := readRoute(ws)
+	if r.V < RouteVersion && len(r.Entries) > 0 { // 旧版本的路由表：换了程序后第一次用时重建
+		if nr, err := WriteRoute(&core.Store{WS: ws}); err == nil {
+			return nr
+		}
+	}
+	return r
 }
 
 // Refresh 在条目比路由表新时，重写各包 SKILL.md 的目录和路由表（先写 SKILL.md，再写路由表，

@@ -41,6 +41,9 @@ type Entry struct {
 	CodePaths []CodePath `json:"code_paths"`
 	// Scope 为 "global" 时在本库匹配的所有目录都提示；默认按锚定的仓库限定范围。
 	Scope string `json:"scope,omitempty"`
+	// Gist 是条目的速览（一两句结论）：命中最靠前的那条直接把它带进提示，
+	// Agent 不打开条目也能看到“别从本机 curl”这类结论。
+	Gist string `json:"gist,omitempty"`
 }
 
 // InScope 判断条目在当前目录下该不该参与按提问的匹配：

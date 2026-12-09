@@ -65,6 +65,16 @@ func splitLines(s string) []string {
 	return strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
 }
 
+// Gist 只取明写的速览行（`> **速览**：…`），没有就返回空：不拿正文第一段充数。
+func Gist(body string, limit int) string {
+	for _, line := range splitLines(body) {
+		if m := summaryRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+			return clean(m[1], limit)
+		}
+	}
+	return ""
+}
+
 // Summary 速览：`> **速览**：…` 那一行；没有就取第一段非标题文字。
 func Summary(body string, limit int) string {
 	lines := splitLines(body)

@@ -106,3 +106,58 @@ func TestIsFix(t *testing.T) {
 		}
 	}
 }
+
+// fork 出来的会话带着父会话的历史，同一问只算一次；用命令读条目（hook 记不到 open）也算用上；
+// 读条目、跑查询不算读代码。
+func TestEffectForkAndCommandReads(t *testing.T) {
+	root := kb(t)
+	ws, err := core.OpenWorkspace(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd := ws.Repos["codecairn"]
+	proj := filepath.Join(t.TempDir(), ".claude", "projects", "-repo")
+	at := time.Now().UTC().Add(-2 * 24 * time.Hour)
+	var b strings.Builder
+	line := func(m map[string]any) { j, _ := json.Marshal(m); b.Write(j); b.WriteByte('\n') }
+	tool := func(i int, name string, in map[string]any) {
+		at = at.Add(10 * time.Second)
+		line(map[string]any{"type": "assistant", "sessionId": "s1", "timestamp": at.Format(time.RFC3339Nano), "message": map[string]any{"id": fmt.Sprintf("m%d", i), "content": []any{map[string]any{"type": "tool_use", "name": name, "input": in}}}})
+	}
+	line(map[string]any{"type": "user", "sessionId": "s1", "cwd": cwd, "timestamp": at.Format(time.RFC3339Nano), "message": map[string]any{"role": "user", "content": "路由打分的最低分阈值怎么调"}})
+	tool(1, "Bash", map[string]any{"command": "sed -n 1,60p " + root + "/packs/codecairn/references/cc-route-tuning.md"})
+	tool(2, "Bash", map[string]any{"command": "curl -s localhost:7878/api/route"})
+	tool(3, "Grep", map[string]any{"pattern": "MinScore"})
+	tool(4, "Edit", map[string]any{})
+	data := b.String()
+	for _, n := range []string{"a.jsonl", "b-fork.jsonl"} {
+		if err := os.MkdirAll(proj, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(proj, n), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ledger.Append(ws, "capture.jsonl", map[string]any{"time": at.Format("2006-01-02T15:04:05Z"), "session_id": "s1", "cwd": cwd, "transcript_path": filepath.Join(proj, "a.jsonl")})
+	ledger.Append(ws, "route-log.jsonl", map[string]any{"time": at.Add(-time.Hour).Format("2006-01-02T15:04:05Z"), "event": "prompt", "session_id": "x", "cwd": cwd, "ids": []string{"cc-go-text"}})
+
+	var r effect.Report
+	get(t, (&Server{Current: root}).Handler(), "/api/effect?days=30", &r)
+	n := 0
+	var q *effect.QView
+	for _, s := range r.Sessions {
+		for _, x := range s.Qs {
+			n++
+			q = x
+		}
+	}
+	if n != 1 {
+		t.Fatalf("fork 的同一问应只算一次，得到 %d", n)
+	}
+	if q.KB != "used" || len(q.IDs) != 1 || q.IDs[0] != "cc-route-tuning" {
+		t.Fatalf("用 sed 读条目应算用上：%+v", q)
+	}
+	if q.Explore != 3 || q.Code != 1 || q.Query != 1 || q.KBSteps != 1 {
+		t.Fatalf("步数拆分：explore %d code %d query %d kb %d", q.Explore, q.Code, q.Query, q.KBSteps)
+	}
+}

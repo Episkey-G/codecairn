@@ -540,3 +540,17 @@ func TestCatalogOnMiss(t *testing.T) {
 		t.Fatalf("catalog_on_miss: off: %s", out)
 	}
 }
+
+// 最靠前的一条带速览；放不下时不带，也不挤掉后面的条目。
+func TestHintGist(t *testing.T) {
+	a := &match.Entry{ID: "a", Pack: "p", Title: "A", Gist: "办公网出口调内网接口会被拒，不要从本机 curl"}
+	b := &match.Entry{ID: "b", Pack: "p", Title: "B", Gist: "第二条的速览不出现"}
+	text := render.Hint([]render.Item{{Entry: a}, {Entry: b}}, "r", nil, 0, "")
+	if !strings.Contains(text, "速览：办公网出口") || strings.Contains(text, "第二条的速览") || !strings.Contains(text, "references/b.md") {
+		t.Fatalf("hint:\n%s", text)
+	}
+	a.Gist = strings.Repeat("长", 700)
+	if text := render.Hint([]render.Item{{Entry: a}, {Entry: b}}, "r", nil, 0, ""); strings.Contains(text, "速览") || !strings.Contains(text, "references/b.md") {
+		t.Fatalf("速览太长应不带：\n%s", text)
+	}
+}

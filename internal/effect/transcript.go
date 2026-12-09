@@ -20,12 +20,20 @@ type Question struct {
 	Len     int       `json:"len"`     // 提问有多少字：任务大小的粗略代理
 	Tools   int       `json:"tools"`   // 工具调用次数
 	Explore int       `json:"explore"` // 第一次改文件之前的工具调用（找代码、读文件、跑命令）；没改文件就是全部
-	Edited  bool      `json:"edited"`
-	Secs    float64   `json:"secs"`   // 提问到 Agent 最后一个动作，不含等人的时间
-	Tokens  int       `json:"tokens"` // 输入（含写缓存）+ 输出，不含读缓存
-	Out     int       `json:"out"`    // 输出 token
-	Next    string    `json:"next"`   // ok：下一句是新话题；fix：下一句在纠正 / 重问；stop：被打断；""：会话最后一问
-	NextQ   string    `json:"next_q,omitempty"`
+	// Explore 再按用途拆开（都只算第一次改文件之前的）：运维排查的提问大半步数是在跑查询，不是找代码，
+	// 只看 Explore 会把“任务变成了上机器排查”误当成“知识库没帮上找代码”。
+	Code    int      `json:"code"`              // 读代码：Read / Grep / Glob，或 grep、rg、cat、sed、find 这类读文件的命令
+	Query   int      `json:"query"`             // 执行查询：其他命令（curl、kubectl、ssh、数据库…）、MCP 工具、网页
+	KBSteps int      `json:"kb_steps"`          // 读知识库条目（含 Skill）
+	Meta    int      `json:"meta"`              // 计划、搜工具、派子代理这类
+	KBSeen  []string `json:"kb_seen,omitempty"` // 会话记录里看到读了哪些条目（含用命令读、子代理读的）
+	key     string   // 提问时间 + 原文：fork 出来的会话带着父会话的历史，靠它去重
+	Edited  bool     `json:"edited"`
+	Secs    float64  `json:"secs"`   // 提问到 Agent 最后一个动作，不含等人的时间
+	Tokens  int      `json:"tokens"` // 输入（含写缓存）+ 输出，不含读缓存
+	Out     int      `json:"out"`    // 输出 token
+	Next    string   `json:"next"`   // ok：下一句是新话题；fix：下一句在纠正 / 重问；stop：被打断；""：会话最后一问
+	NextQ   string   `json:"next_q,omitempty"`
 }
 
 // Session 是一份会话记录解析出来的提问。
@@ -161,19 +169,32 @@ func parse(path string) *Session {
 			}
 			cur.NextQ = head(q, 80)
 		}
-		cur = &Question{Session: s.ID, Time: t, Cwd: s.Cwd, Q: head(q, 120), Full: head(q, 600), Len: len([]rune(strings.TrimSpace(q)))}
+		cur = &Question{Session: s.ID, Time: t, Cwd: s.Cwd, Q: head(q, 120), Full: head(q, 600), Len: len([]rune(strings.TrimSpace(q))),
+			key: t.UTC().Format(time.RFC3339Nano) + "\x00" + head(q, 200)}
 		s.Questions = append(s.Questions, cur)
 		last = t
 	}
-	tool := func(name string, t time.Time) {
+	tool := func(name string, input any, t time.Time) {
 		if cur == nil {
 			return
 		}
 		cur.Tools++
+		kind, ids := Classify(name, input)
+		cur.KBSeen = append(cur.KBSeen, ids...)
 		if editTools[name] {
 			cur.Edited = true
 		} else if !cur.Edited {
 			cur.Explore++
+			switch kind {
+			case KindCode:
+				cur.Code++
+			case KindKB:
+				cur.KBSteps++
+			case KindMeta:
+				cur.Meta++
+			default:
+				cur.Query++
+			}
 		}
 		if !t.IsZero() {
 			last = t
@@ -201,6 +222,10 @@ func parse(path string) *Session {
 			continue
 		}
 		if b, _ := x["isSidechain"].(bool); b {
+			// 子代理的步数不算进主线程，但它读了哪些条目要记下（条目是子代理读的，主线程也用上了）
+			if cur != nil {
+				cur.KBSeen = append(cur.KBSeen, sideKB(x)...)
+			}
 			continue
 		}
 		t := ts(x)
@@ -236,7 +261,7 @@ func parse(path string) *Session {
 				c, _ := ci.(map[string]any)
 				if c != nil && c["type"] == "tool_use" {
 					n, _ := c["name"].(string)
-					tool(n, time.Time{})
+					tool(n, c["input"], time.Time{})
 				}
 			}
 			id, _ := msg["id"].(string)
@@ -248,8 +273,10 @@ func parse(path string) *Session {
 		}
 	}
 	finish()
+	subagentKB(path, s.Questions)
 	for _, q := range s.Questions {
 		q.Session, q.Cwd = s.ID, s.Cwd
+		q.KBSeen = uniqStr(q.KBSeen)
 	}
 	return s
 }
@@ -260,7 +287,7 @@ func num(v any) int {
 }
 
 // codexLine 处理 Codex 会话记录（~/.codex/sessions/…/rollout-*.jsonl）的一行。
-func codexLine(s *Session, x, p map[string]any, cur **Question, last *time.Time, start func(time.Time, string), tool func(string, time.Time)) {
+func codexLine(s *Session, x, p map[string]any, cur **Question, last *time.Time, start func(time.Time, string), tool func(string, any, time.Time)) {
 	t := ts(x)
 	switch x["type"] {
 	case "session_meta":
@@ -284,7 +311,14 @@ func codexLine(s *Session, x, p map[string]any, cur **Question, last *time.Time,
 			}
 		case "function_call", "custom_tool_call", "local_shell_call":
 			n, _ := p["name"].(string)
-			tool(n, t)
+			var in any = p["arguments"]
+			if in == nil {
+				in = p["input"]
+			}
+			if in == nil {
+				in = p["action"]
+			}
+			tool(n, in, t)
 		}
 	case "event_msg":
 		if p["type"] == "token_count" && *cur != nil {

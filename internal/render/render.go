@@ -21,7 +21,7 @@ const DefaultLimit = 900
 
 const (
 	header = "知识包提示（%s，零模型自动匹配，可能不相关）："
-	footer = "相关就先读这条再回答或动手；条目和代码对不上时以代码为准。不相关就忽略。"
+	footer = "相关就先读这条再回答或动手，条目里写了文件、函数或命令的从那里开始；条目和代码对不上时以代码为准。不相关就忽略。"
 )
 
 // Item 是提示里的一条：路由表条目和匹配依据。
@@ -68,6 +68,14 @@ func DevFooter(target string) string {
 
 func runes(s string) int { return utf8.RuneCountInString(s) }
 
+// reserve 是给第二条指针留的字数：速览不能把后面的条目挤掉。
+func reserve(items []Item) int {
+	if len(items) < 2 {
+		return 0
+	}
+	return 80
+}
+
 // Hint 生成提示文本。按顺序放，放不下的整条剔除。
 func Hint(items []Item, reason string, statuses map[string]fresh.EntryStatus, limit int, extra string) string {
 	if limit <= 0 {
@@ -101,6 +109,15 @@ func Hint(items []Item, reason string, statuses map[string]fresh.EntryStatus, li
 		}
 		lines = append(lines, line)
 		budget -= runes(line) + 1
+		// 最靠前的一条带上速览：很多时候 Agent 只看提示不打开条目，结论（比如“不要从本机 curl”）得先摆在眼前。
+		// 放不下就不带，不挤掉后面的条目指针。
+		if len(lines) == 1 && it.Entry.Gist != "" {
+			g := "  速览：" + it.Entry.Gist
+			if runes(g)+1 <= budget-reserve(items) {
+				lines = append(lines, g)
+				budget -= runes(g) + 1
+			}
+		}
 	}
 	return strings.Join(append(append([]string{head}, lines...), foot), "\n")
 }
