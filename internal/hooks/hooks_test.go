@@ -554,3 +554,29 @@ func TestHintGist(t *testing.T) {
 		t.Fatalf("速览太长应不带：\n%s", text)
 	}
 }
+
+// 命中条目锚定的仓库本机检出明显落后远端时，提示里说明以远端为准；落后少时不说。
+func TestHintLagNote(t *testing.T) {
+	ws, _, gw, _ := setup(t)
+	write := func(n int) {
+		tk.WriteFile(t, filepath.Join(ws.Root, core.ConfigName), "route:\n  lag_note: \"on\"\n")
+		b, _ := json.Marshal(map[string]any{"gw": map[string]any{"path": gw, "branch": "origin/master", "behind": n}})
+		tk.WriteFile(t, ws.State("repo-lag.json"), string(b))
+	}
+	write(143)
+	_, c := ctx(t, hook(t, "prompt", map[string]any{"session_id": "l1", "prompt": "接口返回 170 签名错误怎么办", "cwd": gw}, ws.Root))
+	if !strings.Contains(c, "`gw` 落后 origin/master 143 个提交") || !strings.Contains(c, "show origin/master:<文件>") || !strings.Contains(c, "按远端核实") {
+		t.Fatalf("lag note missing:\n%s", c)
+	}
+	write(3)
+	_, c = ctx(t, hook(t, "prompt", map[string]any{"session_id": "l2", "prompt": "接口返回 170 签名错误怎么办", "cwd": gw}, ws.Root))
+	if strings.Contains(c, "落后") {
+		t.Fatalf("small lag should not be mentioned:\n%s", c)
+	}
+	write(143)
+	tk.WriteFile(t, filepath.Join(ws.Root, core.ConfigName), "route: {}\n")
+	_, c = ctx(t, hook(t, "prompt", map[string]any{"session_id": "l3", "prompt": "接口返回 170 签名错误怎么办", "cwd": gw}, ws.Root))
+	if strings.Contains(c, "落后") {
+		t.Fatalf("lag_note defaults to off:\n%s", c)
+	}
+}

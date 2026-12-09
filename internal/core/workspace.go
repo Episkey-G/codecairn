@@ -48,6 +48,9 @@ type Settings struct {
 		// 提问没命中、当前目录在某个包锚定的仓库里时，把这个包的条目目录给 Agent（每个会话每个包一次），
 		// 让正在干活的模型自己判断说法不同的提问该读哪条：on（默认）/ off
 		CatalogOnMiss string `yaml:"catalog_on_miss"`
+		// LagNote 为 on 时，命中条目锚定的仓库本机检出落后远端较多，提示后面加一句说明。默认关：
+		// 对照测试里这句话让模型更不敢下结论（命中率 66% → 55%），先只记数字（state/repo-lag.json）。
+		LagNote string `yaml:"lag_note"`
 	} `yaml:"route"`
 	Distill struct {
 		// 只处理 cwd 含这些片段的会话；空表示全部捕获到的会话

@@ -427,6 +427,7 @@ func CheckAll(ws *core.Workspace, store *core.Store, doFetch, doNotify bool, pro
 		return "", nil, err
 	}
 	RecordFetches(ws, fetched, time.Now())
+	RecordLag(ws, repoNames(ws, fetched), time.Now())
 	if n := len(dormantIDs(ws)); n > 0 {
 		report = strings.Replace(report, head, head+fmt.Sprintf("；其中 %d 条过期又 %d 天没用到，休眠（不提醒、不自动复核）", n, ws.Settings.Fresh.DormantDays), 1)
 		_ = os.WriteFile(reportPath, []byte(report+"\n"), 0o644)

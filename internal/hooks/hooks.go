@@ -51,7 +51,7 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 		}
 		out := ""
 		if ws.Settings.Route.CatalogOnMiss != "off" && ev.Cwd != "" {
-			if packs, cat := catalog(ws, ev.SessionID, route.Entries, realOrEmpty(ev.Cwd)); cat != "" {
+			if packs, cat := catalog(ws, ev.SessionID, route.Entries, realOrEmpty(ev.Cwd), ev.Text); cat != "" {
 				extra["catalog"], out = packs, cat
 			}
 		}
@@ -85,16 +85,83 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 	if len(items) == 0 {
 		return ""
 	}
-	return render.Hint(items, "按你这句话匹配到", fresh.LoadStatus(ws).Entries, cfg.HintLimit, "")
+	return withLag(render.Hint(items, "按你这句话匹配到", fresh.LoadStatus(ws).Entries, cfg.HintLimit, ""), lagNote(ws, items))
 }
 
-// catalogMax 是没命中时给出的目录最多列几条：目录太长模型反而挑不准。
-const catalogMax = 40
+// lagMin 是本机检出落后远端多少个提交才提醒：少量落后不影响条目里说的位置。
+const lagMin = 20
+
+// lagMax 是落后说明里最多提几个仓库：回归测试里一句话列 5 个仓库、每个带命令，把条目和速览挤出了提示。
+const lagMax = 2
+
+// lagNote 在最靠前的命中条目锚定的仓库本机检出明显落后远端主分支时，给一句说明：条目按远端写，
+// 和本地代码对不上时多半是本地旧。数字来自巡检记下的 repo-lag.json，不跑 git。
+func lagNote(ws *core.Workspace, items []render.Item) string {
+	if len(items) == 0 || ws.Settings.Route.LagNote != "on" {
+		return ""
+	}
+	lag := fresh.LoadLag(ws)
+	if len(lag) == 0 {
+		return ""
+	}
+	type r struct {
+		name string
+		l    fresh.RepoLag
+	}
+	seen := map[string]bool{}
+	var rs []r
+	for _, cp := range items[0].Entry.CodePaths {
+		l, ok := lag[cp.Repo]
+		if !ok || seen[cp.Repo] || l.Behind < lagMin {
+			continue
+		}
+		seen[cp.Repo] = true
+		rs = append(rs, r{cp.Repo, l})
+	}
+	if len(rs) == 0 {
+		return ""
+	}
+	sort.Slice(rs, func(i, j int) bool { return rs[i].l.Behind > rs[j].l.Behind })
+	if len(rs) > lagMax {
+		rs = rs[:lagMax]
+	}
+	var parts []string
+	for _, x := range rs {
+		parts = append(parts, fmt.Sprintf("`%s` 落后 %s %d 个提交", x.name, x.l.Branch, x.l.Behind))
+	}
+	return "本机检出比远端旧（" + strings.Join(parts, "、") + "）：条目按远端核实，和本地代码对不上多半是本地没更新，看远端用 `git -C <仓库> show " + rs[0].l.Branch + ":<文件>`；看不了远端时按条目回答，注明和本地哪里不同。"
+}
+
+// withLag 把落后说明接在提示后面：单独一行，不占条目和速览的字数。
+func withLag(hint, lag string) string {
+	if hint == "" || lag == "" {
+		return hint
+	}
+	return hint + "\n" + lag
+}
+
+// catalogMax 是没命中时给出的目录最多列几条。对照测试里整包 19 条的目录让模型多读了 4 条不相关的条目，
+// 但目录也确实救回了说法不同的提问（“日志详情页打不开”找到条目，38 步降到 5 步），所以不按字面删条目，
+// 只按和提问字面相近的程度排序、少列几条，并要求最多读一两条。
+const catalogMax = 12
+
+// looseOverlap 是提问和条目（标题、触发词、问法、速览）共有的字二元组个数：比路由打分宽松得多，
+// 只用来给目录排序、去掉完全不沾边的。
+func looseOverlap(e *match.Entry, textBi map[string]bool) int {
+	eb := match.Bigrams(e.Title + " " + strings.Join(e.Triggers, " ") + " " + strings.Join(e.Symptoms, " ") + " " + e.Gist)
+	n := 0
+	for k := range eb {
+		if textBi[k] {
+			n++
+		}
+	}
+	return n
+}
 
 // catalog 是提问没命中时给 Agent 的条目目录：只列“当前目录落在它锚定的仓库里”的包，
 // 每个会话每个包只给一次。零模型的匹配只认字面说法，说法不同（“情报接口”对“内网接口调用环境”）
 // 就交给正在干活的模型自己从目录里挑。返回给了哪些包和要注入的文字。
-func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd string) ([]string, string) {
+func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd, text string) ([]string, string) {
 	repos := realRepos(ws.Repos)
 	// 当前目录在包锚定的某个仓库里，或者是装着这些仓库的项目根目录
 	anchored := map[string]bool{}
@@ -115,26 +182,36 @@ func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd s
 	if len(packs) == 0 {
 		return nil, ""
 	}
-	lines := []string{"知识包目录（你这句话没有按字面匹配到条目；下面是当前项目相关的知识，本会话只列一次）："}
-	n, more := 0, 0
+	textBi := match.Bigrams(text)
+	type cand struct {
+		e *match.Entry
+		n int
+	}
+	inPack := map[string]bool{}
 	for _, p := range packs {
-		lines = append(lines, fmt.Sprintf("skill `%s`（条目在 references/<id>.md）：", p))
-		for _, e := range entries {
-			if e.Pack != p {
-				continue
-			}
-			if n >= catalogMax {
-				more++
-				continue
-			}
-			lines = append(lines, fmt.Sprintf("- `%s`：%s", e.ID, e.Title))
-			n++
+		inPack[p] = true
+	}
+	var cs []cand
+	for _, e := range entries {
+		if !inPack[e.Pack] {
+			continue
 		}
+		cs = append(cs, cand{e, looseOverlap(e, textBi)})
+	}
+	sort.SliceStable(cs, func(i, j int) bool { return cs[i].n > cs[j].n })
+	more := 0
+	if len(cs) > catalogMax {
+		more = len(cs) - catalogMax
+		cs = cs[:catalogMax]
+	}
+	lines := []string{"知识包目录（你这句话没有按字面匹配到条目；下面是当前项目相关的条目，和你这句话字面越近越靠前，本会话只列一次）："}
+	for _, c := range cs {
+		lines = append(lines, fmt.Sprintf("- skill `%s` 的 `%s`：%s", c.e.Pack, c.e.ID, c.e.Title))
 	}
 	if more > 0 {
 		lines = append(lines, fmt.Sprintf("（还有 %d 条，见各包 SKILL.md 的目录）", more))
 	}
-	lines = append(lines, "要做的事和其中某条有关（说法不同也算），先读那一条再回答或动手；都无关就忽略。")
+	lines = append(lines, "条目在 references/<id>.md。只有某条标题就是你要做的事（说法不同也算）时才读，最多读一两条；都不像就忽略，照常干活。")
 	return packs, strings.Join(lines, "\n")
 }
 
@@ -290,7 +367,7 @@ func onTool(ws *core.Workspace, ev *agent.Event) string {
 	if editing {
 		extra, reason = render.DevFooter(freshHits[0].Where), "你要改的代码"
 	}
-	return render.Hint(items, reason, fresh.LoadStatus(ws).Entries, ws.Settings.Route.HintLimit, extra)
+	return withLag(render.Hint(items, reason, fresh.LoadStatus(ws).Entries, ws.Settings.Route.HintLimit, extra), lagNote(ws, items))
 }
 
 // distilling 表示当前是沉淀调用的模型会话，它的结束不算新内容。

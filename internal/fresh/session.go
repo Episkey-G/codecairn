@@ -172,6 +172,7 @@ func SessionCheck(ws *core.Workspace, store *core.Store, cwd string, minutes int
 	}
 	sort.Strings(res.Fetched)
 	RecordFetches(ws, newly, now)
+	RecordLag(ws, res.Repos, now)
 	res.Entries = len(results)
 	if len(results) == 0 {
 		res.Reason = "这些仓库上没有锚定的条目"
