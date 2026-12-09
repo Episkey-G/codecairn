@@ -158,7 +158,7 @@ func mustEntries(t *testing.T, s *core.Store) []*core.Entry {
 
 // 元素里有逗号、方括号时流式列表也要能读回原样
 func TestFlowListRoundTrip(t *testing.T) {
-	xs := []string{"签名校验", "cd 发完了，接口还报 Permission error [Channel]，怎么回事？", "a, b", "{x}", "RetCode: 170", "plain"}
+	xs := []string{"签名校验", "cd 发完了，接口还报 Permission error [Channel]，怎么回事？", "a, b", "{x}", "RetCode: 170", "plain", "api/history?n=", "#23", "a #23", "? x", "x?", "-1", "true"}
 	var got struct{ L []string }
 	if err := yaml.Unmarshal([]byte("l: "+FlowList(xs)), &got); err != nil {
 		t.Fatalf("%v: %s", err, FlowList(xs))

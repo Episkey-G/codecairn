@@ -20,6 +20,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/install"
 	"github.com/Episkey-G/codecairn/internal/ledger"
+	"gopkg.in/yaml.v3"
 )
 
 // Move 是一次改名。New 和 Old 相同时只改短名。
@@ -334,7 +335,7 @@ func contains(xs []string, s string) bool {
 	return false
 }
 
-var plainScalar = regexp.MustCompile(`^[^\s:#\[\]{},&*!|>'"%@` + "`" + `-][^:#]*$`)
+var plainScalar = regexp.MustCompile(`^[^\s:#?\[\]{},&*!|>'"%@` + "`" + `-][^:#]*$`)
 
 // yamlScalar 在需要时给字符串加引号。
 func yamlScalar(s string) string {
@@ -389,6 +390,12 @@ func FlowList(xs []string) string {
 			continue
 		}
 		q[i] = yamlScalar(x)
+		// 流式列表比块里更挑剔（? 和 # 这类在这里会写坏整段 frontmatter）：读回来不一样就加引号
+		var back []string
+		if yaml.Unmarshal([]byte("["+q[i]+"]"), &back) != nil || len(back) != 1 || back[0] != x {
+			b, _ := json.Marshal(x)
+			q[i] = string(b)
+		}
 	}
 	return "[" + strings.Join(q, ", ") + "]"
 }
