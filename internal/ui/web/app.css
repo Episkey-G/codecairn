@@ -146,6 +146,7 @@ h4 .cnt{margin-left:0}
 .log tr:last-child td{border-bottom:0}
 .log tbody tr{cursor:pointer}.log tbody tr:hover td{background:var(--hover)}
 .log tr.ex td{background:var(--side);cursor:default}
+.log tr.hl td{background:var(--accbg)}
 .log .t{white-space:nowrap;color:var(--mute);font-variant-numeric:tabular-nums}
 .log .qq{max-width:360px}
 .sc{display:inline-flex;gap:4px;align-items:center;font-family:ui-monospace,Menlo,monospace;font-size:12px;background:var(--hover);border-radius:5px;padding:0 6px;margin:0 4px 3px 0;white-space:nowrap}

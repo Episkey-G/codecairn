@@ -16,9 +16,7 @@ description: codecairn 自己的工程知识：hook 热路径的约束、Go 里�
 
 ## 现象索引
 
-| 看到这些 | 先读 |
-|---|---|
-| hook 出错时用户的提问被拦下；hook 每次调用变慢 | [cc-hook-hot-path](references/cc-hook-hot-path.md) |
+贴了报错或告警原文、上下文里却没有知识包提示时，读 [SYMPTOMS.md](SYMPTOMS.md) 按现象找条目（1 条有现象）。
 
 ## 怎么改
 

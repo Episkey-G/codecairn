@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/effect"
 	"github.com/Episkey-G/codecairn/internal/feedback"
 	"github.com/Episkey-G/codecairn/internal/gaps"
 	"github.com/Episkey-G/codecairn/internal/inbox"
@@ -103,6 +104,16 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	since := now.AddDate(0, 0, -days)
 	writeJSON(w, buildUsage(ws, es, now, since, days, loc))
+}
+
+// effect：知识库帮了多少。读本机的会话记录，第一次几秒，之后按文件修改时间缓存。
+func (s *Server) effect(w http.ResponseWriter, r *http.Request) {
+	ws, _, err := s.open(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, effect.Build(ws, time.Now(), windowDays(r), locOf(r)))
 }
 
 func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days int, loc *time.Location) map[string]any {
