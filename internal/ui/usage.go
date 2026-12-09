@@ -29,6 +29,7 @@ type usageEntry struct {
 	Hinted   int            `json:"hinted"`   // 被提示过的会话
 	Followed int            `json:"followed"` // 提示后真的打开了
 	Organic  int            `json:"organic"`  // 没被提示、Agent 自己打开（路由漏了）
+	Catalog  int            `json:"catalog"`  // 没按字面提示，Agent 从给的条目目录里挑中打开
 	Opened   int            `json:"opened"`   // 打开过的会话
 	Last     string         `json:"last"`     // 最近一次被提示或打开（整份日志里）
 	Problems map[string]int `json:"problems"` // 使用反馈的类型 → 次数（窗口内）
@@ -42,6 +43,7 @@ type usagePack struct {
 	Hinted   int    `json:"hinted"`
 	Followed int    `json:"followed"`
 	Organic  int    `json:"organic"`
+	Catalog  int    `json:"catalog"`
 	Problems int    `json:"problems"`
 }
 
@@ -49,6 +51,7 @@ type usageDay struct {
 	Day      string `json:"day"`
 	Prompts  int    `json:"prompts"`
 	Hit      int    `json:"hit"`
+	Seen     int    `json:"seen"` // 匹配到的条目本会话已经提示过，没再重复提示
 	Opens    int    `json:"opens"`
 	Problems int    `json:"problems"`
 }
@@ -159,6 +162,9 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 			continue
 		}
 		evs = append(evs, report.Event{Time: rec.T.UTC().Format(time.RFC3339), Kind: rec.Event, SessionID: rec.SessionID, IDs: rec.IDs})
+		if len(rec.CatalogIDs) > 0 {
+			evs = append(evs, report.Event{Time: rec.T.UTC().Format(time.RFC3339), Kind: "catalog", SessionID: rec.SessionID, IDs: rec.CatalogIDs})
+		}
 		if rec.SessionID != "" {
 			sessions[rec.SessionID] = true
 		}
@@ -166,10 +172,17 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 		switch rec.Event {
 		case "prompt":
 			tot["prompts"]++
-			if len(rec.IDs) > 0 {
+			seen := len(rec.IDs) == 0 && rec.Skipped > 0
+			switch {
+			case len(rec.IDs) > 0:
 				tot["prompts_hit"]++
-			} else if rec.Miss {
+			case seen:
+				tot["prompts_seen"]++
+			case rec.Miss:
 				tot["prompts_miss"]++
+			}
+			if len(rec.Catalog) > 0 {
+				tot["prompts_catalog"]++
 			}
 			if rec.Q != "" {
 				tot["prompts_logged"]++
@@ -178,6 +191,8 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 				d.Prompts++
 				if len(rec.IDs) > 0 {
 					d.Hit++
+				} else if seen {
+					d.Seen++
 				}
 			}
 		case "tool":
@@ -193,11 +208,12 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 	}
 	for _, st := range report.Stats(evs) {
 		if u := byID[st.ID]; u != nil {
-			u.Hinted, u.Followed, u.Organic = st.Hinted, st.Followed, st.Organic
+			u.Hinted, u.Followed, u.Organic, u.Catalog = st.Hinted, st.Followed, st.Organic, st.Catalog
 		}
 		tot["hinted"] += st.Hinted
 		tot["followed"] += st.Followed
 		tot["organic"] += st.Organic
+		tot["catalog"] += st.Catalog
 	}
 	// 打开过的会话数（不管提示没提示）
 	type sk struct{ sid, id string }
@@ -352,6 +368,7 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 		p.Hinted += u.Hinted
 		p.Followed += u.Followed
 		p.Organic += u.Organic
+		p.Catalog += u.Catalog
 		for _, n := range u.Problems {
 			p.Problems += n
 		}

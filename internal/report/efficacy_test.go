@@ -16,7 +16,7 @@ func TestStatsFollowedOrganicAndNoisy(t *testing.T) {
 		{"2026-12-03T01:06:00Z", "tool", "s4", []string{"b"}},
 	}
 	got := Stats(ev)
-	want := []EntryStats{{"a", 2, 1, 1}, {"b", 2, 0, 0}, {"c", 0, 0, 1}}
+	want := []EntryStats{{"a", 2, 1, 1, 0}, {"b", 2, 0, 0, 0}, {"c", 0, 0, 1, 0}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v", got)
 	}
@@ -28,6 +28,18 @@ func TestStatsFollowedOrganicAndNoisy(t *testing.T) {
 	}
 	if !strings.Contains(Efficacy(ev[:1], 5, "")[0], "还没有") {
 		t.Error("no opens yet")
+	}
+}
+
+func TestStatsCatalogPickIsNotOrganic(t *testing.T) {
+	ev := []Event{
+		{"2026-12-03T01:00:00Z", "catalog", "s1", []string{"a", "b"}}, // 没命中，给了列着 a、b 的目录
+		{"2026-12-03T01:01:00Z", "open", "s1", []string{"a"}},         // 从目录挑中 a：目录起作用了
+		{"2026-12-03T01:00:00Z", "open", "s2", []string{"a"}},         // s2 没给目录：路由漏了
+	}
+	want := []EntryStats{{"a", 0, 0, 1, 1}}
+	if got := Stats(ev); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v", got)
 	}
 }
 

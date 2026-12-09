@@ -420,13 +420,34 @@ func DistillAsker(ws *core.Workspace, store *core.Store) Asker {
 }
 
 // Recent 是 since（UTC 时间戳字符串）之后的记录，新的在前。
+//
+// 按现在的口径重新筛一遍以前记下的：路由日志里已经不算的“该用没用”“用错条目”（比如本会话早就提示过、
+// Agent 从目录里挑中的），以及维护会话（在知识库目录里改条目）里的复核结果，都不再列出。
 func Recent(ws *core.Workspace, since string) []Record {
 	all := Load(ws)
+	recs := gaps.Load(ws)
+	cases, sessions := map[string]bool{}, map[string]bool{}
+	for _, c := range gaps.Cases(recs, time.Time{}) {
+		cases[c.Key()] = true
+	}
+	for _, r := range recs {
+		sessions[r.SessionID] = true
+	}
 	var out []Record
 	for i := len(all) - 1; i >= 0; i-- {
-		if all[i].Time >= since {
-			out = append(out, all[i])
+		r := all[i]
+		if r.Time < since {
+			continue
 		}
+		switch {
+		case r.Type == "missed" || r.Type == "wrong":
+			if !cases[r.Key] {
+				continue
+			}
+		case r.SessionID != "" && !sessions[r.SessionID]:
+			continue
+		}
+		out = append(out, r)
 	}
 	return out
 }

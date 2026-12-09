@@ -34,15 +34,55 @@ type Rec struct {
 	IDs       []string  `json:"ids"`
 	Miss      bool      `json:"miss"`
 	Q         string    `json:"q"`
+	Tool      string    `json:"tool"`
+	Catalog   []string  `json:"catalog"`      // 没命中时给了哪些包的条目目录
+	Skipped   int       `json:"skipped_seen"` // 命中了、但本会话已经提示过的条目数
 	T         time.Time `json:"-"`
+	// CatalogIDs 是 Catalog 里各包的条目（Load 时展开）：Agent 从目录里挑中的不算路由漏了
+	CatalogIDs []string `json:"-"`
 }
+
+// writeTools 是改写文件的工具：Agent 改条目是在写知识，不是在用知识，不算“打开”。
+var writeTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true, "apply_patch": true}
 
 const stamp = "2006-01-02T15:04:05Z"
 
 // Load 读路由日志，条目 id 按别名换成现在的 id（改过名的条目统计不断）。
+//
+// 不算知识使用的记录在这里去掉，所有统计（知识使用、该用没用、tune、会话复核）口径一致：
+//   - 维护会话：会话在知识库目录里开（改条目、调 codecairn 本身），打开条目是在改它、不是在用它；
+//   - 用 Edit / Write 改条目文件：Agent 在写知识，不算“打开”。
 func Load(ws *core.Workspace) []Rec {
 	all, _ := (&core.Store{WS: ws}).Entries("", false)
 	resolve := core.Resolve(all)
+	byPack := map[string][]string{}
+	for _, e := range all {
+		byPack[e.Pack] = append(byPack[e.Pack], e.ID)
+	}
+	root := ""
+	if ws.Root != "" {
+		root = core.RealPath(ws.Root)
+	}
+	under := func(p, dir string) bool {
+		dir = strings.TrimRight(dir, "/")
+		return dir != "" && (p == dir || strings.HasPrefix(p, dir+"/"))
+	}
+	realCwd := map[string]string{}
+	inKB := func(cwd string) bool {
+		if root == "" || cwd == "" {
+			return false
+		}
+		if under(cwd, root) || under(cwd, ws.Root) {
+			return true
+		}
+		rc, ok := realCwd[cwd]
+		if !ok {
+			rc = core.RealPath(cwd)
+			realCwd[cwd] = rc
+		}
+		return under(rc, root)
+	}
+	maint := map[string]bool{}
 	var out []Rec
 	eachLine(ws.State("route-log.jsonl"), func(b []byte) {
 		var r Rec
@@ -54,11 +94,32 @@ func Load(ws *core.Workspace) []Rec {
 			return
 		}
 		r.T = t
+		if inKB(r.Cwd) {
+			if r.SessionID != "" {
+				maint[r.SessionID] = true
+			}
+			return
+		}
+		if r.Event == "open" && writeTools[r.Tool] {
+			return
+		}
 		for i, id := range r.IDs {
 			r.IDs[i] = resolve(id)
 		}
+		for _, p := range r.Catalog {
+			r.CatalogIDs = append(r.CatalogIDs, byPack[p]...)
+		}
 		out = append(out, r)
 	})
+	if len(maint) > 0 {
+		kept := out[:0]
+		for _, r := range out {
+			if !maint[r.SessionID] {
+				kept = append(kept, r)
+			}
+		}
+		out = kept
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].T.Before(out[j].T) })
 	return out
 }
@@ -433,6 +494,9 @@ var complaintRe = regexp.MustCompile(`(?i)(知识库|知识包|\bkb\b|codecairn)
 func Cases(recs []Rec, since time.Time) []Case {
 	var out []Case
 	after := AfterPrompt(recs)
+	// 提问之前，本会话已经提示过或打开过的条目（Agent 上下文里已经有了），和给过的目录里的条目：
+	// 之后打开它们不算路由漏了 / 提示错了。
+	hinted, opened, listed := knownBefore(recs)
 	next := map[int]int{} // 提问下标 → 同一会话下一条提问的下标
 	last := map[string]int{}
 	for i, r := range recs {
@@ -469,15 +533,29 @@ func Cases(recs []Rec, since time.Time) []Case {
 			continue
 		}
 		base := Case{SessionID: r.SessionID, Q: r.Q, Time: r.T.UTC().Format("2006-01-02T15:04:05Z")}
+		known := func(id string, viaCatalog bool) bool {
+			return hinted[i][id] || opened[i][id] || (viaCatalog && listed[i][id])
+		}
 		if len(r.IDs) == 0 && r.Miss {
 			c := base
 			c.Type = "missed"
-			if len(a.Opened) > 0 {
-				c.Entry, c.How = a.Opened[0], "open"
-			} else {
-				c.Entry, c.How = a.Tooled[0], "code"
+			for _, id := range a.Opened {
+				if !known(id, true) {
+					c.Entry, c.How = id, "open"
+					break
+				}
 			}
-			out = append(out, c)
+			if c.Entry == "" {
+				for _, id := range a.Tooled {
+					if !known(id, false) && !contains(a.Opened, id) {
+						c.Entry, c.How = id, "code"
+						break
+					}
+				}
+			}
+			if c.Entry != "" {
+				out = append(out, c)
+			}
 			continue
 		}
 		if len(r.IDs) == 0 || len(a.Opened) == 0 {
@@ -491,7 +569,7 @@ func Cases(recs []Rec, since time.Time) []Case {
 			continue
 		}
 		for _, id := range a.Opened {
-			if !contains(r.IDs, id) {
+			if !contains(r.IDs, id) && !known(id, true) {
 				c := base
 				c.Type, c.Entry, c.How, c.Hinted = "wrong", id, "open", r.IDs
 				out = append(out, c)
@@ -501,4 +579,47 @@ func Cases(recs []Rec, since time.Time) []Case {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Time < out[j].Time })
 	return out
+}
+
+// knownBefore 按日志下标给出每条提问时（含这条提问本身给的提示和目录），本会话里已经提示过、打开过的条目，
+// 以及给过的条目目录里的条目。
+func knownBefore(recs []Rec) (hinted, opened, listed map[int]map[string]bool) {
+	hinted, opened, listed = map[int]map[string]bool{}, map[int]map[string]bool{}, map[int]map[string]bool{}
+	h, o, l := map[string]map[string]bool{}, map[string]map[string]bool{}, map[string]map[string]bool{}
+	add := func(m map[string]map[string]bool, sid string, ids []string) {
+		if m[sid] == nil {
+			m[sid] = map[string]bool{}
+		}
+		for _, id := range ids {
+			m[sid][id] = true
+		}
+	}
+	snap := func(m map[string]bool) map[string]bool {
+		out := make(map[string]bool, len(m))
+		for k := range m {
+			out[k] = true
+		}
+		return out
+	}
+	for i, r := range recs {
+		if r.SessionID == "" {
+			continue
+		}
+		switch r.Event {
+		case "prompt":
+			if r.Q != "" {
+				hinted[i], opened[i] = snap(h[r.SessionID]), snap(o[r.SessionID])
+			}
+			add(h, r.SessionID, r.IDs)
+			add(l, r.SessionID, r.CatalogIDs)
+			if r.Q != "" {
+				listed[i] = snap(l[r.SessionID])
+			}
+		case "tool":
+			add(h, r.SessionID, r.IDs)
+		case "open":
+			add(o, r.SessionID, r.IDs)
+		}
+	}
+	return hinted, opened, listed
 }

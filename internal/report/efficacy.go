@@ -18,6 +18,8 @@ type Event struct {
 type EntryStats struct {
 	ID                        string
 	Hinted, Followed, Organic int
+	// Catalog 是没按字面提示、但给过的条目目录里有它，Agent 从目录里挑中打开的（目录起作用了，不算路由漏了）
+	Catalog int
 }
 
 // Stats 算每条条目的提示效果：
@@ -25,9 +27,10 @@ type EntryStats struct {
 //	Hinted   这个会话里被提示过
 //	Followed 提示之后，同一会话里打开了这条条目（提示有用）
 //	Organic  没被提示、Agent 自己打开了（路由漏掉的，该补触发词）
+//	Catalog  没被提示，但打开之前给过列着它的条目目录（Kind 为 catalog 的事件）
 func Stats(events []Event) []EntryStats {
 	type key struct{ sid, id string }
-	firstHint, opens := map[key]string{}, map[key][]string{}
+	firstHint, opens, listed := map[key]string{}, map[key][]string{}, map[key]string{}
 	for _, e := range events {
 		if e.SessionID == "" {
 			continue
@@ -41,6 +44,10 @@ func Stats(events []Event) []EntryStats {
 				}
 			case "open":
 				opens[k] = append(opens[k], e.Time)
+			case "catalog":
+				if t, ok := listed[k]; !ok || e.Time < t {
+					listed[k] = e.Time
+				}
 			}
 		}
 	}
@@ -72,7 +79,18 @@ func Stats(events []Event) []EntryStats {
 				}
 			}
 		}
-		if organic {
+		if !organic {
+			continue
+		}
+		first := os[0]
+		for _, o := range os {
+			if o < first {
+				first = o
+			}
+		}
+		if t, ok := listed[k]; ok && t <= first {
+			get(k.id).Catalog++
+		} else {
 			get(k.id).Organic++
 		}
 	}

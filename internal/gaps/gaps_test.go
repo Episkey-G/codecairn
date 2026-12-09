@@ -217,3 +217,39 @@ func TestCasesUserComplaint(t *testing.T) {
 		t.Fatalf("h: %+v", got)
 	}
 }
+
+// 本会话已经提示过 / 打开过、或给过的目录里有的条目，之后再打开不算该用没用。
+func TestCasesSkipKnownInSession(t *testing.T) {
+	ws, _ := kb(t)
+	logLines(t, ws, "route-log.jsonl",
+		// a：先命中提示了 sig，后面一句没命中、Agent 又打开 sig：上下文里早就有了
+		map[string]any{"time": at(5 * time.Hour), "event": "prompt", "session_id": "a", "ids": []string{"sig"}, "q": "网关签名校验怎么做"},
+		map[string]any{"time": at(4 * time.Hour), "event": "prompt", "session_id": "a", "ids": []string{}, "miss": true, "q": "那这个报错是哪里来的"},
+		map[string]any{"time": at(4*time.Hour - time.Minute), "event": "open", "session_id": "a", "ids": []string{"sig"}},
+		// b：没命中但给了 demo 包的目录，Agent 从目录挑中 sig：目录起作用了
+		map[string]any{"time": at(3 * time.Hour), "event": "prompt", "session_id": "b", "ids": []string{}, "miss": true, "catalog": []string{"demo"}, "q": "这个报错是哪里来的"},
+		map[string]any{"time": at(3*time.Hour - time.Minute), "event": "open", "session_id": "b", "ids": []string{"sig"}},
+		// c：没提示、没目录，Agent 自己翻到：才是该用没用
+		map[string]any{"time": at(2 * time.Hour), "event": "prompt", "session_id": "c", "ids": []string{}, "miss": true, "q": "这个报错是哪里来的"},
+		map[string]any{"time": at(2*time.Hour - time.Minute), "event": "open", "session_id": "c", "ids": []string{"sig"}},
+	)
+	cs := gaps.Cases(gaps.Load(ws), time.Time{})
+	if len(cs) != 1 || cs[0].SessionID != "c" || cs[0].Type != "missed" {
+		t.Fatalf("got %+v", cs)
+	}
+}
+
+// 在知识库目录里开的会话（改条目、调 codecairn）和用 Edit 改条目都不算使用。
+func TestLoadDropsMaintenance(t *testing.T) {
+	ws, _ := kb(t)
+	logLines(t, ws, "route-log.jsonl",
+		map[string]any{"time": at(3 * time.Hour), "event": "prompt", "session_id": "m", "cwd": ws.Root, "ids": []string{}, "miss": true, "q": "把这条条目拆开"},
+		map[string]any{"time": at(3*time.Hour - time.Minute), "event": "open", "session_id": "m", "cwd": ws.Root + "/packs", "ids": []string{"sig"}, "tool": "Read"},
+		map[string]any{"time": at(2 * time.Hour), "event": "prompt", "session_id": "w", "cwd": "/code/app", "ids": []string{}, "miss": true, "q": "顺手把知识库补一下"},
+		map[string]any{"time": at(2*time.Hour - time.Minute), "event": "open", "session_id": "w", "cwd": "/code/app", "ids": []string{"sig"}, "tool": "Edit"},
+	)
+	recs := gaps.Load(ws)
+	if len(recs) != 1 || recs[0].SessionID != "w" || recs[0].Event != "prompt" {
+		t.Fatalf("got %+v", recs)
+	}
+}
