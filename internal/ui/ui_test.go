@@ -125,11 +125,15 @@ func TestAPIOnExampleKB(t *testing.T) {
 	if len(obs.Route) != 1 || len(obs.Runs) != 1 || obs.Runs[0].Items != 3 {
 		t.Fatalf("obs = %+v", obs)
 	}
-	var lint []map[string]string
+	var lint []map[string]any
 	get(t, h, "/api/lint", &lint)
 	kinds := map[string]bool{}
 	for _, l := range lint {
-		kinds[l["kind"]] = true
+		kinds[l["kind"].(string)] = true
+		// 冲突要人看（没有 state），从没用过只是建议
+		if st, _ := l["state"].(string); (l["kind"] == "conflict" && st != "") || (l["kind"] == "unused" && st != "tip") {
+			t.Fatalf("lint state %v", l)
+		}
 	}
 	if !kinds["conflict"] || !kinds["unused"] {
 		t.Fatalf("lint = %v", lint)

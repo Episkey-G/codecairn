@@ -345,13 +345,19 @@ func Status(ws *core.Workspace, r Record, route *index.Route, triage map[string]
 			return "没有能写进条目的说法", "logged"
 		}
 		if acts := triage[r.Card]; len(acts) > 0 {
-			state := "pending"
+			// 分诊做了决定就算处理完：写进条目的是 fixed；搁置、过期、重复这类判断为不用写的是 logged；
+			// 只有交给人（或认不出的动作）还等着人看，算 pending。
+			state, open := "logged", false
 			for _, a := range acts {
-				for _, w := range []string{"已并入", "已替换原句", "标注有出入", "新建", "归档"} {
-					if strings.Contains(a, w) {
-						state = "fixed"
-					}
+				switch {
+				case containsAny(a, "已并入", "已替换原句", "标注有出入", "新建", "归档"):
+					state = "fixed"
+				case !containsAny(a, "搁置", "过期", "重复"):
+					open = true
 				}
+			}
+			if open && state != "fixed" {
+				state = "pending"
 			}
 			return "分诊：" + strings.Join(acts, "、"), state
 		}
@@ -363,6 +369,15 @@ func Status(ws *core.Workspace, r Record, route *index.Route, triage map[string]
 		return "只记录：被提示或打开了但用不上", "logged"
 	}
 	return "", "logged"
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, w := range subs {
+		if strings.Contains(s, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // TriageByCard 读 triage-log：候选卡 → 各条的处理（中文）。

@@ -328,6 +328,9 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 		Title    string `json:"title"`
 		Detail   string `json:"detail"`
 		Decision string `json:"decision,omitempty"` // 观察档的决定编号：页面上可以标同意或不同意
+		// 处理到哪了：空 = 要人看；done = AI 已经处理完（写进条目、已修好、搁置或只记录）；
+		// auto = AI 会在每日巡检里接着处理（补触发词、分诊）；tip = 可选的整理建议。页面默认只列空的，侧栏也只数空的
+		State string `json:"state,omitempty"`
 	}
 	out := []finding{}
 	mkFinding := func(kind, id, title, detail string) finding {
@@ -387,10 +390,17 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 	tri := feedback.TriageByCard(ws)
 	nfb := 0
 	for _, r := range feedback.Recent(ws, time.Now().AddDate(0, 0, -30).UTC().Format("2006-01-02T15:04:05Z")) {
-		if r.Type == "ok" || nfb >= 60 {
+		if r.Type == "ok" {
 			continue
 		}
-		nfb++
+		text, state := feedback.Status(ws, r, route, tri)
+		// 处理完的最多列 60 条（默认也不显示）；还没处理的全部列出
+		if state != "pending" {
+			if nfb >= 60 {
+				continue
+			}
+			nfb++
+		}
 		t := title[r.Entry]
 		if t == "" {
 			t = r.Entry
@@ -414,8 +424,14 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 				detail += "：" + strings.Join(r.Claims, "；")
 			}
 		}
-		detail += "。→ " + feedback.Outcome(ws, r, route, tri)
-		out = append(out, mkFinding("fb-"+r.Type, r.Entry, t, detail))
+		f := mkFinding("fb-"+r.Type, r.Entry, t, detail+"。→ "+text)
+		switch {
+		case state != "pending":
+			f.State = "done"
+		case !strings.Contains(text, "交给人"):
+			f.State = "auto"
+		}
+		out = append(out, f)
 	}
 	for _, x := range gr.Recur {
 		out = append(out, mkFinding("recur", x.ID, title[x.ID],
@@ -466,8 +482,18 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	for i := range out {
+		if out[i].State == "" {
+			out[i].State = lintState[out[i].Kind]
+		}
+	}
 	writeJSON(w, out)
 }
+
+// lintState 是不看具体内容就能定下的处理状态：路由漏了由每日巡检补触发词（auto），
+// 缺互链、命名、从没用过这类是可选的整理建议（tip）。其余的要人看。
+var lintState = map[string]string{"missed": "auto",
+	"unlinked": "tip", "overlap": "tip", "naming": "tip", "structure": "tip", "no-triggers": "tip", "unused": "tip"}
 
 // stamp 是知识库里会变的东西的最新修改时间：条目、候选卡、提议、state 下的文件。
 func stamp(ws *core.Workspace) int64 {

@@ -219,6 +219,7 @@ h4 .cnt{margin-left:0}
 .lint{display:flex;gap:12px;padding:12px 16px;border-top:1px solid var(--line);align-items:flex-start;cursor:pointer}
 .lint:first-of-type{border-top:0}.lint:hover{background:var(--hover)}
 .lint b{font-weight:500;display:block}.lint .m{color:var(--mute);font-size:12.5px}
+.lint.done{opacity:.55}
 .ro{font-size:12px;color:var(--mute);display:flex;gap:6px;align-items:center}
 .logo{flex:none}.ws>div:last-child{min-width:0;flex:1}.ws small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
 .nav .cnt:empty{display:none}@media(max-width:760px){.nav a{flex:none;gap:6px}.nav a .cnt{margin-left:2px}}

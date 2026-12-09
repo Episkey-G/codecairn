@@ -20,7 +20,7 @@ async function loadHist(key) {
   catch (e) { HIST[key] = {error: e.message, commits: []}; }
   render();
 }
-const S = {view:"overview", ws:"", data:{}, sel:{entries:"", inbox:""}, det:false, filter:"all", pack:"", mode:"list", dtab:"body", obs:"sum", rf:"all", ri:-1, ud:"30", uf:"used", pf:"all", pe:""};
+const S = {view:"overview", ws:"", data:{}, sel:{entries:"", inbox:""}, det:false, filter:"all", pack:"", mode:"list", dtab:"body", obs:"sum", rf:"all", ri:-1, ud:"30", uf:"used", pf:"all", pe:"", lf:"open"};
 try { S.ws = localStorage.getItem("cc.ws") || ""; } catch (e) {}
 // 写操作的令牌只在终端打开的那个地址里（?t=…）。拿到后存进本标签页，并从地址栏去掉。
 let TOKEN = "";
@@ -82,7 +82,7 @@ function side() {
   $("wsMenu").innerHTML = wsl.map(w => `<a data-ws="${esc(w.name)}" class="${w === cur ? "on" : ""}">${esc(w.name)}<small>${esc(w.root)}${wsScope(w)}</small></a>`).join("") || "<a>只有一个知识库</a>";
   const need = es.filter(e => e.fresh === "CHANGED" || e.fresh === "GONE").length;
   // 待核实只在还有要人看的候选时出现（triage.conflicts: human 之类关掉了自动处理时）
-  const items2 = [["overview","home","分类",0], ...(items.length ? [["inbox","inbox","待核实",items.length]] : []),["entries","book","知识",need],["changes","git","修改记录",0],["lint","alert","体检",lint.length],["obs","pulse","可观测性",0],["models","cpu","模型",missingUsed().length]];
+  const items2 = [["overview","home","分类",0], ...(items.length ? [["inbox","inbox","待核实",items.length]] : []),["entries","book","知识",need],["changes","git","修改记录",0],["lint","alert","体检",lint.filter(x => !x.state).length],["obs","pulse","可观测性",0],["models","cpu","模型",missingUsed().length]];
   $("nav").innerHTML = items2.map(x => `<a href="#${x[0]}" class="${S.view === x[0] ? "on" : ""}">${ic(x[1])}${x[2]}<span class="cnt ${x[3] ? "hot" : ""}">${x[3] || ""}</span></a>`).join("");
   const packs = {}; es.forEach(e => packs[e.pack] = (packs[e.pack] || 0) + 1);
   $("packs").innerHTML = Object.keys(packs).sort().map(p => `<div class="pack ${S.view === "entries" && S.pack === p ? "on" : ""}" data-pack="${esc(p)}"><span class="sq" style="background:${pcol(p)}"></span>${esc(p)}<span class="cnt">${packs[p]}</span></div>`).join("") + `<div class="pack" data-pack=""><span class="sq" style="background:var(--line2)"></span>全部<span class="cnt">${es.length}</span></div>`;
@@ -279,12 +279,19 @@ function candDetail(c) {
 
 // ---------- 体检 ----------
 const LK = {observe:["c-acc","等你判断"], "fb-incorrect":["c-bad","条目说错"], "fb-incomplete":["c-warn","条目不全"], "fb-wrong":["c-warn","用错条目"], "fb-missed":["c-warn","该用没用"], "fb-irrelevant":["","打开了用不上"], stale:["c-bad","需复核"], conflict:["c-bad","冲突"], "structure-error":["c-bad","结构错误"], gap:["c-warn","知识缺口"], recur:["c-warn","反复出现"], topic:["c-acc","新主题"], missed:["c-warn","路由漏了"], blocked:["c-acc","范围外命中"], overlap:["","可能重复或冲突"], unlinked:["","缺互链"], draft:["c-warn","草稿"], "no-triggers":["","缺触发词"], naming:["","命名"], structure:["","结构提醒"], unused:["","没用过"]};
+const LS = {done:["c-ok","AI 已处理"], auto:["c-acc","AI 处理中"], tip:["","可选建议"]};
 function lint() {
-  const L = S.data.lint, order = Object.keys(LK);
-  top("体检", `· ${L.length} 项`);
+  const all = S.data.lint, open = all.filter(x => !x.state), order = Object.keys(LK);
+  const n = st => all.filter(x => x.state === st).length, nd = n("done"), na = n("auto"), nt = n("tip");
+  const L = S.lf === "all" ? all : open;
+  top("体检", `· ${open.length} 项要处理`);
   const g = order.map(k => [k, L.filter(x => x.kind === k)]).filter(x => x[1].length);
-  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${L.length ? `${L.length} 个地方值得看一眼` : "知识库很健康"}</h1><p>最近 30 天知识库没用好的地方（该用没用、用错条目、条目说错或不全），每条后面写着 AI 已经怎么处理；下面是不调模型的检查：过期、冲突、知识缺口、反复出现的问题、被作用域拦下、缺触发词、从没用过。</p></div></div>
-  ${g.map(([k, xs]) => `<div class="card" style="margin-top:18px"><h3><span><span class="chip ${LK[k][0]}">${LK[k][1]}</span></span><span class="cnt">${xs.length}</span></h3>${xs.map(x => `<div class="lint" ${S.data.es.find(e => e.id === x.id) ? `data-goto="${esc(x.id)}"` : ""}><div style="flex:1"><b>${esc(x.title)}</b><div class="m">${esc(x.detail)}</div></div>${x.decision ? (S.rw ? `${abtn("同意", "check", "decide-agree", {id: x.decision})}${abtn("不同意", "", "decide-disagree", {id: x.decision})}` : `<code class="ro">codecairn decisions agree ${esc(x.decision)}</code>`) : `<code class="ro">${esc(x.id)}</code>`}</div>`).join("")}</div>`).join("")}</div>`;
+  const sw = open.length < all.length ? seg("lf", [["open", `要处理 ${open.length}`], ["all", `全部 ${all.length}`]], S.lf) : "";
+  const rest = [nd && `${nd} 条 AI 已经处理完（写进条目、已修好、搁置或只记录）`, na && `${na} 条 AI 会在每日巡检里接着处理（补触发词、分诊）`, nt && `${nt} 条是可选的整理建议（缺互链、命名、从没用过等）`].filter(Boolean);
+  const note = rest.length ? `另外 ${rest.join("，")}${S.lf === "all" ? "，现在一起列出，标着状态。" : "，默认不列出，右边切到“全部”能看到。"}` : "";
+  const ch = x => x.state ? `<span class="chip ${LS[x.state][0]}" style="margin-right:6px">${LS[x.state][1]}</span>` : "";
+  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${open.length ? `${open.length} 个地方要你看一眼` : "没有要你处理的"}</h1><p>最近 30 天知识库没用好、AI 处理不了的地方，以及不调模型的检查里要人判断的：过期、冲突、知识缺口、反复出现的问题、被作用域拦下。${note}</p></div>${sw}</div>
+  ${g.map(([k, xs]) => `<div class="card" style="margin-top:18px"><h3><span><span class="chip ${LK[k][0]}">${LK[k][1]}</span></span><span class="cnt">${xs.length}</span></h3>${xs.map(x => `<div class="lint${x.state === "done" ? " done" : ""}" ${S.data.es.find(e => e.id === x.id) ? `data-goto="${esc(x.id)}"` : ""}><div style="flex:1"><b>${ch(x)}${esc(x.title)}</b><div class="m">${esc(x.detail)}</div></div>${x.decision ? (S.rw ? `${abtn("同意", "check", "decide-agree", {id: x.decision})}${abtn("不同意", "", "decide-disagree", {id: x.decision})}` : `<code class="ro">codecairn decisions agree ${esc(x.decision)}</code>`) : `<code class="ro">${esc(x.id)}</code>`}</div>`).join("")}</div>`).join("")}</div>`;
 }
 
 // ---------- 可观测性 ----------
@@ -544,7 +551,7 @@ document.addEventListener("click", ev => {
   if (t.closest("[data-back]")) { S.det = false; render(); return; }
   const hi = t.closest("[data-hist]"); if (hi) { openEntry(hi.dataset.hist, "hist"); return; }
   const up = t.closest("[data-uprob]"); if (up) { S.pe = up.dataset.uprob; S.pf = "all"; S.obs = "prob"; location.hash = "obs"; render(); V.querySelector(".ftr")?.scrollIntoView({block: "start"}); return; }
-  for (const k of ["mode", "f", "dtab", "obs", "rf", "cw", "ud", "uf", "pf", "pe"]) { const b = t.closest(`[data-${k}]`); if (b) { S[k === "f" ? "filter" : k] = b.dataset[k]; if (k === "rf") S.ri = -1; render(); return; } }
+  for (const k of ["mode", "f", "dtab", "obs", "rf", "cw", "ud", "uf", "pf", "pe", "lf"]) { const b = t.closest(`[data-${k}]`); if (b) { S[k === "f" ? "filter" : k] = b.dataset[k]; if (k === "rf") S.ri = -1; render(); return; } }
   const ri = t.closest("[data-ri]"); if (ri) { S.ri = S.ri === +ri.dataset.ri ? -1 : +ri.dataset.ri; render(); return; }
   const pv = t.closest("[data-prov]"); if (pv) { S.prov = pv.dataset.prov; render(); return; }
   const p = t.closest("[data-pack]"); if (p) { S.pack = p.dataset.pack; location.hash = "entries"; render(); return; }

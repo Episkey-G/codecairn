@@ -122,6 +122,16 @@ func TestRunWritesCardForIncorrectEntry(t *testing.T) {
 		t.Fatalf("outcome triaged: %s", out)
 	}
 
+	// 分诊做了决定就算处理完，只有交给人还算 pending
+	for acts, want := range map[string]string{"已并入 384ddf30": "fixed", "搁置": "logged", "搁置、过期": "logged", "交给人": "pending", "搁置、交给人": "pending", "已并入 1234abcd、交给人": "fixed"} {
+		if _, st := feedback.Status(ws, rev, index.LoadRoute(ws), map[string][]string{rev.Card: strings.Split(acts, "、")}); st != want {
+			t.Fatalf("status %q = %s, want %s", acts, st, want)
+		}
+	}
+	if _, st := feedback.Status(ws, rev, index.LoadRoute(ws), nil); st != "pending" {
+		t.Fatalf("status untriaged = %s", st)
+	}
+
 	// 已审过的不再审
 	calls = 0
 	if _, err := feedback.Run(ws, st, ask, 5, false, nil); err != nil || calls != 0 {
