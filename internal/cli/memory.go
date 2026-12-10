@@ -61,7 +61,6 @@ func runMemory(env *Env, root string, rest []string) (int, error) {
 			if _, err := fmt.Sscanf(v, "%d", &max); err != nil {
 				return 0, core.Errorf("--limit 要是整数")
 			}
-			ws.Settings.Triage.MaxUSDPerRun = 0
 		}
 		if distill.ClaudeBin() == "" {
 			return 0, core.Errorf("memory check：找不到 claude 命令")

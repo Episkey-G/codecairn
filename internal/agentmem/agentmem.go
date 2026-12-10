@@ -153,20 +153,21 @@ func tooHigh(proj string) bool {
 	return proj == h || strings.HasPrefix(h, proj+"-") || proj == "-"
 }
 
-// narrow 在项目根目录对应多个仓库时，优先留下正文里提到的那些；一个都没提到就全留（最多 6 个）。
+// narrow 在项目根目录对应多个仓库时，正文里提到的排前面，其余的跟在后面，最多 6 个。
+// 不只留提到的：笔记常只点名一个仓库，说的事却跨了几个（只给一个仓库时，模型会因为“搜不到”判错）。
 func narrow(cands []string, text string, repos map[string]string) []string {
 	if len(cands) <= 1 {
 		return cands
 	}
-	var hit []string
+	var hit, rest []string
 	for _, n := range cands {
 		if mentions(text, n, repos[n]) {
 			hit = append(hit, n)
+		} else {
+			rest = append(rest, n)
 		}
 	}
-	if len(hit) == 0 {
-		hit = cands
-	}
+	hit = append(hit, rest...)
 	if len(hit) > 6 {
 		hit = hit[:6]
 	}
