@@ -9,7 +9,7 @@ triggers: [Go 正则, 不支持后顾, lookbehind, 前瞻, 词边界, 中文截�
 anchors:
   - repo: codecairn
     paths: [internal/core/**, internal/match/**]
-    verified: bfc6e7dd587f
+    verified: 660c3f2e7b02
     claims:
       - text: 词边界判断是手工实现的
         file: internal/core/sections.go

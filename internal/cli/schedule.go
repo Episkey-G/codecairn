@@ -67,7 +67,7 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 		if root == "" {
 			env.out("（按用户配置里的登记，以后新登记的库也会自动加进来）")
 		}
-		env.out("每次做：check --all（fetch 各仓库，0 token，需要复核时弹通知）+ lint（结构体检）")
+		env.out("每次做：认领没归属的仓库（auto_kb，只在没指定 --root 时）+ check --all（fetch 各仓库，0 token，需要复核时弹通知）+ lint（结构体检）")
 		if runtime.GOOS == "darwin" && fresh.TerminalNotifier() == "" {
 			env.out("提示：装上 terminal-notifier（brew install terminal-notifier）后，点通知会直接打开 codecairn ui 的对应页面；" +
 				"不装也能收到通知，只是点开没有反应（系统会把它显示成“脚本编辑器”发的）。")
@@ -163,6 +163,12 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 				return 0, err
 			}
 			root = r
+		}
+		if root == "" {
+			// 每天先认领没归属的仓库（同组织归到认它的库，新组织新建一个库；auto_kb: off 关闭），新建的库当天就一起巡检
+			for _, m := range claim.Auto(core.LoadUserConfig()) {
+				env.out("claim：" + m)
+			}
 		}
 		targets := schedule.Targets(root)
 		if len(targets) == 0 {

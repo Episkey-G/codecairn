@@ -9,7 +9,7 @@ triggers: [加 hook, 新的 hook 事件, 新增 hook, 接入 Codex, 接入 Curso
 anchors:
   - repo: codecairn
     paths: [internal/agent/**, internal/hooks/**, internal/cli/cli.go]
-    verified: bfc6e7dd587f
+    verified: 660c3f2e7b02
     claims:
       - text: Agent 适配是一个接口
         file: internal/agent/agent.go
