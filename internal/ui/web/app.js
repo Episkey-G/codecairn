@@ -413,52 +413,40 @@ function lineChart(box, rows, series, mark, fmt = v => v, top = 0) {
     box.innerHTML = `<svg>${g}</svg>`; };
   new ResizeObserver(draw).observe(box);
 }
+const AB = {};
+async function loadAB() {
+  if (AB.d || AB.loading) return;
+  AB.loading = true;
+  try { AB.d = await api("ab"); } catch (e) { AB.d = {error: e.message}; }
+  AB.loading = false;
+  if (S.view === "obs") render();
+}
+// 效果页只放对照测试：同一批真实提问，同一个模型、同样只给只读工具，一组带知识库、一组不带，各跑几次。
+// 装前装后、用上没用上这类观察数据比的是难度不同的问题，看不出知识库的作用，不放。
+const ABM = {tools:["工具调用", v => (Math.round(v * 10) / 10) + " 次"], code:["读代码", v => (Math.round(v * 10) / 10) + " 步"], secs:["耗时", v => fS(v)], tokens:["token", v => fK(v)], cost:["费用", v => "$" + v.toFixed(4)], score:["答对的要点", v => Math.round(v * 100) + "%"]};
+const SIG = {better:["c-ok","更好"], worse:["c-warn","更差"], same:["","看不出差别"]};
 function obsEff() {
-  const u = effData(); if (!u) return;
-  const g = u.groups, D = Object.fromEntries((u.deltas || []).map(d => [d.metric, d])), win = seg("ud", [["7","7 天"],["30","30 天"],["90","90 天"]], S.ud);
-  const A = g.before_related || {n: 0}, B = g.related || {n: 0}, ex = D.code || {conf: "none"}, ea = D.explore || {conf: "none"}, se = D.secs || {conf: "none"};
-  const good = d => d && (d.conf === "high" || d.conf === "mid");
-  let h1;
-  if (!u.installed) h1 = "还没有路由日志，比不了装前装后";
-  else if (!A.n || !B.n) h1 = `数据还不够：装之前同类提问 ${A.n} 次，最近 ${u.days} 天 ${B.n} 次`;
-  else if (good(ex) || good(se)) h1 = `用上知识库之后，同类提问每次${good(ex) ? `少读 ${Math.round(ex.adj)} 步代码（${Math.round(ex.pct * 100)}%）` : ""}${good(ex) && good(se) ? "、" : ""}${good(se) ? `快 ${fS(se.adj)}` : ""}`;
-  else if (ex.conf === "worse" || se.conf === "worse") h1 = `还没看到提效：同类提问装之后${ex.conf === "worse" ? `每次多读 ${Math.round(-ex.adj)} 步代码` : `每次多花 ${fS(-se.adj)}`}`;
-  else h1 = "还看不出知识库让同类提问变快";
-  if (!u.installed || (!A.n && !B.n)) { V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${h1}</h1><p>这一页拿装知识库之前和之后同一批项目里的同类提问比：读代码的步数、耗时、token、一次解决率。数据来自本机的 Agent 会话记录（Claude Code、Codex）和路由日志，0 token。</p></div>${win}</div>
-  <div class="card" style="margin-top:22px"><div class="job"><div class="m" style="line-height:1.8">${u.installed ? "" : "· 还没有路由日志：在项目里用 Agent 提几次问，hook 会开始记。<br>"}· 读到 ${u.files} 份会话记录${u.files ? "" : "：hook 记下会话之后，这些项目目录里装知识库之前的会话也会一起读进来当基线"}。<br>· 装之前和装之后各有十几次同类提问，才开始给结论。</div></div></div></div>`; return; }
-  const sv = u.saved || {}, cover = B.n ? Math.round((g.kb?.n || 0) / B.n * 100) : 0;
-  const arrow = (d, k) => { if (!d || d.conf === "none") return "—"; const m = MET[k]; return `${m[2](d.after)}<small>${m[1]}</small>`; };
-  const sub = (d, k) => !d || d.conf === "none" ? "没有可比的数据" : `装之前 ${MET[k][2](d.before)}${MET[k][1]} · 扣掉同期变化后${d.adj >= 0 ? "少" : "多"} ${Math.abs(Math.round(d.pct * 100))}%${d.has_ctl ? "" : "（无关提问太少，没扣）"}`;
-  const K = [
-    ["估计省下", sv.secs ? fS(sv.secs) : "—", "", sv.secs ? `${u.days} 天 ${B.n} 次同类提问 · 少读 ${Math.round(sv.code || 0)} 步代码 · ${fK(sv.tokens || 0)} token` : "差别还不显著，不估算", ""],
-    ["读代码", arrow(ex, "code"), "", sub(ex, "code"), ex.conf],
-    ["动手前步数", arrow(ea, "explore"), "", sub(ea, "explore") + " · 含跑查询、读条目", ea.conf],
-    ["耗时", arrow(se, "secs"), "", sub(se, "secs"), se.conf],
-    ["token", arrow(D.tokens, "tokens"), "", sub(D.tokens, "tokens"), D.tokens?.conf],
-    ["一次解决", okR(B) ?? "—", okR(B) != null ? "%" : "", `装之前 ${okR(A) ?? "—"}% · 下一句不是纠正或打断`, ""],
-    ["用上知识库", cover, "%", `同类提问 ${B.n} 次里 ${g.kb?.n || 0} 次被提示或打开了条目`, ""]];
-  const row = (name, s, cls = "") => `<tr class="${cls}"><td>${name}</td><td class="num">${s.n || 0}</td><td class="num mute">${s.n ? Math.round(s.len) : ""}</td><td class="num">${s.n ? Math.round(s.explore) : ""}</td><td class="num">${s.n ? Math.round(s.code || 0) : ""}</td><td class="num mute">${s.n && s.kb_reads ? s.kb_reads.toFixed(1) : ""}</td><td class="num">${s.n ? Math.round(s.tools) : ""}</td><td class="num">${s.n ? fS(s.secs) : ""}</td><td class="num">${s.n ? fK(s.tokens) : ""}</td><td class="num">${okR(s) ?? ""}${okR(s) != null ? "%" : ""}</td><td class="num">${s.judged ? Math.round(s.fix / s.judged * 100) + "%" : ""}</td></tr>`;
-  const dl = (u.deltas || []).filter(d => d.conf !== "none").map(d => `<div class="job"><span class="chip ${CONF[d.conf][0]}">${CONF[d.conf][1]}</span><div style="flex:1;min-width:0"><b style="font-weight:500">${MET[d.metric][0]}</b> <span class="mute">中位数 ${MET[d.metric][2](d.before)} → ${MET[d.metric][2](d.after)}</span><div class="m">直接比${d.raw >= 0 ? "少" : "多"} ${MET[d.metric][2](Math.abs(d.raw))}（90% 区间 ${MET[d.metric][2](-d.ci[1])} ～ ${MET[d.metric][2](-d.ci[0])} 的变化）${d.has_ctl ? `；无关提问同期${d.drift >= 0 ? "少" : "多"}了 ${MET[d.metric][2](Math.abs(d.drift))}，扣掉后${d.adj >= 0 ? "少" : "多"} ${MET[d.metric][2](Math.abs(d.adj))}` : ""}</div></div></div>`).join("");
-  const iw = u.installed ? (() => { const t = new Date(u.installed), wd = (t.getDay() + 6) % 7; t.setDate(t.getDate() - wd); return t.toLocaleDateString("sv"); })() : "";
-  const W = (u.weeks || []).map(w => ({...w, label: w.week.slice(5).replace("-", "/")})), mk = W.findIndex(w => w.week >= iw);
-  const P = (u.packs || []).filter(p => p.before.n + p.related.n > 0);
-  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${h1}</h1><p>同类提问 = 按现在的触发词会提示的提问，只看提问文字，装前装后用同一把尺子；装之前 ${A.n} 次（${u.earliest ? esc(when(u.earliest)) : ""} 起）对比最近 ${u.days} 天 ${B.n} 次，和知识库无关的提问同期的变化已经扣掉。读了 ${u.files} 份本机会话记录，0 token。</p></div>${win}</div>
-  <div class="kpis">${K.map(k => `<div class="kpi"><div class="lb"><span>${k[0]}</span>${k[4] && CONF[k[4]] && k[4] !== "none" ? `<span class="chip ${CONF[k[4]][0]}" style="font-size:11px">${CONF[k[4]][1]}</span>` : ""}</div><div class="v">${k[1]}<small>${k[2]}</small></div><div class="s">${esc(k[3])}</div></div>`).join("")}</div>
-  <div class="cols"><div class="card"><h3>读代码的步数 · 每周中位数（不到 5 问的周不画）<span class="lg"><span><i style="background:var(--acc)"></i>同类提问</span><span><i style="background:var(--mute)"></i>无关提问</span></span></h3><div class="fig" id="ef1"></div></div>
-  <div class="card"><h3>一次解决率 · 每周<span class="lg"><span><i style="background:var(--ok)"></i>同类提问</span><span><i style="background:var(--mute)"></i>无关提问</span></span></h3><div class="fig" id="ef2"></div></div></div>
-  <div class="card" style="margin-top:20px;overflow-x:auto"><h3>装前装后对比<span class="lg">每问中位数；一次解决 = 下一句不是纠正、重问或打断</span></h3><table class="log wide"><thead><tr><th></th><th class="num">提问</th><th class="num" title="提问字数的中位数，任务大小的粗略代理">提问字数</th><th class="num" title="第一次改文件之前的所有工具调用：读代码、跑查询、读条目都算">动手前</th><th class="num" title="其中读文件、搜代码的步数">读代码</th><th class="num" title="每问平均打开几次知识库条目（算在动手前里）">读知识库</th><th class="num">工具调用</th><th class="num">耗时</th><th class="num">token</th><th class="num">一次解决</th><th class="num">被纠正</th></tr></thead><tbody>
-  ${row("装之前 · 同类提问", A)}${row("<b>装之后 · 同类提问</b>", B, "hl")}${row(`<span class="mute">　├ 用上了知识库</span>`, g.kb || {})}${row(`<span class="mute">　└ 没用上（路由漏了）</span>`, g.missed || {})}${row("装之前 · 无关提问", g.before_other || {})}${row("装之后 · 无关提问", g.other || {})}</tbody></table>${dl}</div>
-  <div class="card" style="margin-top:20px;overflow-x:auto"><h3>提升在哪 · 按分类<span class="lg">同一分类的同类提问，装之前 → 装之后</span></h3><table class="log wide"><thead><tr><th>分类</th><th class="num">提问</th><th class="num">读代码</th><th class="num">耗时</th><th class="num">一次解决</th><th class="num">用上知识库</th></tr></thead><tbody>${P.map(p => { const b = p.before, a = p.related, d = b.n && a.n ? (b.code || 0) - (a.code || 0) : null;
-    return `<tr data-pack="${esc(p.pack)}"><td><b style="font-weight:500">${esc(p.pack)}</b></td><td class="num">${b.n} → ${a.n}</td><td class="num">${b.n ? Math.round(b.code || 0) : "—"} → ${a.n ? Math.round(a.code || 0) : "—"}${d != null && Math.round(d) ? ` <span style="color:var(${d > 0 ? "--ok" : "--warn"})">${d > 0 ? "−" : "+"}${Math.abs(Math.round(d))}</span>` : ""}</td><td class="num">${b.n ? fS(b.secs) : "—"} → ${a.n ? fS(a.secs) : "—"}</td><td class="num">${okR(b) ?? "—"}% → ${okR(a) ?? "—"}%</td><td class="num">${a.n ? Math.round(p.kb.n / a.n * 100) + "%" : "—"}</td></tr>`; }).join("") || `<tr><td colspan="6" class="mute">还没有</td></tr>`}</tbody></table>${P.some(p => p.related.n < 10) ? `<p class="mute" style="margin:8px 12px">提问不到 10 次的分类，差别多半是偶然。</p>` : ""}</div>
-  <div class="card" style="margin-top:20px"><h3>怎么算的、哪里不准</h3><div class="job"><div class="m" style="line-height:1.8">
-  · 这是观察数据，不是对照实验：前后任务难度、模型版本、用法都会变。用“和知识库无关的提问”同期的变化做了扣除（差中差），扣不干净，所以给区间；区间跨 0 就写“看不出差别”。<br>
-  · “同类”按现在的触发词判断，触发词这几天还在补；装之前的提问也用现在的触发词划，口径一致。<br>
-  · 不拿“用上了”和“没用上”两组互相比：任务越大越可能去翻知识库，比出来的是任务大小。表里的“提问字数”是任务大小的粗略参考：装前装后差很多时，步数和耗时的差别多半来自任务本身。<br>
-  · 动手前步数 = 第一次改文件之前的工具调用；其中“读代码”只算读文件、搜代码（Read、Grep、rg、sed、cat…），跑查询（curl、kubectl、数据库、MCP）和读条目另算：运维排查的步数大多是查询，知识库替代不了，混在一起会看错。fork 出来的会话只算一次；用命令或子代理读的条目也算用上。<br>
-  · 耗时 = 提问到 Agent 最后一个动作，不含你看结果的时间，单问超过 1 小时按 1 小时；token = 输入（含写缓存）+ 输出，不含读缓存。<br>
-  · 一次解决 = 下一句不是纠正、重问或打断（按“不对、还是不行、撤回”这类词粗判）；会话最后一问没有下一句，不计。每次提问的明细在“会话”页。</div></div></div></div>`;
-  lineChart($("ef1"), W, [[w => w.related.n >= 5 ? w.related.code || 0 : null, "var(--acc)", "同类提问"], [w => w.other.n >= 5 ? w.other.code || 0 : null, "var(--mute)", "无关提问", true]], mk, v => Math.round(v));
-  lineChart($("ef2"), W, [[w => w.related.n >= 5 ? okR(w.related) : null, "var(--ok)", "同类提问"], [w => w.other.n >= 5 ? okR(w.other) : null, "var(--mute)", "无关提问", true]], mk, v => Math.round(v) + "%", 100);
+  const u = AB.d; if (!u) { loadAB(); V.innerHTML = `<div class="empty">正在读对照测试结果…</div>`; return; }
+  if (u.error) { V.innerHTML = `<div class="empty">读取失败：${esc(u.error)}</div>`; return; }
+  if (u.none) { V.innerHTML = `<div class="ov"><div class="hello"><div><h1>还没有对照测试</h1><p>知识库帮了多少，只看同一批题有、无知识库各跑几次的对比：题目一样，差别才是知识库带来的。</p></div></div>
+  <div class="card" style="margin-top:22px"><div class="job"><div class="m" style="line-height:1.8">· 题目：${esc(u.path)}，每行一题 <code>{"id":"q01","q":"真实提问","cwd":"仓库目录","points":["要点1","要点2"]}</code>，现在 ${u.questions} 题。挑只读代码和知识库就能答的真实提问，要点按当前代码核实。<br>· 跑：<code>codecairn ab run</code>（默认 Haiku，每题每组 2 次，并行 4 个；只给读文件的工具，不碰线上）。先用 <code>codecairn ab hints</code> 看每题会拿到什么提示。<br>· 跑完这一页显示结果。</div></div></div></div>`; return; }
+  const D = Object.fromEntries((u.diffs || []).map(d => [d.metric, d])), K = u.arms.kb, N = u.arms.nokb;
+  const pc = d => d.metric === "score" ? `${d.delta >= 0 ? "+" : "−"}${Math.abs(Math.round(d.delta * 100))} 个点` : `${d.delta <= 0 ? "少" : "多"} ${Math.abs(Math.round(d.pct * 100))}%`;
+  const good = ["tools", "secs", "cost", "score"].filter(m => D[m] && D[m].sig === "better").map(m => `${ABM[m][0]}${pc(D[m])}`);
+  const bad = ["tools", "secs", "cost", "score"].filter(m => D[m] && D[m].sig === "worse").map(m => `${ABM[m][0]}${pc(D[m])}`);
+  const h1 = good.length ? `同一批题，带知识库：${good.join("，")}` + (bad.length ? `；但${bad.join("，")}` : "") : bad.length ? `同一批题，带知识库反而更差：${bad.join("，")}` : "同一批题，带不带知识库看不出差别";
+  const card = m => { const d = D[m]; if (!d) return ""; return `<div class="kpi"><div class="lb"><span>${ABM[m][0]}</span><span class="chip ${SIG[d.sig][0]}" style="font-size:11px">${SIG[d.sig][1]}</span></div><div class="v">${ABM[m][1](d.kb)}</div><div class="s">无知识库 ${ABM[m][1](d.nokb)} · ${pc(d)}${d.metric === "score" ? `（90% 区间 ${Math.round(d.ci[0] * 100)}～${Math.round(d.ci[1] * 100)}）` : ""}</div></div>`; };
+  const pq = (u.per_q || []).map(q => { const dd = q.kb.n && q.nokb.n ? q.kb.score - q.nokb.score : null;
+    return `<tr><td>${esc(q.id)}</td><td style="max-width:420px">${esc(q.q.length > 60 ? q.q.slice(0, 60) + "…" : q.q)} ${q.hinted ? `<span class="chip c-acc">有提示</span>` : `<span class="chip">没提示</span>`}</td><td class="num">${q.nokb.n ? Math.round(q.nokb.tools) : "—"} → ${q.kb.n ? Math.round(q.kb.tools) : "—"}</td><td class="num">${q.nokb.n ? fS(q.nokb.secs) : "—"} → ${q.kb.n ? fS(q.kb.secs) : "—"}</td><td class="num">${q.nokb.n ? Math.round(q.nokb.score * 100) + "%" : "—"} → ${q.kb.n ? Math.round(q.kb.score * 100) + "%" : "—"}${dd != null && Math.abs(dd) >= 0.3 ? ` <span style="color:var(${dd > 0 ? "--ok" : "--warn"})">${dd > 0 ? "+" : "−"}${Math.abs(Math.round(dd * 100))}</span>` : ""}</td></tr>`; }).join("");
+  const errs = (u.runs || []).filter(r => r.error).length;
+  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${esc(h1)}</h1><p>${esc(when(u.time))} · ${u.questions} 道真实提问，每题每组 ${u.reps} 次，模型 ${esc(u.model)}，评委 ${esc(u.judge)}（不知道回答来自哪一组）。两组只差“有没有知识库的提示和读权限”，其他完全一样。${errs ? ` ${errs} 次运行出错，没算进去。` : ""}</p></div></div>
+  <div class="kpis">${["tools", "code", "secs", "tokens", "cost", "score"].map(card).join("")}</div>
+  <div class="card" style="margin-top:20px;overflow-x:auto"><h3>两组中位数<span class="lg">每组 ${K.n} 次</span></h3><table class="log wide"><thead><tr><th></th><th class="num">工具调用</th><th class="num">读代码</th><th class="num">耗时</th><th class="num">token</th><th class="num">费用</th><th class="num">答对要点（平均）</th><th class="num">要点全中</th><th class="num">和要点矛盾</th><th class="num">总费用</th></tr></thead><tbody>${[["无知识库", N], ["<b>有知识库</b>", K]].map(([n, a]) => `<tr><td>${n}</td><td class="num">${Math.round(a.tools)}</td><td class="num">${Math.round(a.code)}</td><td class="num">${fS(a.secs)}</td><td class="num">${fK(a.tokens)}</td><td class="num">$${a.cost.toFixed(4)}</td><td class="num">${Math.round(a.score * 100)}%</td><td class="num">${a.full}</td><td class="num">${a.contra}</td><td class="num">$${a.total_cost.toFixed(2)}</td></tr>`).join("")}</tbody></table></div>
+  <div class="card" style="margin-top:20px;overflow-x:auto"><h3>逐题<span class="lg">无知识库 → 有知识库，每格是几次的平均；单题差 30 个点以内多半是评分噪声</span></h3><table class="log wide"><thead><tr><th></th><th>提问</th><th class="num">工具调用</th><th class="num">耗时</th><th class="num">答对要点</th></tr></thead><tbody>${pq}</tbody></table></div>
+  <div class="card" style="margin-top:20px"><h3>怎么比的</h3><div class="job"><div class="m" style="line-height:1.8">
+  · 题目是你自己的真实提问（只读代码和知识库就能答的），要点按当前代码核实。两组同一个模型、同一个目录、只给读文件的工具，不加载你的设置、hook 和记忆；有知识库组多了 hook 会注入的那段提示和知识库目录的读权限。<br>
+  · “更好 / 更差”按题配对：每题两组各取平均再相减，对题目重抽样给 90% 区间，区间不跨 0 才算。同一份回答重评一次，组平均能差约 10 个点，所以要点命中差几个点不算数。<br>
+  · 重跑：<code>codecairn ab run</code>；看每题拿到的提示：<code>codecairn ab hints</code>。</div></div></div></div>`;
 }
 const NX = {ok:["c-ok","解决"], fix:["c-warn","被纠正"], stop:["c-bad","打断"]};
 function obsSes() {
@@ -466,13 +454,12 @@ function obsSes() {
   const win = seg("ud", [["7","7 天"],["30","30 天"],["90","90 天"]], S.ud), all = u.sessions || [];
   const kbS = all.filter(s => s.kb), L = S.ef === "kb" ? kbS : S.ef === "nokb" ? all.filter(s => !s.kb) : all;
   const qs = all.flatMap(s => s.qs), jq = f => { const x = qs.filter(f), j = x.filter(q => q.next); return [j.length ? Math.round(j.filter(q => q.next === "ok").length / j.length * 100) : null, x.length]; };
-  const [rK, nK] = jq(q => q.kb), [rM, nM] = jq(q => !q.kb && q.group === "related"), [rO, nO] = jq(q => !q.kb && q.group !== "related");
+  const K = [["会话", all.length, "个", `${kbS.length} 个用上了知识库`], ["提问", qs.length, "次", `每个会话 ${all.length ? (qs.length / all.length).toFixed(1) : 0} 次`]];
   const sr = s => s.judged ? Math.round(s.ok / s.judged * 100) : null;
-  const K = [["会话", all.length, "个", `${kbS.length} 个用上了知识库`], ["提问", qs.length, "次", `每个会话 ${all.length ? (qs.length / all.length).toFixed(1) : 0} 次`], ["一次解决 · 用上知识库", rK ?? "—", rK != null ? "%" : "", `${nK} 次提问`], ["一次解决 · 同类没用上", rM ?? "—", rM != null ? "%" : "", `${nM} 次提问（路由漏了）`], ["一次解决 · 无关提问", rO ?? "—", rO != null ? "%" : "", `${nO} 次提问`]];
   const qrow = q => { const tag = q.kb === "used" ? `<span class="chip c-ok">用上</span>` : q.kb === "hinted" ? `<span class="chip c-acc">提示了</span>` : q.group === "related" ? `<span class="chip c-warn">同类没用上</span>` : `<span class="chip">无关</span>`;
     const ids = (q.ids && q.ids.length ? q.ids : q.would || []).slice(0, 3);
     return `<div class="job"><span class="r" style="min-width:86px;text-align:left">${esc(when(q.time))}</span>${tag}<div style="flex:1;min-width:0"><div>${esc(q.q)}</div><div class="m">${ids.map(id => elink(id)).join("、")}${ids.length ? " · " : ""}动手前 ${q.explore} 步（读代码 ${q.code || 0}、查询 ${q.query || 0}${q.kb_steps ? `、读条目 ${q.kb_steps}` : ""}） · 工具 ${q.tools} 次 · ${fS(q.secs)} · ${fK(q.tokens)} token</div>${q.next === "fix" && q.next_q ? `<div class="m" style="color:var(--warn)">下一句：“${esc(q.next_q)}”</div>` : ""}</div>${q.next ? `<span class="chip ${NX[q.next][0]}">${NX[q.next][1]}</span>` : `<span class="chip" title="会话最后一问，没有下一句">—</span>`}</div>`; };
-  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${u.days} 天 ${all.length} 个会话、${qs.length} 次提问${rK != null ? `，用上知识库的提问 ${rK}% 一次解决` : ""}</h1><p>每次提问从你发出那句话算到下一句之前；下一句是“不对、还是不行、撤回”这类话算被纠正，按了停止算打断。点一行看这个会话的每次提问。只列知识库登记过的项目目录里的会话，不含在知识库目录里改条目的会话。</p></div>${win}</div>
+  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${u.days} 天 ${all.length} 个会话、${qs.length} 次提问</h1><p>每个会话的明细，不做对比（真实会话里每个问题难度不同，比不出知识库的作用，效果看“效果”页的对照测试）。每次提问从你发出那句话算到下一句之前；下一句是“不对、还是不行、撤回”这类话算被纠正，按了停止算打断。点一行看这个会话的每次提问。只列知识库登记过的项目目录里的会话，不含在知识库目录里改条目的会话。</p></div>${win}</div>
   <div class="kpis">${K.map(k => `<div class="kpi"><div class="lb"><span>${k[0]}</span></div><div class="v">${k[1]}<small>${k[2]}</small></div><div class="s">${esc(k[3])}</div></div>`).join("")}</div>
   <div class="ftr" style="margin-top:20px">${seg("ef", [["all",`全部 ${all.length}`],["kb",`用上知识库 ${kbS.length}`],["nokb",`没用上 ${all.length - kbS.length}`]], S.ef)}</div>
   <div class="card" style="overflow-x:auto"><table class="log wide"><thead><tr><th>开始</th><th>项目</th><th class="num">提问</th><th class="num">用上知识库</th><th class="num">一次解决</th><th class="num">工具调用</th><th class="num">token</th><th class="num">耗时</th></tr></thead><tbody>${L.slice(0, 200).map(s => `<tr data-srow="${esc(s.id)}"><td class="t">${esc(when(s.start))}</td><td>${esc(s.repo)}${s.period === "before" ? ` <span class="chip">装之前</span>` : ""}</td><td class="num">${s.n}</td><td class="num">${s.kb ? `<span style="color:var(--ok)">${s.kb}</span>` : ""}</td><td class="num">${sr(s) != null ? `<span style="color:var(${sr(s) >= 80 ? "--ok" : sr(s) >= 50 ? "--ink2" : "--warn"})">${sr(s)}%</span> <span class="mute">${s.ok}/${s.judged}</span>` : `<span class="mute">—</span>`}</td><td class="num">${s.tools}</td><td class="num">${fK(s.tokens)}</td><td class="num">${fS(s.secs)}</td></tr>${S.sx === s.id ? `<tr class="ex"><td colspan="8" style="padding:4px 0">${s.qs.map(qrow).join("")}</td></tr>` : ""}`).join("") || `<tr><td colspan="8" class="mute">没有会话记录</td></tr>`}</tbody></table></div></div>`;

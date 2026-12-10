@@ -314,6 +314,10 @@ The prompt hook keeps the first 200 characters of each prompt in the knowledge b
 
 When a prompt matches no entry by its wording and the session is inside (or at the root holding) a repository a pack is anchored to, the hook gives the agent that pack's entry list once per session, so the agent itself, already a model, can pick an entry asked about in other words ("refund stuck" for an entry titled "payment reconciliation job"). No model is called on the hook path. Set `route.catalog_on_miss: off` to turn it off.
 
+### Does the knowledge base help? (`codecairn ab`)
+
+Comparing real sessions before and after installing, or prompts that used an entry against ones that didn't, compares questions of different difficulty, so it can't show what the knowledge base did. `codecairn ab` runs a controlled test instead: put real questions in `.state/ab-questions.jsonl` (one per line: `{"id":"q01","q":"…","cwd":"/path/to/repo","points":["key point", "…"]}`, local only, never committed), then `codecairn ab run`. Each question runs several times in two arms with the same model (Haiku by default), the same directory and read-only tools only, and without your settings, hooks or memory; the only difference is that one arm gets the hint the hook would inject plus read access to the packs. A judge model scores the key points without knowing the arm. The UI's 效果 page and `codecairn effect` show tool calls, code reads, time, tokens, cost and key points per arm, paired by question with a 90% interval; differences whose interval crosses zero are reported as no difference. `codecairn ab hints` prints each question's hint without calling a model.
+
 ### Other models: DeepSeek, MiniMax, OpenAI-compatible
 
 Hooks never call a model, so they work the same whichever model your agent runs on (including Claude Code pointed at DeepSeek's or MiniMax's Anthropic-compatible endpoint). Only `distill` and `bench` call a model.

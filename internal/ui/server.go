@@ -145,6 +145,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/obs", s.obs)
 	mux.HandleFunc("/api/usage", s.usage)
 	mux.HandleFunc("/api/effect", s.effect)
+	mux.HandleFunc("/api/ab", s.abResult)
 	mux.HandleFunc("/api/lint", s.lint)
 	mux.HandleFunc("/api/models", s.models)
 	mux.HandleFunc("/api/events", s.events)

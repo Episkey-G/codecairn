@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/Episkey-G/codecairn/internal/ab"
 	"net/http"
 	"sort"
 	"strconv"
@@ -114,6 +115,21 @@ func (s *Server) effect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, effect.Build(ws, time.Now(), windowDays(r), locOf(r)))
+}
+
+// abResult 是最近一次对照测试（codecairn ab run）的结果；没跑过时返回 {"none": true, "questions": 题数}。
+func (s *Server) abResult(w http.ResponseWriter, r *http.Request) {
+	ws, _, err := s.open(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if res := ab.LoadResult(ws); res != nil {
+		writeJSON(w, res)
+		return
+	}
+	qs, _ := ab.LoadQuestions(ws)
+	writeJSON(w, map[string]any{"none": true, "questions": len(qs), "path": core.Display(ab.QuestionsPath(ws))})
 }
 
 func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days int, loc *time.Location) map[string]any {

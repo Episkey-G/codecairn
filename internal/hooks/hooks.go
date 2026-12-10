@@ -26,7 +26,16 @@ import (
 	"github.com/Episkey-G/codecairn/internal/render"
 )
 
-func onPrompt(ws *core.Workspace, ev *agent.Event) string {
+func onPrompt(ws *core.Workspace, ev *agent.Event) string { return prompt(ws, ev, false) }
+
+// Preview 是这句话在 cwd 下会注入的提示，和真实 hook 的文字一样，但不记日志、不按会话去重：
+// 对照测试（codecairn ab）拿它给“有知识库”组生成提示。
+func Preview(ws *core.Workspace, text, cwd string) string {
+	return prompt(ws, &agent.Event{Text: text, Cwd: cwd}, true)
+}
+
+// prompt 生成提问的提示；dry 时没有副作用（不写 route-log、不记已提示过）。
+func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 	if len([]rune(strings.TrimSpace(ev.Text))) < 4 {
 		return ""
 	}
@@ -51,11 +60,11 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 		}
 		out := ""
 		if ws.Settings.Route.CatalogOnMiss != "off" && ev.Cwd != "" {
-			if packs, cat := catalog(ws, ev.SessionID, route.Entries, realOrEmpty(ev.Cwd), ev.Text); cat != "" {
+			if packs, cat := catalog(ws, ev.SessionID, route.Entries, realOrEmpty(ev.Cwd), ev.Text, dry); cat != "" {
 				extra["catalog"], out = packs, cat
 			}
 		}
-		if blocked != nil || extra["miss"] != nil {
+		if !dry && (blocked != nil || extra["miss"] != nil) {
 			ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, nil, withBlocked(extra, blocked))
 		}
 		return out
@@ -64,7 +73,10 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 	for i, h := range hits {
 		ids[i] = h.Entry.ID
 	}
-	newIDs := toSet(ledger.SeenFilter(ws, ev.SessionID, ids))
+	newIDs := toSet(ids)
+	if !dry {
+		newIDs = toSet(ledger.SeenFilter(ws, ev.SessionID, ids))
+	}
 	var items []render.Item
 	scores := map[string]float64{}
 	for _, h := range hits {
@@ -81,7 +93,9 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 	if q := promptText(ws, ev.Text); q != "" {
 		extra["q"] = q // 命中时也记原文：eval harvest 从真实提问里抽评测题
 	}
-	ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, itemIDs(items), withBlocked(extra, blocked))
+	if !dry {
+		ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, itemIDs(items), withBlocked(extra, blocked))
+	}
 	if len(items) == 0 {
 		return ""
 	}
@@ -161,7 +175,7 @@ func looseOverlap(e *match.Entry, textBi map[string]bool) int {
 // catalog 是提问没命中时给 Agent 的条目目录：只列“当前目录落在它锚定的仓库里”的包，
 // 每个会话每个包只给一次。零模型的匹配只认字面说法，说法不同（“情报接口”对“内网接口调用环境”）
 // 就交给正在干活的模型自己从目录里挑。返回给了哪些包和要注入的文字。
-func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd, text string) ([]string, string) {
+func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd, text string, dry bool) ([]string, string) {
 	repos := realRepos(ws.Repos)
 	// 当前目录在包锚定的某个仓库里，或者是装着这些仓库的项目根目录
 	anchored := map[string]bool{}
@@ -176,7 +190,10 @@ func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd, 
 	}
 	sort.Strings(keys)
 	var packs []string
-	for _, k := range ledger.SeenFilter(ws, sessionID, keys) {
+	if !dry {
+		keys = ledger.SeenFilter(ws, sessionID, keys)
+	}
+	for _, k := range keys {
 		packs = append(packs, strings.TrimPrefix(k, "catalog:"))
 	}
 	if len(packs) == 0 {
