@@ -20,11 +20,14 @@ func TestUsageAndProblems(t *testing.T) {
 	at := func(d time.Duration) string { return time.Now().UTC().Add(-d).Format("2006-01-02T15:04:05Z") }
 	for _, r := range []map[string]any{
 		// s1：提示了 cc-route-tuning，之后打开了
-		{"time": at(5 * time.Hour), "event": "prompt", "session_id": "s1", "ids": []string{"cc-route-tuning"}, "q": "路由打分怎么调"},
+		{"time": at(5 * time.Hour), "event": "prompt", "session_id": "s1", "ids": []string{"cc-route-tuning"}, "q": "路由打分怎么调", "chars": 300},
 		{"time": at(5*time.Hour - time.Minute), "event": "open", "session_id": "s1", "ids": []string{"cc-route-tuning"}},
 		// s2：没命中，Agent 自己打开了 cc-hook-hot-path（该用没用）
 		{"time": at(3 * time.Hour), "event": "prompt", "session_id": "s2", "ids": []string{}, "miss": true, "q": "钩子为什么这么慢"},
 		{"time": at(3*time.Hour - time.Minute), "event": "open", "session_id": "s2", "ids": []string{"cc-hook-hot-path"}},
+		// 注入字数：s1 再注入一次，s3 只有一次
+		{"time": at(4 * time.Hour), "event": "tool", "session_id": "s1", "ids": []string{"cc-hook-hot-path"}, "chars": 200},
+		{"time": at(2 * time.Hour), "event": "tool", "session_id": "s3", "ids": []string{"cc-hook-hot-path"}, "chars": 100},
 		// 40 天前：7 天窗口里不算
 		{"time": at(40 * 24 * time.Hour), "event": "prompt", "session_id": "old", "ids": []string{"cc-route-tuning"}, "q": "旧的"},
 	} {
@@ -53,6 +56,9 @@ func TestUsageAndProblems(t *testing.T) {
 	get(t, h, "/api/usage?days=7&tz=Asia/Shanghai", &u)
 	if u.Totals["prompts"] != 2 || u.Totals["prompts_hit"] != 1 || u.Totals["followed"] != 1 || u.Totals["organic"] != 1 {
 		t.Fatalf("totals: %+v", u.Totals)
+	}
+	if u.Totals["inject_chars"] != 600 || u.Totals["injects"] != 3 || u.Totals["inject_sessions"] != 2 || u.Totals["inject_chars_median"] != 500 || u.Totals["inject_chars_max"] != 500 {
+		t.Fatalf("inject totals: %+v", u.Totals)
 	}
 	if len(u.Daily) != 7 {
 		t.Fatalf("daily: %d", len(u.Daily))

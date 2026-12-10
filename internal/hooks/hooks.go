@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Episkey-G/codecairn/internal/agent"
 	"github.com/Episkey-G/codecairn/internal/claim"
@@ -26,7 +27,67 @@ import (
 	"github.com/Episkey-G/codecairn/internal/render"
 )
 
-func onPrompt(ws *core.Workspace, ev *agent.Event) string { return prompt(ws, ev, false) }
+func onPrompt(ws *core.Workspace, ev *agent.Event) string {
+	out := prompt(ws, ev, false)
+	if s := steerOnce(ws, ev); s != "" {
+		if out == "" {
+			return s
+		}
+		return out + "\n\n" + s
+	}
+	return out
+}
+
+// steerOnce 是这个会话第一次提问时附上的引导语（route.steer: off 关闭）。每个会话只给一次：
+// 进了对话历史以后，后面每一轮都在缓存里，几乎不再花钱。没有会话 id 时不给，免得每轮重复。
+func steerOnce(ws *core.Workspace, ev *agent.Event) string {
+	if ws.Settings.Route.Steer == "off" || ev.SessionID == "" || !inRepos(ws, ev.Cwd) {
+		return ""
+	}
+	if len(ledger.SeenFilter(ws, ev.SessionID, []string{"steer"})) == 0 {
+		return ""
+	}
+	text := steerText(ws)
+	ledger.LogRoute(ws, "steer", ev.SessionID, ev.Cwd, nil, map[string]any{"chars": utf8.RuneCountInString(text)})
+	return text
+}
+
+// inRepos 是 cwd 在不在这个知识库登记的某个仓库（或项目根目录）里：别的目录里的会话不归它管，不加引导语。
+func inRepos(ws *core.Workspace, cwd string) bool {
+	if cwd == "" {
+		return false
+	}
+	c := core.RealPath(cwd)
+	for _, p := range realRepos(ws.Repos) {
+		if p != "" && (c == p || strings.HasPrefix(c, p+string(filepath.Separator))) {
+			return true
+		}
+	}
+	return false
+}
+
+// steerText 是要附上的引导语：route.steer_file 有效时用它，否则用默认文本。
+func steerText(ws *core.Workspace) string {
+	f := ws.Settings.Route.SteerFile
+	if f == "" {
+		return render.DefaultSteer
+	}
+	p := core.ExpandUser(f)
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(ws.Root, p)
+	}
+	b, err := os.ReadFile(p)
+	t := strings.TrimSpace(string(b))
+	switch {
+	case err != nil:
+		ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": "steer", "error": "读不了 route.steer_file：" + err.Error()})
+	case t == "" || len(b) > render.SteerMaxBytes || !utf8.Valid(b):
+		ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": "steer", "error": fmt.Sprintf("route.steer_file 要是非空 UTF-8、不超过 %d 字节：%s", render.SteerMaxBytes, f)})
+	default:
+		return t
+	}
+	return render.DefaultSteer
+}
 
 // Preview 是这句话在 cwd 下会注入的提示，和真实 hook 的文字一样，但不记日志、不按会话去重：
 // 对照测试（codecairn ab）拿它给“有知识库”组生成提示。
@@ -62,6 +123,7 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 		if ws.Settings.Route.CatalogOnMiss != "off" && ev.Cwd != "" {
 			if packs, cat := catalog(ws, ev.SessionID, route.Entries, realOrEmpty(ev.Cwd), ev.Text, dry); cat != "" {
 				extra["catalog"], out = packs, cat
+				extra["chars"] = utf8.RuneCountInString(out)
 			}
 		}
 		if !dry && (blocked != nil || extra["miss"] != nil) {
@@ -93,13 +155,15 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 	if q := promptText(ws, ev.Text); q != "" {
 		extra["q"] = q // 命中时也记原文：eval harvest 从真实提问里抽评测题
 	}
+	out := ""
+	if len(items) > 0 {
+		out = withLag(render.Hint(items, "按你这句话匹配到", fresh.LoadStatus(ws).Entries, cfg.HintLimit, ""), lagNote(ws, items))
+		extra["chars"] = utf8.RuneCountInString(out)
+	}
 	if !dry {
 		ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, itemIDs(items), withBlocked(extra, blocked))
 	}
-	if len(items) == 0 {
-		return ""
-	}
-	return withLag(render.Hint(items, "按你这句话匹配到", fresh.LoadStatus(ws).Entries, cfg.HintLimit, ""), lagNote(ws, items))
+	return out
 }
 
 // lagMin 是本机检出落后远端多少个提交才提醒：少量落后不影响条目里说的位置。
@@ -376,15 +440,22 @@ func onTool(ws *core.Workspace, ev *agent.Event) string {
 	for i, h := range freshHits {
 		items[i] = render.Item{Entry: h.Entry, Note: label + h.Where}
 	}
-	ledger.LogRoute(ws, "tool", ev.SessionID, ev.Cwd, itemIDs(items), map[string]any{"tool": ev.Tool, "skipped_seen": len(hits) - len(items)})
-	if len(items) == 0 {
-		return ""
+	logExtra := map[string]any{"tool": ev.Tool, "skipped_seen": len(hits) - len(items)}
+	out := ""
+	if len(items) > 0 {
+		extra, reason := "", "你刚查看的代码"
+		if editing {
+			reason = "你要改的代码"
+			// brief / review 的用法每个会话说一次就够：之后每次改文件都重复，只是在上下文里多占字数
+			if len(ledger.SeenFilter(ws, ev.SessionID, []string{"devfooter"})) > 0 {
+				extra = render.DevFooter(freshHits[0].Where)
+			}
+		}
+		out = withLag(render.Hint(items, reason, fresh.LoadStatus(ws).Entries, ws.Settings.Route.HintLimit, extra), lagNote(ws, items))
+		logExtra["chars"] = utf8.RuneCountInString(out)
 	}
-	extra, reason := "", "你刚查看的代码"
-	if editing {
-		extra, reason = render.DevFooter(freshHits[0].Where), "你要改的代码"
-	}
-	return withLag(render.Hint(items, reason, fresh.LoadStatus(ws).Entries, ws.Settings.Route.HintLimit, extra), lagNote(ws, items))
+	ledger.LogRoute(ws, "tool", ev.SessionID, ev.Cwd, itemIDs(items), logExtra)
+	return out
 }
 
 // distilling 表示当前是沉淀调用的模型会话，它的结束不算新内容。

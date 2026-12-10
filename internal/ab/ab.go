@@ -8,6 +8,9 @@
 //
 // 评分请另一个模型（默认同一个便宜模型）逐条判要点：它只看到题目、要点和一份回答，不知道回答来自哪一组。
 // 同一份回答重评，组平均能差约 10 个点，所以界面只在区间不跨 0 时才说“更好 / 更差”。
+//
+// 加 --steer 时比的是“一段省步骤的引导语”有没有用：两组都一样（默认都没有知识库，--steer-on-kb 时都带知识库），
+// 只差引导语。结果另存 .state/ab-steer-results.json，不覆盖“效果”页读的知识库对照结果。
 package ab
 
 import (
@@ -29,6 +32,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/effect"
 	"github.com/Episkey-G/codecairn/internal/hooks"
+	"github.com/Episkey-G/codecairn/internal/render"
 )
 
 // Question 是一道对照测试题。
@@ -105,7 +109,16 @@ type Result struct {
 	Diffs     []Diff             `json:"diffs"`
 	PerQ      []QStat            `json:"per_q"`
 	Runs      []Run              `json:"runs"`
+	// Steer 非空表示这是引导语对照：arms 的 kb / nokb 分别是“加引导语”和“不加”
+	Steer     string `json:"steer,omitempty"`
+	SteerOnKB bool   `json:"steer_on_kb,omitempty"`
 }
+
+// DefaultSteer 是 --steer builtin 用的引导语，和 hook 默认注入的是同一段（render.DefaultSteer）。
+const DefaultSteer = render.DefaultSteer
+
+// SteerResultPath 是引导语对照的结果文件。
+func SteerResultPath(ws *core.Workspace) string { return ws.State("ab-steer-results.json") }
 
 // QuestionsPath 是题目文件。
 func QuestionsPath(ws *core.Workspace) string { return ws.State("ab-questions.jsonl") }
@@ -164,6 +177,8 @@ type Options struct {
 	Timeout      time.Duration
 	Only         map[string]bool
 	Bin          string                        // claude 可执行文件
+	Steer        string                        // 非空时比较引导语：处理组在提示里多这一段，其余和对照组一样
+	SteerOnKB    bool                          // 比较引导语时两组都带知识库提示（默认两组都不带）
 	Log          func(format string, a ...any) // 进度
 }
 
@@ -202,7 +217,10 @@ func args(model, hint, kbRoot string) []string {
 		"--setting-sources", "", "--settings", `{"disableAllHooks":true}`,
 		"--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"}
 	if hint != "" {
-		a = append(a, "--append-system-prompt", hint, "--add-dir", kbRoot)
+		a = append(a, "--append-system-prompt", hint)
+	}
+	if hint != "" && kbRoot != "" { // kbRoot 为空：这一组不给知识库读权限（引导语对照的无知识库组）
+		a = append(a, "--add-dir", kbRoot)
 	}
 	return a
 }
@@ -367,11 +385,23 @@ func Execute(ws *core.Workspace, qs []Question, opt Options) (*Result, error) {
 	}
 	var jobs []job
 	kinds := map[string]string{}
+	useKB := opt.Steer == "" || opt.SteerOnKB
+	if !useKB {
+		kbRoot = ""
+	}
 	for _, q := range sel {
 		h, kind := HintKind(ws, q)
 		kinds[q.ID] = kind
+		treat, ctrl := h, ""
+		if opt.Steer != "" {
+			base := ""
+			if opt.SteerOnKB {
+				base = h + "\n\n"
+			}
+			treat, ctrl = base+opt.Steer, strings.TrimSpace(base)
+		}
 		for rep := 1; rep <= opt.Reps; rep++ {
-			jobs = append(jobs, job{q, "kb", rep, h}, job{q, "nokb", rep, ""})
+			jobs = append(jobs, job{q, "kb", rep, treat}, job{q, "nokb", rep, ctrl})
 		}
 	}
 	rand.New(rand.NewSource(time.Now().UnixNano())).Shuffle(len(jobs), func(i, j int) { jobs[i], jobs[j] = jobs[j], jobs[i] })
@@ -383,7 +413,7 @@ func Execute(ws *core.Workspace, qs []Question, opt Options) (*Result, error) {
 		j := jobs[i]
 		r := runOnce(ctx, opt, j.q, j.arm, j.hint, kbRoot)
 		r.Q, r.Arm, r.Rep = j.q.ID, j.arm, j.rep
-		if j.arm == "kb" {
+		if useKB && (j.arm == "kb" || opt.Steer != "") {
 			r.Hint, r.Hinted = kinds[j.q.ID], kinds[j.q.ID] != ""
 		}
 		runs[i] = r
@@ -441,6 +471,7 @@ func Execute(ws *core.Workspace, qs []Question, opt Options) (*Result, error) {
 	})
 	res := Summarize(sel, runs)
 	res.Time, res.Model, res.Judge, res.Reps = time.Now().UTC().Format(time.RFC3339), opt.Model, opt.Judge, opt.Reps
+	res.Steer, res.SteerOnKB = opt.Steer, opt.SteerOnKB
 	return res, nil
 }
 
@@ -476,7 +507,11 @@ func Save(ws *core.Workspace, r *Result) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(ResultPath(ws), b, 0o644)
+	p := ResultPath(ws)
+	if r.Steer != "" {
+		p = SteerResultPath(ws)
+	}
+	return os.WriteFile(p, b, 0o644)
 }
 
 func okRuns(runs []Run, f func(Run) bool) []Run {
@@ -646,10 +681,17 @@ func (r *Result) Text() []string {
 		return []string{"还没有对照测试结果：写好 .state/ab-questions.jsonl 后跑 codecairn ab run"}
 	}
 	k, n := r.Arms["kb"], r.Arms["nokb"]
-	out := []string{fmt.Sprintf("对照测试 %s：%d 题，每题每组 %d 次，模型 %s，评委 %s", r.Time, r.Questions, r.Reps, r.Model, r.Judge),
+	title, ln, lk := "对照测试", "无知识库", "有知识库"
+	if r.Steer != "" {
+		title, ln, lk = "引导语对照（两组都不带知识库）", "不加引导", "加引导语"
+		if r.SteerOnKB {
+			title = "引导语对照（两组都带知识库）"
+		}
+	}
+	out := []string{fmt.Sprintf("%s %s：%d 题，每题每组 %d 次，模型 %s，评委 %s", title, r.Time, r.Questions, r.Reps, r.Model, r.Judge),
 		fmt.Sprintf("  %-8s %4s %8s %8s %8s %9s %9s %8s %6s %6s", "", "次数", "工具调用", "读代码", "耗时秒", "token", "费用", "要点", "全中", "矛盾"),
-		fmt.Sprintf("  %-8s %4d %8.0f %8.0f %8.0f %9.0f %9.4f %7.0f%% %6d %6d", "无知识库", n.N, n.Tools, n.Code, n.Secs, n.Tokens, n.Cost, n.Score*100, n.Full, n.Contra),
-		fmt.Sprintf("  %-8s %4d %8.0f %8.0f %8.0f %9.0f %9.4f %7.0f%% %6d %6d", "有知识库", k.N, k.Tools, k.Code, k.Secs, k.Tokens, k.Cost, k.Score*100, k.Full, k.Contra),
+		fmt.Sprintf("  %-8s %4d %8.0f %8.0f %8.0f %9.0f %9.4f %7.0f%% %6d %6d", ln, n.N, n.Tools, n.Code, n.Secs, n.Tokens, n.Cost, n.Score*100, n.Full, n.Contra),
+		fmt.Sprintf("  %-8s %4d %8.0f %8.0f %8.0f %9.0f %9.4f %7.0f%% %6d %6d", lk, k.N, k.Tools, k.Code, k.Secs, k.Tokens, k.Cost, k.Score*100, k.Full, k.Contra),
 		"按题配对（每题两组各取平均再比；只列区间不跨 0 的指标）："}
 	names := map[string]string{"tools": "工具调用", "code": "读代码", "secs": "耗时", "tokens": "token", "cost": "费用", "score": "要点命中"}
 	sig := map[string]string{"better": "更好", "worse": "更差", "same": "看不出差别"}

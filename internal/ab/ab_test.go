@@ -52,3 +52,31 @@ func TestSummarizePaired(t *testing.T) {
 		t.Fatal(r.Text())
 	}
 }
+
+// 引导语对照的无知识库组不给知识库读权限；有提示才加 --append-system-prompt。
+func TestArgsKBDir(t *testing.T) {
+	has := func(a []string, s string) bool {
+		for _, x := range a {
+			if x == s {
+				return true
+			}
+		}
+		return false
+	}
+	if a := args("haiku", "", "/kb"); has(a, "--append-system-prompt") || has(a, "--add-dir") {
+		t.Fatalf("no hint: %v", a)
+	}
+	if a := args("haiku", DefaultSteer, ""); !has(a, "--append-system-prompt") || has(a, "--add-dir") {
+		t.Fatalf("steer only: %v", a)
+	}
+	if a := args("haiku", "提示", "/kb"); !has(a, "--append-system-prompt") || !has(a, "/kb") {
+		t.Fatalf("kb: %v", a)
+	}
+}
+
+func TestSteerText(t *testing.T) {
+	r := &Result{Steer: DefaultSteer, Arms: map[string]ArmStat{}}
+	if out := strings.Join(r.Text(), "\n"); !strings.Contains(out, "引导语对照（两组都不带知识库）") || !strings.Contains(out, "加引导语") {
+		t.Fatal(out)
+	}
+}

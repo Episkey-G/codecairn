@@ -29,6 +29,8 @@ const configTmpl = `# codecairn 知识库配置。只写要改的项，其余用
 # route:
 #   min_score: 4                 # 不调模型的路由阈值；改之前先跑 codecairn eval
 #   catalog_on_miss: on          # 提问没按字面命中时，把当前项目相关包的条目目录给 Agent（每会话一次），让它自己挑；off 关闭
+#   steer: on                    # 每个会话第一次提问附一段省步骤的引导语；off 关闭
+#   steer_file: steer.txt        # 换成自己的引导语（UTF-8，不超过 4096 字节）
 # stamp:
 #   mode: agent                  # agent：Agent 带复核结论 stamp 后直接生效（记进 stamp-log）；human：Agent 只提议，人 confirm
 # fresh:
