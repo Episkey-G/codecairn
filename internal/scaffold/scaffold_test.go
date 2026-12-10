@@ -107,3 +107,26 @@ func TestNewFollowsNaming(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// 触发词、标题里有 {}、“: ”、# 这类字符时，生成的 frontmatter 也要能读回原样（triage 自动建条目时写坏过整条）。
+func TestNewQuotesSpecialFrontmatter(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "kb")
+	if _, err := scaffold.Init(dir, "gw"); err != nil {
+		t.Fatal(err)
+	}
+	ws, st := tk.Open(t, dir)
+	trig := []string{"Resource URN", "ucs:{type}:{area}", "a, b", "#23", "RetCode: 170"}
+	if _, _, err := scaffold.New(ws, scaffold.NewOptions{Pack: "gw", ID: "urn", Kind: "fact", Title: "URN 格式: ucs:{type}", Triggers: trig, Today: "2026-12-10"}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := st.Find("urn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Triggers(); strings.Join(got, "|") != strings.Join(trig, "|") {
+		t.Fatalf("triggers: %q", got)
+	}
+	if e.Title() != "URN 格式: ucs:{type}" {
+		t.Fatalf("title: %q", e.Title())
+	}
+}

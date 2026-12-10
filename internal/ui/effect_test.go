@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Episkey-G/codecairn/internal/ab"
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/effect"
 	"github.com/Episkey-G/codecairn/internal/ledger"
@@ -159,5 +160,29 @@ func TestEffectForkAndCommandReads(t *testing.T) {
 	}
 	if q.Explore != 3 || q.Code != 1 || q.Query != 1 || q.KBSteps != 1 {
 		t.Fatalf("步数拆分：explore %d code %d query %d kb %d", q.Explore, q.Code, q.Query, q.KBSteps)
+	}
+}
+
+func TestABResultAPI(t *testing.T) {
+	root := kb(t)
+	ws, err := core.OpenWorkspace(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&Server{Current: root}).Handler()
+	var none map[string]any
+	get(t, h, "/api/ab", &none)
+	if none["none"] != true {
+		t.Fatalf("no result yet: %v", none)
+	}
+	qs := []ab.Question{{ID: "q1", Q: "x", Cwd: "/", Points: []string{"p"}}}
+	res := ab.Summarize(qs, []ab.Run{{Q: "q1", Arm: "kb", Rep: 1, Tools: 3, Score: 1, Hits: []bool{true}}, {Q: "q1", Arm: "nokb", Rep: 1, Tools: 9}})
+	if err := ab.Save(ws, res); err != nil {
+		t.Fatal(err)
+	}
+	var got ab.Result
+	get(t, h, "/api/ab", &got)
+	if got.Arms["kb"].Tools != 3 || got.Arms["nokb"].Tools != 9 || len(got.PerQ) != 1 {
+		t.Fatalf("%+v", got)
 	}
 }

@@ -75,8 +75,10 @@ const usage = `codecairn 命令行。
                                      看定时任务和各知识库最近一次巡检；卸载；立刻跑一次（定时器调用的就是它）
   gaps [--days N] [--min N] [--json]  知识缺口（0 token，只看本机日志）：反复被问却没有条目命中的提问、路由漏掉的、
                                      排障条目被反复找上门的、分诊时没地方放的新主题
-  effect [--days N] [--json]         知识库帮了多少（0 token，只读本机会话记录）：用上知识库的提问和装之前同类提问比，
-                                     动手前和读代码的步数、耗时、token、被纠正的比例；扣掉无关提问的同期变化，给出区间
+  effect [--json]                    知识库帮了多少：最近一次对照测试的结果（同一批题有/无知识库各跑几次）
+  ab [hints|run] [--model M] [--runs N] [--parallel N] [--only q1,q2]
+                                     对照测试：.state/ab-questions.jsonl 里的真实提问，同一模型、只读工具，
+                                     一组带 hook 提示和知识库、一组不带，比工具调用、读代码、耗时、token、费用和答对的要点
   gaps draft <编号> <包>/<id> --kind K [--repo R --path P]
                                      把一个新主题或知识缺口建成草稿条目（status: draft，说法放进“待核实”）
   eval [包…]                         离线路由回放：用各包 evals.md 的题（和 holdout.md 的留出题）检查不调模型的匹配；有失败时退出码 1
@@ -957,6 +959,9 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 
 	case "effect":
 		return effectCmd(rest, root, env)
+
+	case "ab":
+		return abCmd(rest, root, env)
 
 	case "tune":
 		return tuneCmd(rest, root, env)

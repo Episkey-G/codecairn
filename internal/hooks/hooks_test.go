@@ -580,3 +580,18 @@ func TestHintLagNote(t *testing.T) {
 		t.Fatalf("lag_note defaults to off:\n%s", c)
 	}
 }
+
+// Preview 和真实 hook 文字一样，但不写 route-log、不记“已提示过”。
+func TestPreviewNoSideEffects(t *testing.T) {
+	ws, _, gw, _ := setup(t)
+	p := hooks.Preview(ws, "接口返回 170 签名错误怎么办", gw)
+	if !strings.Contains(p, "references/sig.md") {
+		t.Fatalf("preview: %s", p)
+	}
+	if _, err := os.Stat(ws.State("route-log.jsonl")); err == nil {
+		t.Fatal("preview wrote route-log")
+	}
+	if _, c := ctx(t, hook(t, "prompt", map[string]any{"session_id": "s", "prompt": "接口返回 170 签名错误怎么办", "cwd": gw}, ws.Root)); c != p {
+		t.Fatalf("hook text differs from preview:\n%s\n---\n%s", c, p)
+	}
+}
