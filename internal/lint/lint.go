@@ -267,7 +267,7 @@ func normSet(xs []string) map[string]bool {
 	return out
 }
 
-// overlaps 找锚定同一处代码的条目对（LLM Wiki 的 lint 查“缺交叉引用”和“可能矛盾”，这里只用锚点和触发词，不调模型）：
+// overlaps 找锚定同一处代码的条目对（查“缺交叉引用”和“可能矛盾”，只用锚点和触发词，不调模型）：
 //   - 触发词或现象有重合：同一个问题可能写了两遍，或者两条说法不一样（Kind overlap）；
 //   - 否则正文互相没提到：Agent 读到一条时找不到另一条（Kind unlinked）。
 //

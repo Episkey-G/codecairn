@@ -1,5 +1,5 @@
 // Package doctor 是安装和配置的自检（codecairn doctor）：只读，不调模型、不 fetch，几百毫秒内给出结论。
-// 每一项要么没问题，要么告诉人下一步具体怎么做。借鉴 PowerContext 的 doctor 命令。
+// 每一项要么没问题，要么告诉人下一步具体怎么做。
 package doctor
 
 import (

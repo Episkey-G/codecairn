@@ -14,7 +14,7 @@ Every entry says which code it is about and which commit it was verified against
 
 ## Why not a memory tool?
 
-Memory tools (claude-mem, PowerContext, built-in auto memory) remember *what happened* in conversations and recall it by similarity. codecairn keeps *what is true about the code*: troubleshooting SOPs, flow maps, pitfalls and invariants, change recipes. These are things an agent cannot re-derive by reading code, and they silently rot when the code changes.
+Memory tools remember *what happened* in conversations and recall it by similarity. codecairn keeps *what is true about the code*: troubleshooting SOPs, flow maps, pitfalls and invariants, change recipes. These are things an agent cannot re-derive by reading code, and they silently rot when the code changes.
 
 | | Memory tools | codecairn |
 |---|---|---|
@@ -24,7 +24,7 @@ Memory tools (claude-mem, PowerContext, built-in auto memory) remember *what hap
 | Who can write | the model, auto-accepted | the agent re-verifies against the diff and stamps with a written note; logged, reversible in git; optional human confirmation (`stamp.mode: human`) |
 | Infrastructure | daemon or server, DB, often embeddings | git and one static binary |
 
-Use both: memory for the journey, codecairn for the verified conclusions. See [docs/PRIOR-ART.md](docs/PRIOR-ART.md) for a source-level comparison with 13 related projects.
+Use both: memory for the journey, codecairn for the verified conclusions.
 
 ## Try it on this repo
 
@@ -39,6 +39,48 @@ codecairn --root examples/kb review --repo codecairn     # your uncommitted chan
 codecairn --root examples/kb eval                        # offline routing replay
 codecairn --root examples/kb ui                          # local web page: browse, review queue, observability
 ```
+
+## Setup guide for AI agents
+
+If a user asks you (an AI coding agent) to install codecairn or connect it to their work, follow these steps in order. Each step ends with a check; stop and report to the user if a check fails. Run commands yourself; ask the user only where a step says so.
+
+**1. Prerequisites.** `git` and Go 1.24 or newer (`go version`). No server, database or API key is needed.
+
+**2. Install the binary.**
+
+```bash
+git clone https://github.com/Episkey-G/codecairn && cd codecairn
+make install            # builds ~/.local/bin/codecairn
+codecairn doctor        # check: the binary and git are found
+```
+
+If `codecairn` is not found, `~/.local/bin` is missing from `PATH`: tell the user which shell profile to add it to.
+
+**3. Get a knowledge base.** Ask the user which case applies:
+
+- *The team already has one* (a git repository of packs): clone it, then `codecairn root <dir>` to make it the default.
+- *Start a new one*: `codecairn init ~/team-kb --pack <name>`, then `codecairn root ~/team-kb`. Suggest the user puts it in its own git repository; it must never be committed into a code repository.
+
+Check: `codecairn root` prints the knowledge base and why it was chosen.
+
+**4. Register the code repositories** the knowledge is about, one per line in `<kb>/repos.conf`: `name = path`, or `@name = path` for a project root holding several repositories. Use the user's real local paths. Check: `codecairn doctor` lists every repository; fix what it flags (wrong path, shallow clone, no remote) or tell the user.
+
+**5. Separate work and personal knowledge** (only if the user has more than one knowledge base). Add each one to `~/.config/codecairn/config.yml` under `workspaces:` (see the example in [Install and start a knowledge base](#install-and-start-a-knowledge-base)). Sessions then pick the knowledge base by the git repository they run in. Check: run `codecairn root` from inside a repository of each knowledge base.
+
+**6. Connect the agent.**
+
+- *Claude Code*: ask the user to run `/plugin marketplace add Episkey-G/codecairn` and `/plugin install codecairn@codecairn` (you cannot run slash commands). Without the plugin, merge the output of `codecairn hooks --print` into `.claude/settings.json` (all projects: `~/.claude/settings.json`). Use one or the other, never both, or every hook fires twice.
+- *Codex*: merge the output of `codecairn hooks --print --agent codex` into `~/.codex/hooks.json`, then ask the user to trust it once with `/hooks` inside Codex.
+
+Then run `codecairn install` to link the packs into the agents' skill directories. Check: `codecairn doctor` shows the hooks for each agent you set up.
+
+**7. Add the first entry** (new knowledge bases only): `codecairn new <pack>/<id> --kind <kind> --repo <repo> --path <glob>` creates a template with `verified` filled in. Fill it from what you can read in the code and leave `status: draft`. Then run `codecairn index`, `codecairn lint` and `codecairn eval`. Check: `codecairn find "<a question the entry answers>"` returns it.
+
+**8. Daily maintenance** (ask the user first, because it installs a timer): `codecairn schedule install --time 09:00`. Add `--distill` only if the user agrees to spend model quota on turning sessions into new knowledge. Check: `codecairn schedule status`.
+
+**9. Finish.** Tell the user what you set up, and that `codecairn ui` opens a local page to browse the knowledge and see what is used.
+
+After setup, the plugin's skill ([plugin/skills/codecairn/SKILL.md](plugin/skills/codecairn/SKILL.md)) tells agents how to work with the knowledge day to day: `brief` before editing, `review` before committing, `check` and `stamp --note` when an entry's code has changed.
 
 ## What an entry looks like
 

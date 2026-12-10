@@ -1,5 +1,5 @@
 // Package decide 管自动动作的放权：每种会改知识库的自动动作（triage 分诊、reverify 复核、tune 补触发词）
-// 分三档（借鉴 DeepSeek dsh-superagent 的 accept modes：先观察，看对了再放开）：
+// 分三档（先观察，看对了再放开）：
 //
 //	off      不做
 //	observe  照常判断，但只把“本来会怎么做”记进 state/decisions.jsonl，不写知识库；人可以逐条标同意或不同意
