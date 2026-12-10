@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Episkey-G/codecairn/internal/agentmem"
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/decide"
 	"github.com/Episkey-G/codecairn/internal/distill"
@@ -48,6 +49,7 @@ type Last struct {
 	Reverify string `json:"reverify,omitempty"`
 	Tune     string `json:"tune,omitempty"`
 	Feedback string `json:"feedback,omitempty"`
+	Memory   string `json:"memory,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
 
@@ -163,6 +165,16 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 						last.Reverify = "（观察档，没写入）" + last.Reverify
 					}
 					out(last.Reverify)
+				}
+			}
+			// Agent 自带记忆的核对：observe（默认）只记结果，auto 在过时的笔记后面加说明
+			if mode := decide.Mode(ws.Settings.Memory.Mode, false); mode != decide.Off {
+				t := triage.New(ws, store, nil)
+				t.Observe = mode == decide.Observe
+				sum := t.CheckMemory(agentmem.Scan(ws, agentmem.Dirs{}), ws.Settings.Memory.MaxItems, out)
+				if sum.Checked > 0 {
+					last.Memory = triage.FormatMemory(sum, t.Observe, false)
+					out(last.Memory)
 				}
 			}
 		}

@@ -108,6 +108,8 @@ Memory tools remember *what happened* in conversations and recall it by similari
 | Who can write | the model, auto-accepted | AI, only with code quotes checked verbatim; logged and revertible in git; optional human confirmation |
 | Infrastructure | daemon or server, DB, often embeddings | git and one static binary |
 
+codecairn also checks the memory your agents already keep. `codecairn memory check` reads the Claude Code auto memory and Codex memories that belong to your registered repositories, picks the notes that make claims about code, and checks each against a snapshot of the remote main branch: still accurate, stale, or not checkable from the code. A note is called stale only when the quoted code is found verbatim on main, the quoted file has no unmerged local changes, and an independent second prompt confirms the contradiction. By default (`memory.mode: observe`) results are only recorded (`codecairn memory` lists them). With `memory.mode: auto`, a stale note gets one dated line after it saying what is true now and where (the note itself is untouched; `codecairn memory undo --all` removes the lines). On the author's machine 15 of 40 sampled code notes (38%) were stale.
+
 > Status: pre-alpha. The engine is being extracted from a private prototype that has run daily on two internal systems for two months (~430 agent sessions). Interfaces will change. Output follows your locale (`CODECAIRN_LANG=en|zh`, or `lang:` in `~/.config/codecairn/config.yml`): help and `doctor` are translated so far, the rest of the CLI and the web page still speak Chinese.
 
 ## Quick start

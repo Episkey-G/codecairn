@@ -151,6 +151,13 @@ type Settings struct {
 		// 每次最多看几次“会话 × 打开过的条目”（每次一个模型调用）
 		MaxItems int `yaml:"max_items"`
 	} `yaml:"feedback"`
+	// Memory 是对 Agent 自带记忆（Claude Code 自动记忆、Codex 记忆）的核对（见 internal/triage/memory.go）
+	Memory struct {
+		// Mode：off 不核对；observe（默认）核对并记结果，不改笔记；auto 在过时的笔记后面加一段带依据的说明（codecairn memory undo 撤回）
+		Mode string `yaml:"mode"`
+		// 每次运行最多核对几条（新改的先核）
+		MaxItems int `yaml:"max_items"`
+	} `yaml:"memory"`
 	// 知识库的变更日志（进 git、只追加）：新建条目、核实结论都记一行，人能直接读、能 grep
 	LogFile string `yaml:"log_file"`
 	// Naming 是条目命名规范（见 naming.go 和 spec/ENTRY-FORMAT.md 的“命名”一节）
@@ -223,6 +230,7 @@ func DefaultSettings() Settings {
 	s.Triage.Runtime, s.Triage.RuntimeDays = "merge", 30
 	s.Triage.Conflicts, s.Triage.NewEntries = "note", "create"
 	s.Feedback.Auto, s.Feedback.MaxItems = true, 10
+	s.Memory.Mode, s.Memory.MaxItems = "observe", 10
 	s.Tune.Mode, s.Tune.MinSessions = "auto", 2
 	s.Naming.MaxLen = 32
 	return s

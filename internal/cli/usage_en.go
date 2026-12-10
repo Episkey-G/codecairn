@@ -73,6 +73,9 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
   reverify [<id>…] [--dry-run | --observe] [--limit N] | reverify undo <commit>
                                      re-verify CHANGED / TOUCHED entries against the diff: re-stamp if still true, correct
                                      from the code if not (quotes checked verbatim, independent second check), else leave it
+  memory [--json] | memory check [--limit N] [--dry-run] [--observe|--auto] | memory undo <note>|--all
+                                     check code claims in the agents' own memories (Claude Code auto memory, Codex) against
+                                     the code; with memory.mode: auto, stale notes get a dated note with evidence (revertible)
   report [SINCE]                     per-session use of the packs and what was distilled
   hook <prompt|tool|stop|instructions|session> [--agent claude|codex]
                                      called by agent hooks: read the event on stdin, write what to inject on stdout
