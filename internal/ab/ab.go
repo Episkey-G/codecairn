@@ -403,7 +403,15 @@ func Execute(ws *core.Workspace, qs []Question, opt Options) (*Result, error) {
 		r := &runs[order[k]]
 		if r.Err == "" {
 			q := byID[r.Q]
-			hits, contra, err := judge(ctx, opt, q, r.Answer)
+			// 评委偶尔给错个数或输出不成 JSON：重试几次，免得整次运行被排除、两组次数不一样
+			var hits []bool
+			var contra bool
+			var err error
+			for try := 0; try < 3; try++ {
+				if hits, contra, err = judge(ctx, opt, q, r.Answer); err == nil {
+					break
+				}
+			}
 			if err != nil {
 				r.Err = "评分失败：" + err.Error()
 			} else {
