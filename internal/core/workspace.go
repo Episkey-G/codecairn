@@ -55,6 +55,12 @@ type Settings struct {
 		// SteerFile 换成自己的文本（相对知识库根目录或绝对路径，UTF-8，不超过 4096 字节）；读不了或超长时用默认文本并记进 hook-errors。
 		Steer     string `yaml:"steer"`
 		SteerFile string `yaml:"steer_file"`
+		// BM25 为 on（默认）时，触发词、现象、标题都没命中，再按关键词相近程度（BM25，含正文）找一次，
+		// 分数不低于 BM25Min、且至少对上 BM25MinTerms 个不同的词才提示；off 关闭。
+		// 默认门槛 12 来自 30 天真实提问回放：当轮指对条目 11.8% → 22.4%，没打开条目的提问里多提示约 11%
+		BM25         string  `yaml:"bm25"`
+		BM25Min      float64 `yaml:"bm25_min"`
+		BM25MinTerms int     `yaml:"bm25_min_terms"`
 	} `yaml:"route"`
 	Distill struct {
 		// 只处理 cwd 含这些片段的会话；空表示全部捕获到的会话
@@ -143,6 +149,13 @@ type Settings struct {
 		// 每次最多看几次“会话 × 打开过的条目”（每次一个模型调用）
 		MaxItems int `yaml:"max_items"`
 	} `yaml:"feedback"`
+	// Memory 是对 Agent 自带记忆（Claude Code 自动记忆、Codex 记忆）的核对（见 internal/triage/memory.go）
+	Memory struct {
+		// Mode：off 不核对；observe（默认）核对并记结果，不改笔记；auto 在过时的笔记后面加一段带依据的说明（codecairn memory undo 撤回）
+		Mode string `yaml:"mode"`
+		// 每次运行最多核对几条（新改的先核）
+		MaxItems int `yaml:"max_items"`
+	} `yaml:"memory"`
 	// 知识库的变更日志（进 git、只追加）：新建条目、核实结论都记一行，人能直接读、能 grep
 	LogFile string `yaml:"log_file"`
 	// Naming 是条目命名规范（见 naming.go 和 spec/ENTRY-FORMAT.md 的“命名”一节）
@@ -203,6 +216,7 @@ func DefaultSettings() Settings {
 	s.Rules.Prefix = "cairn-"
 	s.Stamp.Mode, s.Stamp.RequireTTY = "agent", true
 	s.Route.MinScore, s.Route.RelToTop, s.Route.TopK, s.Route.HintLimit = 4.0, 0.5, 3, 900
+	s.Route.BM25Min, s.Route.BM25MinTerms = 12.0, 3
 	s.Distill.Model, s.Distill.BudgetPerCall = "haiku", "0.2"
 	s.Distill.SinceDays, s.Distill.Limit, s.Distill.MaxSourceChars = 3, 30, 9000
 	s.Report.SkipDirs = []string{"private-var", "private-tmp"}
@@ -214,6 +228,7 @@ func DefaultSettings() Settings {
 	s.Triage.Runtime, s.Triage.RuntimeDays = "merge", 30
 	s.Triage.Conflicts, s.Triage.NewEntries = "note", "create"
 	s.Feedback.Auto, s.Feedback.MaxItems = true, 10
+	s.Memory.Mode, s.Memory.MaxItems = "observe", 10
 	s.Tune.Mode, s.Tune.MinSessions = "auto", 2
 	s.Naming.MaxLen = 32
 	return s

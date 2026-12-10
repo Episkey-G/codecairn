@@ -114,6 +114,9 @@ const usage = `codecairn 命令行。
   reverify [<id>…] [--dry-run | --observe] [--limit N] | reverify undo <提交号>
                                      复核过期条目（CHANGED、TOUCHED）：对照代码改动判断，还成立就刷新核实点，
                                      不成立就按代码改正（逐字引用核对 + 独立复核，进 git、可撤回），判断不了的留给人
+  memory [--json] | memory check [--limit N] [--dry-run] [--observe|--auto] | memory undo <记忆>|--all
+                                     核对 Agent 自带的记忆（Claude Code 自动记忆、Codex 记忆）里讲代码的笔记还对不对；
+                                     memory.mode: auto 时在过时的笔记后面加一段带依据的说明（原文不动、可撤回）
   report [起始日期]                   各会话对知识包的使用和沉淀统计
   hook <prompt|tool|stop|instructions|session> [--agent claude|codex]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
@@ -609,6 +612,9 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		}
 		env.out(triage.Format(sum, t.DryRun))
 		return 0, nil
+
+	case "memory":
+		return runMemory(env, root, rest)
 
 	case "reverify":
 		a, err := parse(rest, []string{"dry-run", "observe"}, []string{"limit"})

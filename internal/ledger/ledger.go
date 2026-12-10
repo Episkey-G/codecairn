@@ -192,3 +192,22 @@ func LoadUsage(ws *core.Workspace, since time.Time) Usage {
 	}
 	return u
 }
+
+// Seen 是这个会话已经提示过的 key（不改记录）。
+func Seen(ws *core.Workspace, sessionID string) map[string]bool {
+	seen := map[string]bool{}
+	if sessionID == "" {
+		return seen
+	}
+	data, err := os.ReadFile(filepath.Join(ws.State("hook-seen"), unsafeID.ReplaceAllString(sessionID, "")+".json"))
+	if err != nil {
+		return seen
+	}
+	var list []string
+	if json.Unmarshal(data, &list) == nil {
+		for _, k := range list {
+			seen[k] = true
+		}
+	}
+	return seen
+}

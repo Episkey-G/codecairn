@@ -131,3 +131,20 @@ func TestInScopeProjectRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestBM25Search(t *testing.T) {
+	idx := match.BuildBM25([]match.BM25Fields{
+		{ID: "a", Title: "订单导出任务", Body: "导出任务挂在 cron 上，重跑用 make export-retry。"},
+		{ID: "b", Title: "网关签名校验", Body: "签名错误返回 170。"},
+	})
+	hits := idx.Search("export-retry 怎么重跑", nil, 0.1, 2, 3)
+	if len(hits) != 1 || hits[0].ID != "a" {
+		t.Fatalf("%+v", hits)
+	}
+	if hits := idx.Search("export-retry 怎么重跑", map[string]bool{"b": true}, 0.1, 1, 3); len(hits) != 0 {
+		t.Fatalf("allowed filter: %+v", hits)
+	}
+	if hits := idx.Search("export-retry", nil, 0.1, 2, 3); len(hits) != 0 {
+		t.Fatalf("min terms: %+v", hits)
+	}
+}
