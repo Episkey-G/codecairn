@@ -12,7 +12,7 @@ symptoms:
 anchors:
   - repo: codecairn
     paths: [internal/hooks/**, internal/render/**, internal/ledger/**]
-    verified: bfc6e7dd587f
+    verified: 660c3f2e7b02
     claims:
       - text: hook 出错和 panic 都被吞掉，只记进账本
         file: internal/hooks/hooks.go

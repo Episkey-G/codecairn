@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'PingFang SC','Microsoft YaHei',monospace">
+  <title>codecairn eval: offline routing replay</title>
+  <rect width="960" height="300" rx="16" fill="#16181d"/>
+  <circle cx="28" cy="24" r="6" fill="#ff5f57"/><circle cx="48" cy="24" r="6" fill="#febc2e"/><circle cx="68" cy="24" r="6" fill="#28c840"/>
+  <text x="480" y="29" font-size="12" fill="#8b93a7" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">codecairn --root examples/kb eval</text>
+  <g font-size="13.5">
+    <text x="28" y="70" fill="#7b8cff">$ <tspan fill="#fff">codecairn --root examples/kb eval</tspan></text>
+    <text x="28" y="100" fill="#e6e8ef"><tspan fill="#28c840">✓</tspan> #1 [正例] 想加一个新的 hook 事件     → <tspan fill="#9aa6ff">cc-hook-event-add</tspan>(7.5)</text>
+    <text x="28" y="124" fill="#e6e8ef"><tspan fill="#28c840">✓</tspan> #3 [正例] hook 报错会不会挡住用户的提问 → <tspan fill="#9aa6ff">cc-hook-hot-path</tspan>(8.9)</text>
+    <text x="28" y="148" fill="#e6e8ef"><tspan fill="#28c840">✓</tspan> #4 [正例] Go 正则不支持后顾怎么写词边界 → <tspan fill="#9aa6ff">cc-go-text</tspan>(9.0)</text>
+    <text x="28" y="172" fill="#e6e8ef"><tspan fill="#28c840">✓</tspan> #6 [正例] 怎么接入 Codex             → <tspan fill="#9aa6ff">cc-hook-event-add</tspan>(6.0)</text>
+    <text x="28" y="196" fill="#e6e8ef"><tspan fill="#28c840">✓</tspan> #7 [负例] 写一个 Go 的 LRU 缓存       → 无（不该命中）</text>
+    <text x="28" y="220" fill="#e6e8ef"><tspan fill="#28c840">✓</tspan> #8 [负例] 今天天气怎么样             → 无（不该命中）</text>
+    <text x="28" y="258" fill="#fff" font-weight="700">路由回放：8 题，通过 8，失败 0</text>
+    <text x="28" y="280" fill="#8b93a7" font-size="12">positives must hit the right entry, negatives must hit nothing · no model, runs in CI</text>
+  </g>
+</svg>

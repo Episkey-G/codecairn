@@ -9,7 +9,7 @@ triggers: [路由打分, 最低分阈值, 调路由, 调阈值, 权重, min_scor
 anchors:
   - repo: codecairn
     paths: [internal/match/**, internal/evals/**]
-    verified: bfc6e7dd587f
+    verified: 660c3f2e7b02
     claims:
       - text: 触发词权重按有效长度（中文一个字算 2）计算
         file: internal/match/match.go

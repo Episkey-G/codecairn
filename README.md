@@ -6,32 +6,135 @@
 
 <p align="center"><b>Verified, code-anchored engineering knowledge for AI coding agents.</b></p>
 
+<p align="center">
+  <a href="https://github.com/Episkey-G/codecairn/actions/workflows/ci.yml"><img src="https://github.com/Episkey-G/codecairn/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/go-%E2%89%A51.24-00ADD8.svg" alt="Go 1.24+">
+  <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex-7b8cff.svg" alt="Claude Code | Codex">
+  <img src="https://img.shields.io/badge/status-pre--alpha-orange.svg" alt="Status: pre-alpha">
+</p>
+
+<p align="center">
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#connect-your-agent">Connect your agent</a> ·
+  <a href="#setup-guide-for-ai-agents">Setup guide for AI agents</a> ·
+  <a href="#commands">Commands</a> ·
+  <a href="spec/ENTRY-FORMAT.md">Entry format</a> ·
+  <a href="docs/ARCHITECTURE.md">Architecture (中文)</a>
+</p>
+
 <p align="center"><sub>A cairn is the stack of stones hikers leave to mark a trail that someone has already walked and checked.</sub></p>
 
-Every entry says which code it is about and which commit it was verified against. It shows up when the agent touches that code, and when the code moves, `codecairn check` tells you exactly what to re-check. Plain Markdown in git: no server, no database, no embeddings, no model on the hot path.
+## What is codecairn?
 
-> Status: pre-alpha. The engine is being extracted from a private prototype that has run daily on two internal systems for two months (~430 agent sessions). Interfaces will change. 中文设计文档见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+**codecairn gives coding agents the things they cannot work out by reading the code**: troubleshooting SOPs, flow maps across services, pitfalls and invariants, change recipes. Each entry says which code it is about and which commit it was verified against. It shows up on its own when the agent touches that code, and when the code moves, codecairn says exactly which claim to re-check. Plain Markdown in git: no server, no database, no embeddings, no model on the hot path.
 
-## Why not a memory tool?
+| Part | What it does | You use it when |
+|---|---|---|
+| **Entries** | Markdown with anchors (repo, paths, line fingerprints) and the commit each was verified against | you want knowledge that is reviewed like code and travels with the team |
+| **Hooks** | route prompts and file reads to the right entry in ~10 ms, without calling a model | you want the agent to see the pitfall *before* it edits the file |
+| **Maintenance** | daily check against `origin/main`; optional AI triage and re-verification, each write quoted against the code and revertible | you want the knowledge to stay true without babysitting it |
 
-Memory tools remember *what happened* in conversations and recall it by similarity. codecairn keeps *what is true about the code*: troubleshooting SOPs, flow maps, pitfalls and invariants, change recipes. These are things an agent cannot re-derive by reading code, and they silently rot when the code changes.
+<p align="center">
+  <img src="docs/assets/workflow.svg" width="900" alt="How codecairn works: code repos and agent sessions feed knowledge packs in git; hooks deliver the right entry to the agent">
+</p>
+
+## How it works
+
+### Knowledge anchored to code
+
+An entry is a Markdown file with frontmatter. Its anchors say which repository, paths and even which single lines of code it is about, and `verified` records the `origin/main` commit it was checked against, per repository. One entry can span several repositories, which is how a request path through a set of microservices gets written down once.
+
+<p align="center">
+  <img src="docs/assets/ui-anchors.png" width="860" alt="An entry's anchors and freshness in codecairn ui">
+  <br><sub>An entry's claims, each pinned to a unique line of code, with the commit it was verified at.</sub>
+</p>
+
+### Knows when it's stale, claim by claim
+
+`codecairn check` asks git what moved since each entry was verified, then looks for every claim's fingerprint line. A commit that only touched the file is TOUCHED and raises no alert; a claim whose line disappeared is CHANGED, and the output names the claim and the diff to read. Nothing that can't be checked is ever reported fresh.
+
+<p align="center">
+  <img src="docs/assets/freshness.svg" width="900" alt="Freshness states: FRESH, TOUCHED, CHANGED, GONE, UNKNOWN">
+</p>
+
+### Shows up where the work is
+
+Hooks run on every prompt and every file the agent reads, edits or greps, in about 10 ms and without calling a model. They match symptoms, error codes, trigger phrases (mixed Chinese and English included) and paths, and inject one line per entry with its freshness and a short gist. If nothing matches but the session is inside an anchored repository, the agent gets the pack's entry list once, so it can pick an entry asked about in other words.
+
+<p align="center">
+  <img src="docs/assets/hint.svg" width="900" alt="A prompt hint injected by codecairn">
+  <br><sub>A real hint from <code>examples/kb</code>. Hints use the language the entries are written in.</sub>
+</p>
+
+### Keeps itself up to date
+
+A daily job (launchd, systemd or cron) checks every knowledge base. With `--distill` it also turns new sessions into candidate facts and triages them: duplicates are merged, additions the code supports are appended, sentences the code proves wrong are replaced after an independent second check, and contradictions the code can't settle are noted on the entry. Entries whose code changed are re-verified. Every write quotes the remote main branch, is checked verbatim, lands as its own commit and has an `undo`. Each automatic action can run `off`, `observe` (record what it would do) or `auto`, and a weekly digest says what was done.
+
+### Shows what it's worth
+
+Every hint leaves a receipt: was the entry opened, did the problem come back. `codecairn eval` replays routing offline on each pack's questions, `codecairn effect` compares similar prompts before and after the knowledge base existed (steps before editing, time, tokens, corrections), and `codecairn bench` scores models answering with and without it.
+
+<p align="center">
+  <img src="docs/assets/eval.svg" width="900" alt="codecairn eval: offline routing replay on examples/kb">
+  <br><sub>Routing replay on <code>examples/kb</code>: each pack carries its own positive and negative questions.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/assets/ui-entries.png" width="860" alt="codecairn ui: entries with freshness and gists">
+  <br><sub><code>codecairn ui</code>: a local page (no server, no database) to browse packs, freshness, history and usage.</sub>
+</p>
+
+## Why codecairn?
+
+- **Verified against a commit, per repository.** "Is this still true?" becomes a `git log`, not a guess.
+- **Stale at the level of a claim.** TOUCHED vs CHANGED keeps alerts rare and precise, so people keep reading them.
+- **Delivered at the moment of need.** Prompt and file hooks, ~10 ms, no model call, explainable scores.
+- **No write without evidence.** AI keeps the knowledge current, but every verdict quotes the code and every write can be undone.
+- **Measured, not assumed.** Receipts, offline replay, before/after comparison and a model benchmark ship with it.
+- **Nothing to operate.** One static binary and git; work and personal knowledge stay apart automatically.
+
+## How it compares to memory tools
+
+
+Memory tools remember *what happened* in conversations and recall it by similarity. codecairn keeps *what is true about the code*. Use both: memory for the journey, codecairn for the verified conclusions.
 
 | | Memory tools | codecairn |
 |---|---|---|
-| A unit of knowledge is about | a conversation | anchors: repo, paths, (soon) symbols and line fingerprints |
+| A unit of knowledge is about | a conversation | anchors: repo, paths, line fingerprints |
 | Staleness | time decay or model reconciliation | `git log <verified>..origin/main -- <watched paths>`, per repo |
 | Delivery | similarity recall per prompt | prompt routing **and** file context when the agent reads, edits or greps anchored code |
-| Who can write | the model, auto-accepted | the agent re-verifies against the diff and stamps with a written note; logged, reversible in git; optional human confirmation (`stamp.mode: human`) |
+| Who can write | the model, auto-accepted | AI, only with code quotes checked verbatim; logged and revertible in git; optional human confirmation |
 | Infrastructure | daemon or server, DB, often embeddings | git and one static binary |
 
-Use both: memory for the journey, codecairn for the verified conclusions.
+> Status: pre-alpha. The engine is being extracted from a private prototype that has run daily on two internal systems for two months (~430 agent sessions). Interfaces will change. Output follows your locale (`CODECAIRN_LANG=en|zh`, or `lang:` in `~/.config/codecairn/config.yml`): help and `doctor` are translated so far, the rest of the CLI and the web page still speak Chinese.
 
-## Try it on this repo
+## Quick start
+
+| I want to… | Do this |
+|---|---|
+| see it work in two minutes | install, then [try it on this repo](#1-try-it-on-this-repo) |
+| write down what my team knows | [start your own knowledge base](#2-start-your-own-knowledge-base) |
+| have my agent set everything up | give it the [setup guide for AI agents](#setup-guide-for-ai-agents) |
+| keep knowledge current without effort | [daily check](#daily-check) and [nothing needs you](#nothing-needs-you) |
+| use DeepSeek, MiniMax or another API | [other models](#other-models-deepseek-minimax-openai-compatible) |
+
+### Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Episkey-G/codecairn/main/scripts/install.sh | sh
+```
+
+A single static binary for macOS and Linux (amd64, arm64) goes to `~/.local/bin`; the checksum is verified. Pin a version with `CODECAIRN_VERSION=0.1.0`, or build from source with Go 1.24+: `git clone https://github.com/Episkey-G/codecairn && cd codecairn && make install`.
+
+### 1. Try it on this repo
 
 `examples/kb` is a real knowledge base about codecairn itself, anchored to this repository's code (it is also what we use while developing codecairn):
 
 ```bash
-make install
+git clone https://github.com/Episkey-G/codecairn && cd codecairn
+make install                                             # ~/.local/bin/codecairn
 codecairn --root examples/kb check --all --no-fetch      # 5 entries, freshness per anchored claim
 codecairn --root examples/kb find "想加一个新的 hook 事件"   # model-free routing, with the reasons
 codecairn --root examples/kb brief codecairn:internal/match
@@ -40,19 +143,51 @@ codecairn --root examples/kb eval                        # offline routing repla
 codecairn --root examples/kb ui                          # local web page: browse, review queue, observability
 ```
 
+### 2. Start your own knowledge base
+
+```bash
+codecairn init ~/team-kb --pack payments        # skeleton: config, repo registry, first pack, eval template
+codecairn root ~/team-kb                        # make it the default
+echo "payments-api = ~/code/payments-api" >> ~/team-kb/repos.conf
+codecairn --root ~/team-kb new payments/refund-idempotency \
+    --kind pitfall --repo payments-api --path 'internal/refund/**'
+codecairn install && codecairn doctor           # link packs into agent skill dirs, then self-check
+```
+
+More in [Install and start a knowledge base](#install-and-start-a-knowledge-base). Or hand the whole job to your agent: point it at the [setup guide for AI agents](#setup-guide-for-ai-agents).
+
+## Connect your agent
+
+| Agent | How | Details |
+|---|---|---|
+| **Claude Code** | `/plugin marketplace add Episkey-G/codecairn`, then `/plugin install codecairn@codecairn`; or paste `codecairn hooks --print` into your settings | [Claude Code plugin](#claude-code-plugin) |
+| **Codex** | merge `codecairn hooks --print --agent codex` into `~/.codex/hooks.json`, then trust it with `/hooks` | [Codex](#codex) |
+| **Anything else** | `codecairn install` links packs as Agent Skills and writes path-triggered rules as a fallback; `codecairn find` / `brief` / `review` work from any shell | [Commands](#commands) |
+
+Both agents get the same hooks: prompt routing, hints when a file or command touches anchored code, the session-start check, and capture for `distill`. `codecairn doctor` checks that they are wired up, and only once.
+
+## Common issues
+
+- **No hints in a session.** Run `codecairn doctor` inside the repository: it says which knowledge base the directory maps to, whether the hooks are wired up (and not twice), and whether the route table is current. A repository no knowledge base claims gets no hints by design; `codecairn claim` assigns it.
+- **Everything is UNKNOWN.** The repository is not in `repos.conf`, the path is wrong, it is a shallow clone, or the `verified` commit is not in your clone. `codecairn check <id>` names the reason.
+- **Hints fire twice in Claude Code.** Both the plugin and `hooks --print` in settings are active; keep one.
+- **Output is in the wrong language.** Set `CODECAIRN_LANG=en` (or `zh`), or `lang:` in `~/.config/codecairn/config.yml`; timers and hooks often run without your shell's locale.
+- **macOS blocks the binary.** Binaries installed with the script are not quarantined; if you downloaded one in a browser, run `xattr -d com.apple.quarantine ~/.local/bin/codecairn`.
+
 ## Setup guide for AI agents
 
 If a user asks you (an AI coding agent) to install codecairn or connect it to their work, follow these steps in order. Each step ends with a check; stop and report to the user if a check fails. Run commands yourself; ask the user only where a step says so.
 
-**1. Prerequisites.** `git` and Go 1.24 or newer (`go version`). No server, database or API key is needed.
+**1. Prerequisites.** `git` and `curl`. No server, database or API key is needed. Go 1.24+ only if you build from source.
 
 **2. Install the binary.**
 
 ```bash
-git clone https://github.com/Episkey-G/codecairn && cd codecairn
-make install            # builds ~/.local/bin/codecairn
+curl -fsSL https://raw.githubusercontent.com/Episkey-G/codecairn/main/scripts/install.sh | sh
 codecairn doctor        # check: the binary and git are found
 ```
+
+If the script reports no release or an unsupported platform, build from source instead: `git clone https://github.com/Episkey-G/codecairn && cd codecairn && make install`.
 
 If `codecairn` is not found, `~/.local/bin` is missing from `PATH`: tell the user which shell profile to add it to.
 
@@ -155,8 +290,8 @@ codecairn lint                   model-free structural check: unregistered repos
 codecairn schedule install       daily `check --all` + `lint` via launchd / systemd / cron (`--time HH:MM`,
                                  `--distill` to also extract candidates, which costs tokens); `status`,
                                  `uninstall`, `run` (what the timer calls, also handy by hand)
-codecairn claim [DIR --to KB | --ignore]   repositories you worked in that no knowledge base claims yet;
-                                 assign one to a knowledge base or ignore it
+codecairn claim [DIR --to KB | --ignore | --auto]   repositories you worked in that no knowledge base claims yet;
+                                 assign one to a knowledge base or ignore it; --auto does what the daily run does
 codecairn install                link packs into agent skill dirs; generate fallback path rules
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
 codecairn hooks --print [--agent codex]   print the Claude Code hooks snippet (or Codex's ~/.codex/hooks.json)
@@ -284,7 +419,7 @@ Nothing is written on the model's word alone: every supported or refuted verdict
 Knowledge rots when nobody looks. One command installs a daily check with the scheduler your OS already has, the way `git maintenance start` does (launchd on macOS, a systemd user timer on Linux, cron otherwise):
 
 ```bash
-codecairn schedule install --time 09:00   # every registered knowledge base: fetch, check --all, lint; 0 tokens
+codecairn schedule install --time 09:00   # claim unclaimed repos, then every registered knowledge base: fetch, check --all, lint; 0 tokens
 codecairn schedule run                    # run it once now
 codecairn schedule status                 # timer, and each knowledge base's last result
 codecairn schedule uninstall              # removes the timer, its log and its record
@@ -354,7 +489,18 @@ Each question gets the same context a real session gets (the hook's hint, freshn
 
 **Distill token use.** Each run sends only what is new: a session that continued since the last run sends just the new part (plus a short overlap), and a session with under 800 new characters waits for the next run. Rules and the entry catalogue sit in the system prompt, identical across calls, so providers with prefix caching (Anthropic, DeepSeek) bill them at the cache rate. Candidates are checked against their target entry in one call per entry rather than one per candidate, near-verbatim duplicates of an entry sentence are dropped without a model call, and the entry is sent without its frontmatter. `codecairn distill --dry-run` estimates the tokens before you spend them.
 
-Development: `make check` (gofmt, vet, race-enabled tests, denylist scan).
+Development: `make check` (gofmt, vet, race-enabled tests, denylist scan). Releases: push a tag like `v0.1.0`; the release workflow builds macOS and Linux binaries (amd64, arm64) with checksums, which `scripts/install.sh` downloads.
+
+## Learn more
+
+- [spec/ENTRY-FORMAT.md](spec/ENTRY-FORMAT.md): the entry format, kinds, anchors, claims and naming.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): design, data model, runtime, the maintenance pipeline (Chinese).
+- [examples/kb](examples/kb): a working knowledge base about this repository.
+- [plugin/skills/codecairn/SKILL.md](plugin/skills/codecairn/SKILL.md): how agents are told to use it day to day.
+
+## Contributing
+
+Issues and pull requests are welcome. Before sending one, run `make check` (gofmt, vet, race-enabled tests, denylist scan). Changes to routing should keep `codecairn --root examples/kb eval` passing; changes to user-visible output should keep both languages working.
 
 ## License
 

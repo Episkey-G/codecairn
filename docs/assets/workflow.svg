@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+  <title>How codecairn works</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#8b93a7"/></marker>
+    <linearGradient id="kb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#eef0ff"/><stop offset="1" stop-color="#e2e6ff"/></linearGradient>
+  </defs>
+  <rect width="960" height="360" rx="18" fill="#ffffff"/>
+  <rect x=".5" y=".5" width="959" height="359" rx="18" fill="none" stroke="#e4e7ee"/>
+
+  <!-- left: code repos -->
+  <g>
+    <rect x="32" y="56" width="190" height="96" rx="12" fill="#f6f7f9" stroke="#d9dde6"/>
+    <text x="52" y="88" font-size="15" font-weight="600" fill="#16181d">Code repositories</text>
+    <text x="52" y="112" font-size="12.5" fill="#5b6273">origin/main of every repo</text>
+    <text x="52" y="132" font-size="12.5" fill="#5b6273">the knowledge is about</text>
+  </g>
+  <g>
+    <rect x="32" y="208" width="190" height="96" rx="12" fill="#f6f7f9" stroke="#d9dde6"/>
+    <text x="52" y="240" font-size="15" font-weight="600" fill="#16181d">Agent sessions</text>
+    <text x="52" y="264" font-size="12.5" fill="#5b6273">Claude Code, Codex:</text>
+    <text x="52" y="284" font-size="12.5" fill="#5b6273">what was found and fixed</text>
+  </g>
+
+  <!-- middle: knowledge packs -->
+  <rect x="360" y="96" width="240" height="168" rx="16" fill="url(#kb)" stroke="#7b8cff" stroke-width="1.5"/>
+  <text x="480" y="130" font-size="16" font-weight="700" fill="#16181d" text-anchor="middle">Knowledge packs</text>
+  <text x="480" y="152" font-size="12.5" fill="#4a5168" text-anchor="middle">Markdown in git</text>
+  <g font-size="12" fill="#16181d">
+    <rect x="380" y="168" width="200" height="24" rx="6" fill="#fff" stroke="#cfd5ff"/><text x="392" y="185">anchors: repo, paths, lines</text>
+    <rect x="380" y="198" width="200" height="24" rx="6" fill="#fff" stroke="#cfd5ff"/><text x="392" y="215">verified: commit per repo</text>
+    <rect x="380" y="228" width="200" height="24" rx="6" fill="#fff" stroke="#cfd5ff"/><text x="392" y="245">log.md: every change, revertible</text>
+  </g>
+
+  <!-- right: agent at work -->
+  <rect x="738" y="132" width="190" height="96" rx="12" fill="#16181d"/>
+  <text x="758" y="164" font-size="15" font-weight="600" fill="#fff">Agent at work</text>
+  <text x="758" y="188" font-size="12.5" fill="#c9cdd8">sees the right entry</text>
+  <text x="758" y="208" font-size="12.5" fill="#c9cdd8">before it edits the file</text>
+
+  <!-- arrows -->
+  <path d="M222 104 C300 104 300 140 358 140" fill="none" stroke="#8b93a7" stroke-width="1.6" marker-end="url(#a)"/>
+  <text x="246" y="74" font-size="12" font-weight="600" fill="#2f7d4f">check</text>
+  <text x="246" y="90" font-size="11" fill="#5b6273">what moved since verified?</text>
+
+  <path d="M222 256 C300 256 300 220 358 220" fill="none" stroke="#8b93a7" stroke-width="1.6" marker-end="url(#a)"/>
+  <text x="246" y="292" font-size="12" font-weight="600" fill="#2f7d4f">distill → triage</text>
+  <text x="246" y="310" font-size="11" fill="#5b6273">write only what the code quotes prove</text>
+
+  <path d="M600 180 L736 180" fill="none" stroke="#8b93a7" stroke-width="1.6" marker-end="url(#a)"/>
+  <text x="610" y="166" font-size="12" font-weight="600" fill="#3d4fd6">hooks, ~10 ms</text>
+  <text x="610" y="202" font-size="11" fill="#5b6273">prompt + file routing,</text>
+  <text x="610" y="218" font-size="11" fill="#5b6273">no model call</text>
+
+  <path d="M440 96 C440 40 520 40 520 92" fill="none" stroke="#8b93a7" stroke-width="1.6" marker-end="url(#a)"/>
+  <text x="480" y="34" font-size="12" font-weight="600" fill="#2f7d4f" text-anchor="middle">reverify / stamp</text>
+
+  <path d="M833 228 C833 330 480 330 480 266" fill="none" stroke="#8b93a7" stroke-width="1.6" stroke-dasharray="5 5" marker-end="url(#a)"/>
+  <text x="660" y="324" font-size="11" fill="#5b6273" text-anchor="middle">receipts: was the hint used? did the problem recur?</text>
+</svg>

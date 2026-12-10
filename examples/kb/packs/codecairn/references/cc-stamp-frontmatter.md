@@ -9,7 +9,7 @@ triggers: [stamp, 说法指纹, 指纹不唯一, 刷新核实提交, 注释弄�
 anchors:
   - repo: codecairn
     paths: [internal/fresh/stamp.go, internal/proposal/**]
-    verified: bfc6e7dd587f
+    verified: 660c3f2e7b02
     claims:
       - text: 旧写法只在 verified_commits 区块里替换
         file: internal/fresh/stamp.go
