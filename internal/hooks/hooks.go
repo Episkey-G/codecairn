@@ -27,7 +27,67 @@ import (
 	"github.com/Episkey-G/codecairn/internal/render"
 )
 
-func onPrompt(ws *core.Workspace, ev *agent.Event) string { return prompt(ws, ev, false) }
+func onPrompt(ws *core.Workspace, ev *agent.Event) string {
+	out := prompt(ws, ev, false)
+	if s := steerOnce(ws, ev); s != "" {
+		if out == "" {
+			return s
+		}
+		return out + "\n\n" + s
+	}
+	return out
+}
+
+// steerOnce 是这个会话第一次提问时附上的引导语（route.steer: off 关闭）。每个会话只给一次：
+// 进了对话历史以后，后面每一轮都在缓存里，几乎不再花钱。没有会话 id 时不给，免得每轮重复。
+func steerOnce(ws *core.Workspace, ev *agent.Event) string {
+	if ws.Settings.Route.Steer == "off" || ev.SessionID == "" || !inRepos(ws, ev.Cwd) {
+		return ""
+	}
+	if len(ledger.SeenFilter(ws, ev.SessionID, []string{"steer"})) == 0 {
+		return ""
+	}
+	text := steerText(ws)
+	ledger.LogRoute(ws, "steer", ev.SessionID, ev.Cwd, nil, map[string]any{"chars": utf8.RuneCountInString(text)})
+	return text
+}
+
+// inRepos 是 cwd 在不在这个知识库登记的某个仓库（或项目根目录）里：别的目录里的会话不归它管，不加引导语。
+func inRepos(ws *core.Workspace, cwd string) bool {
+	if cwd == "" {
+		return false
+	}
+	c := core.RealPath(cwd)
+	for _, p := range realRepos(ws.Repos) {
+		if p != "" && (c == p || strings.HasPrefix(c, p+string(filepath.Separator))) {
+			return true
+		}
+	}
+	return false
+}
+
+// steerText 是要附上的引导语：route.steer_file 有效时用它，否则用默认文本。
+func steerText(ws *core.Workspace) string {
+	f := ws.Settings.Route.SteerFile
+	if f == "" {
+		return render.DefaultSteer
+	}
+	p := core.ExpandUser(f)
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(ws.Root, p)
+	}
+	b, err := os.ReadFile(p)
+	t := strings.TrimSpace(string(b))
+	switch {
+	case err != nil:
+		ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": "steer", "error": "读不了 route.steer_file：" + err.Error()})
+	case t == "" || len(b) > render.SteerMaxBytes || !utf8.Valid(b):
+		ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": "steer", "error": fmt.Sprintf("route.steer_file 要是非空 UTF-8、不超过 %d 字节：%s", render.SteerMaxBytes, f)})
+	default:
+		return t
+	}
+	return render.DefaultSteer
+}
 
 // Preview 是这句话在 cwd 下会注入的提示，和真实 hook 的文字一样，但不记日志、不按会话去重：
 // 对照测试（codecairn ab）拿它给“有知识库”组生成提示。

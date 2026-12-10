@@ -32,6 +32,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/effect"
 	"github.com/Episkey-G/codecairn/internal/hooks"
+	"github.com/Episkey-G/codecairn/internal/render"
 )
 
 // Question 是一道对照测试题。
@@ -113,8 +114,8 @@ type Result struct {
 	SteerOnKB bool   `json:"steer_on_kb,omitempty"`
 }
 
-// DefaultSteer 是 --steer builtin 用的引导语：只讲怎么少走步数，不讲知识库。
-const DefaultSteer = "省步骤：每次工具调用都会把整段对话重新发一遍，步数决定成本。先想清楚要找什么，用一两次有针对性的搜索定位代码；只读需要的那几段，不整文件通读；互不依赖的搜索和读取放在同一轮里一起发；证据够回答就停，不为了保险继续翻。"
+// DefaultSteer 是 --steer builtin 用的引导语，和 hook 默认注入的是同一段（render.DefaultSteer）。
+const DefaultSteer = render.DefaultSteer
 
 // SteerResultPath 是引导语对照的结果文件。
 func SteerResultPath(ws *core.Workspace) string { return ws.State("ab-steer-results.json") }

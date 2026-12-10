@@ -40,13 +40,16 @@ anchors:
 正文
 `
 
+// noSteer 关掉每会话一次的引导语，别的测试只看条目提示；引导语单独测（TestSteerOncePerSession）。
+const noSteer = "route:\n  steer: \"off\"\n"
+
 func setup(t *testing.T) (*core.Workspace, *core.Store, string, string) {
 	base := t.TempDir()
 	proj := filepath.Join(base, "proj")
 	gw := filepath.Join(proj, "gateway")
 	_ = os.MkdirAll(filepath.Join(gw, ".git"), 0o755)
 	root := tk.MakeKB(t, filepath.Join(base, "kb"), map[string]string{"gw": gw, "@proj": proj},
-		map[tk.PackKey]string{{Pack: "demo", ID: "sig"}: entry}, "")
+		map[tk.PackKey]string{{Pack: "demo", ID: "sig"}: entry}, noSteer)
 	ws, st := tk.Open(t, root)
 	if _, err := index.WriteIndexes(st); err != nil {
 		t.Fatal(err)
@@ -458,7 +461,7 @@ func TestPromptMissLogged(t *testing.T) {
 
 func TestPromptMissOff(t *testing.T) {
 	ws, _, gw, _ := setup(t)
-	tk.WriteFile(t, ws.Path("codecairn.yml"), tk.ReadFile(t, ws.Path("codecairn.yml"))+"\nroute:\n  log_prompts: \"off\"\n")
+	tk.WriteFile(t, ws.Path("codecairn.yml"), "route:\n  steer: \"off\"\n  log_prompts: \"off\"\n")
 	hook(t, "prompt", map[string]any{"session_id": "m1", "prompt": "订单导出的定时任务怎么重跑", "cwd": gw}, ws.Root)
 	if _, err := os.Stat(ws.State("route-log.jsonl")); err == nil {
 		t.Fatalf("log_prompts off: nothing should be logged: %s", tk.ReadFile(t, ws.State("route-log.jsonl")))
@@ -535,7 +538,7 @@ func TestCatalogOnMiss(t *testing.T) {
 	if out := miss("s2", "调用情报接口查一下这个ip的地区", other); out != "" {
 		t.Fatalf("outside the anchored repos: %s", out)
 	}
-	tk.WriteFile(t, filepath.Join(ws.Root, core.ConfigName), "route:\n  catalog_on_miss: off\n")
+	tk.WriteFile(t, filepath.Join(ws.Root, core.ConfigName), "route:\n  steer: \"off\"\n  catalog_on_miss: off\n")
 	if out := miss("s3", "调用情报接口查一下这个ip的地区", gw); out != "" {
 		t.Fatalf("catalog_on_miss: off: %s", out)
 	}
@@ -559,7 +562,7 @@ func TestHintGist(t *testing.T) {
 func TestHintLagNote(t *testing.T) {
 	ws, _, gw, _ := setup(t)
 	write := func(n int) {
-		tk.WriteFile(t, filepath.Join(ws.Root, core.ConfigName), "route:\n  lag_note: \"on\"\n")
+		tk.WriteFile(t, filepath.Join(ws.Root, core.ConfigName), "route:\n  steer: \"off\"\n  lag_note: \"on\"\n")
 		b, _ := json.Marshal(map[string]any{"gw": map[string]any{"path": gw, "branch": "origin/master", "behind": n}})
 		tk.WriteFile(t, ws.State("repo-lag.json"), string(b))
 	}
@@ -574,7 +577,7 @@ func TestHintLagNote(t *testing.T) {
 		t.Fatalf("small lag should not be mentioned:\n%s", c)
 	}
 	write(143)
-	tk.WriteFile(t, filepath.Join(ws.Root, core.ConfigName), "route: {}\n")
+	tk.WriteFile(t, filepath.Join(ws.Root, core.ConfigName), noSteer)
 	_, c = ctx(t, hook(t, "prompt", map[string]any{"session_id": "l3", "prompt": "接口返回 170 签名错误怎么办", "cwd": gw}, ws.Root))
 	if strings.Contains(c, "落后") {
 		t.Fatalf("lag_note defaults to off:\n%s", c)
@@ -603,7 +606,7 @@ func TestInjectCharsLoggedAndDevFooterOnce(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(gw, ".git"), 0o755)
 	db := strings.Replace(strings.Replace(entry, "internal/auth/**", "internal/db/**", 1), "网关签名校验", "数据库连接池", 1)
 	root := tk.MakeKB(t, filepath.Join(base, "kb"), map[string]string{"gw": gw},
-		map[tk.PackKey]string{{Pack: "demo", ID: "sig"}: entry, {Pack: "demo", ID: "pool"}: db}, "")
+		map[tk.PackKey]string{{Pack: "demo", ID: "sig"}: entry, {Pack: "demo", ID: "pool"}: db}, noSteer)
 	ws, st := tk.Open(t, root)
 	if _, err := index.WriteRoute(st); err != nil {
 		t.Fatal(err)
@@ -635,5 +638,66 @@ func TestInjectCharsLoggedAndDevFooterOnce(t *testing.T) {
 	_ = json.Unmarshal([]byte(lines[len(lines)-1]), &rec)
 	if rec["event"] != "prompt" || rec["chars"] != float64(len([]rune(c))) {
 		t.Fatalf("prompt chars: %v vs %d", rec, len([]rune(c)))
+	}
+}
+
+// 引导语：每个会话第一次提问附一次，只在知识库登记的仓库里；steer_file 可换文本；off 关闭。
+func TestSteerOncePerSession(t *testing.T) {
+	base := t.TempDir()
+	gw := filepath.Join(base, "gateway")
+	_ = os.MkdirAll(filepath.Join(gw, ".git"), 0o755)
+	root := tk.MakeKB(t, filepath.Join(base, "kb"), map[string]string{"gw": gw},
+		map[tk.PackKey]string{{Pack: "demo", ID: "sig"}: entry}, "")
+	ws, st := tk.Open(t, root)
+	if _, err := index.WriteRoute(st); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(sid, q, cwd string) string {
+		out := hook(t, "prompt", map[string]any{"session_id": sid, "prompt": q, "cwd": cwd}, ws.Root)
+		if out == "" {
+			return ""
+		}
+		_, c := ctx(t, out)
+		return c
+	}
+	c := ask("s1", "接口返回 170 签名错误怎么办", gw)
+	if !strings.Contains(c, "references/sig.md") || !strings.Contains(c, render.DefaultSteer) {
+		t.Fatalf("first prompt should carry hint + steer: %s", c)
+	}
+	if c := ask("s1", "这个函数在哪里定义的呢", gw); strings.Contains(c, "省步骤") {
+		t.Fatalf("steer only once per session: %s", c)
+	}
+	if c := ask("s2", "随便问一句别的事情", gw); !strings.HasSuffix(c, "\n\n"+render.DefaultSteer) {
+		t.Fatalf("steer after the catalog when nothing matches: %q", c)
+	}
+	if c := ask("s3", "随便问一句别的事情", base); strings.Contains(c, "省步骤") {
+		t.Fatalf("outside registered repos: no steer: %q", c)
+	}
+	var steers int
+	for _, line := range strings.Split(strings.TrimSpace(tk.ReadFile(t, ws.State("route-log.jsonl"))), "\n") {
+		var rec map[string]any
+		_ = json.Unmarshal([]byte(line), &rec)
+		if rec["event"] == "steer" {
+			steers++
+			if rec["chars"] != float64(len([]rune(render.DefaultSteer))) {
+				t.Fatalf("steer chars: %v", rec)
+			}
+		}
+	}
+	if steers != 2 {
+		t.Fatalf("steer events: %d", steers)
+	}
+	tk.WriteFile(t, filepath.Join(ws.Root, "steer.txt"), "  团队自己的引导语  \n")
+	tk.WriteFile(t, filepath.Join(ws.Root, core.ConfigName), "route:\n  catalog_on_miss: off\n  steer_file: steer.txt\n")
+	if c := ask("s4", "随便问一句别的事情", gw); c != "团队自己的引导语" {
+		t.Fatalf("steer_file: %q", c)
+	}
+	tk.WriteFile(t, filepath.Join(ws.Root, core.ConfigName), "route:\n  catalog_on_miss: off\n  steer_file: missing.txt\n")
+	if c := ask("s5", "随便问一句别的事情", gw); c != render.DefaultSteer || !strings.Contains(tk.ReadFile(t, ws.State("hook-errors.jsonl")), "steer_file") {
+		t.Fatalf("bad steer_file falls back to default and logs: %q", c)
+	}
+	tk.WriteFile(t, filepath.Join(ws.Root, core.ConfigName), "route:\n  steer: \"off\"\n")
+	if c := ask("s6", "随便问一句别的事情", gw); strings.Contains(c, "省步骤") {
+		t.Fatalf("steer off: %q", c)
 	}
 }

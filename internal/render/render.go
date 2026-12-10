@@ -16,6 +16,13 @@ import (
 	"github.com/Episkey-G/codecairn/internal/match"
 )
 
+// DefaultSteer 是每个会话第一次提问时附上的引导语（route.steer）：只讲怎么少走步数，不讲知识库。
+// 本机 60 道真实题的对照（codecairn ab --steer builtin --steer-on-kb）：token −25%、费用 −26%，答对率不变。
+const DefaultSteer = "省步骤：每次工具调用都会把整段对话重新发一遍，步数决定成本。先想清楚要找什么，用一两次有针对性的搜索定位代码；只读需要的那几段，不整文件通读；互不依赖的搜索和读取放在同一轮里一起发；证据够回答就停，不为了保险继续翻。"
+
+// SteerMaxBytes 是自定义引导语文件的上限：它每个会话都会进上下文，太长就不是“引导”了。
+const SteerMaxBytes = 4096
+
 // DefaultLimit 是单次注入的字符上限。
 const DefaultLimit = 900
 
