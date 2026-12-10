@@ -74,6 +74,14 @@ Memory tools remember *what happened* in conversations and recall it by similari
 
 ## Quick start
 
+### Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Episkey-G/codecairn/main/scripts/install.sh | sh
+```
+
+A single static binary for macOS and Linux (amd64, arm64) goes to `~/.local/bin`; the checksum is verified. Pin a version with `CODECAIRN_VERSION=0.1.0`, or build from source with Go 1.24+: `git clone https://github.com/Episkey-G/codecairn && cd codecairn && make install`.
+
 ### 1. Try it on this repo
 
 `examples/kb` is a real knowledge base about codecairn itself, anchored to this repository's code (it is also what we use while developing codecairn):
@@ -116,15 +124,16 @@ Both agents get the same hooks: prompt routing, hints when a file or command tou
 
 If a user asks you (an AI coding agent) to install codecairn or connect it to their work, follow these steps in order. Each step ends with a check; stop and report to the user if a check fails. Run commands yourself; ask the user only where a step says so.
 
-**1. Prerequisites.** `git` and Go 1.24 or newer (`go version`). No server, database or API key is needed.
+**1. Prerequisites.** `git` and `curl`. No server, database or API key is needed. Go 1.24+ only if you build from source.
 
 **2. Install the binary.**
 
 ```bash
-git clone https://github.com/Episkey-G/codecairn && cd codecairn
-make install            # builds ~/.local/bin/codecairn
+curl -fsSL https://raw.githubusercontent.com/Episkey-G/codecairn/main/scripts/install.sh | sh
 codecairn doctor        # check: the binary and git are found
 ```
+
+If the script reports no release or an unsupported platform, build from source instead: `git clone https://github.com/Episkey-G/codecairn && cd codecairn && make install`.
 
 If `codecairn` is not found, `~/.local/bin` is missing from `PATH`: tell the user which shell profile to add it to.
 
@@ -422,7 +431,7 @@ Each question gets the same context a real session gets (the hook's hint, freshn
 
 **Distill token use.** Each run sends only what is new: a session that continued since the last run sends just the new part (plus a short overlap), and a session with under 800 new characters waits for the next run. Rules and the entry catalogue sit in the system prompt, identical across calls, so providers with prefix caching (Anthropic, DeepSeek) bill them at the cache rate. Candidates are checked against their target entry in one call per entry rather than one per candidate, near-verbatim duplicates of an entry sentence are dropped without a model call, and the entry is sent without its frontmatter. `codecairn distill --dry-run` estimates the tokens before you spend them.
 
-Development: `make check` (gofmt, vet, race-enabled tests, denylist scan).
+Development: `make check` (gofmt, vet, race-enabled tests, denylist scan). Releases: push a tag like `v0.1.0`; the release workflow builds macOS and Linux binaries (amd64, arm64) with checksums, which `scripts/install.sh` downloads.
 
 ## License
 
