@@ -105,14 +105,10 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 	inScope, outScope := match.SplitByScope(route.Entries, realOrEmpty(ev.Cwd), realRepos(ws.Repos))
 	hits := match.FindText(inScope, ev.Text, cfg.TopK, cfg.MinScore, cfg.RelToTop)
 	q := promptText(ws, ev.Text)
-	var prev []string
-	if !dry {
-		prev = ctxRemember(ws, ev.SessionID, q)
-	}
 	via := ""
 	if len(hits) == 0 {
-		// 字面没命中：先接上本会话前面的提问再匹配，再按关键词相近程度找；都只给本会话还没提示过的条目
-		hits, via = fallback(ws, ev, inScope, prev, dry)
+		// 字面没命中：按关键词相近程度再找一次，只给本会话还没提示过的条目
+		hits, via = fallback(ws, ev, inScope, dry)
 	}
 	// 范围外（锚定的仓库不含当前目录）本来会命中的条目不注入，只记进 route-log，界面上可以检查有没有误伤。
 	var blocked map[string]float64

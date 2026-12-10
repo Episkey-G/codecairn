@@ -53,43 +53,8 @@ func lastRoute(t *testing.T, root string) map[string]any {
 	return m
 }
 
-func TestPromptUsesSessionContext(t *testing.T) {
-	root, gw := setup2(t, "  bm25: \"off\"\n  catalog_on_miss: \"off\"\n")
-	p := func(sid, text string) string {
-		out := hook(t, "prompt", map[string]any{"session_id": sid, "prompt": text, "cwd": gw}, root)
-		if out == "" {
-			return ""
-		}
-		_, c := ctx(t, out)
-		return c
-	}
-	if c := p("s1", "订单导出那个"); c != "" {
-		t.Fatalf("first prompt alone should not match: %s", c)
-	}
-	c := p("s1", "任务失败了怎么重跑")
-	if !strings.Contains(c, "references/export.md") || !strings.Contains(c, "结合本会话前面的提问") {
-		t.Fatalf("follow-up should match with context: %q", c)
-	}
-	if m := lastRoute(t, root); m["via"] != "context" || m["miss"] != true {
-		t.Fatalf("route-log should mark via context and literal miss: %v", m)
-	}
-	// 别的会话没有上文：同一句话不提示
-	if c := p("s2", "任务失败了怎么重跑"); c != "" {
-		t.Fatalf("no context in a new session: %s", c)
-	}
-	// 关掉以后不记也不用
-	root2, gw2 := setup2(t, "  bm25: \"off\"\n  catalog_on_miss: \"off\"\n  context: \"off\"\n")
-	hook(t, "prompt", map[string]any{"session_id": "s1", "prompt": "订单导出那个", "cwd": gw2}, root2)
-	if out := hook(t, "prompt", map[string]any{"session_id": "s1", "prompt": "任务失败了怎么重跑", "cwd": gw2}, root2); out != "" {
-		t.Fatalf("context off: %s", out)
-	}
-	if _, err := os.Stat(filepath.Join(root2, ".state", "hook-ctx")); err == nil {
-		t.Fatal("context off should not store prompts")
-	}
-}
-
 func TestPromptBM25Fallback(t *testing.T) {
-	root, gw := setup2(t, "  context: \"off\"\n  catalog_on_miss: \"off\"\n  bm25_min: 1\n  bm25_min_terms: 2\n")
+	root, gw := setup2(t, "  catalog_on_miss: \"off\"\n  bm25_min: 1\n  bm25_min_terms: 2\n")
 	out := hook(t, "prompt", map[string]any{"session_id": "b1", "prompt": "cron 上的 export-retry 是干嘛的", "cwd": gw}, root)
 	if out == "" {
 		t.Fatal("bm25 should find the export entry by its body")
@@ -102,7 +67,7 @@ func TestPromptBM25Fallback(t *testing.T) {
 		t.Fatalf("route-log: %v", m)
 	}
 	// 默认门槛下同一句话不够格：宁可少提示
-	root2, gw2 := setup2(t, "  context: \"off\"\n  catalog_on_miss: \"off\"\n")
+	root2, gw2 := setup2(t, "  catalog_on_miss: \"off\"\n")
 	if out := hook(t, "prompt", map[string]any{"session_id": "b1", "prompt": "cron 上的 export-retry 是干嘛的", "cwd": gw2}, root2); out != "" {
 		t.Fatalf("default threshold should be strict: %s", out)
 	}

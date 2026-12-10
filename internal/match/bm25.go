@@ -7,26 +7,31 @@ import (
 )
 
 // BM25 是按关键词相近程度的兜底检索：路由打分（触发词、现象、标题）一个都没命中时才用，
-// 只用标准库、不调模型。条目的词频在生成路由表时算好（state/bm25.json），热路径只读它。
+// 只用标准库、不调模型。条目的词频在生成路由表时算好（state/bm25.gob），热路径只读它。
 //
 // 词和路由打分一样切：中文按字二元组，英文和数字按词，去掉停用词；但这里记次数，
 // 并按字段加权（标题、触发词各算 3 次，现象和问法 2 次，速览和正文 1 次）。
+//
+// 存成排好序的词表加每条条目的（词号、次数）数组，不用 map：hook 每次没命中都要读一遍，
+// 解码 map 比解码切片慢得多（回放里 480KB 的 JSON 让 hook 中位数多了约 9 毫秒）。
 type BM25 struct {
-	V     int            `json:"v"`
-	AvgDL float64        `json:"avgdl"`
-	DF    map[string]int `json:"df"`
-	Docs  []BM25Doc      `json:"docs"`
+	V     int
+	AvgDL float64
+	Terms []string // 排好序
+	DF    []int32  // 和 Terms 对齐
+	Docs  []BM25Doc
 }
 
-// BM25Doc 是一条条目的词频。
+// BM25Doc 是一条条目的词频：Idx 是 Terms 里的下标（升序），TF 和它对齐。
 type BM25Doc struct {
-	ID  string         `json:"id"`
-	Len int            `json:"len"`
-	TF  map[string]int `json:"tf"`
+	ID  string
+	Len int32
+	Idx []int32
+	TF  []int32
 }
 
 // BM25Version 是 bm25.json 的格式版本。
-const BM25Version = 1
+const BM25Version = 2
 
 const (
 	bm25K1 = 1.2
@@ -72,9 +77,9 @@ type BM25Fields struct {
 
 // BuildBM25 生成关键词索引。
 func BuildBM25(docs []BM25Fields) *BM25 {
-	idx := &BM25{V: BM25Version, DF: map[string]int{}}
-	total := 0
-	for _, d := range docs {
+	tfs := make([]map[string]int, len(docs))
+	df := map[string]int{}
+	for i, d := range docs {
 		tf := map[string]int{}
 		add := func(text string, w int) {
 			for k, n := range Terms(text) {
@@ -86,18 +91,49 @@ func BuildBM25(docs []BM25Fields) *BM25 {
 		add(strings.Join(d.Symptoms, " "), 2)
 		add(d.Gist, 1)
 		add(head(d.Body, bm25BodyMax), 1)
-		n := 0
-		for k, c := range tf {
-			n += c
-			idx.DF[k]++
+		for k := range tf {
+			df[k]++
 		}
-		total += n
-		idx.Docs = append(idx.Docs, BM25Doc{ID: d.ID, Len: n, TF: tf})
+		tfs[i] = tf
+	}
+	idx := &BM25{V: BM25Version}
+	for k := range df {
+		idx.Terms = append(idx.Terms, k)
+	}
+	sort.Strings(idx.Terms)
+	pos := make(map[string]int32, len(idx.Terms))
+	for i, k := range idx.Terms {
+		pos[k] = int32(i)
+		idx.DF = append(idx.DF, int32(df[k]))
+	}
+	total := 0
+	for i, d := range docs {
+		doc := BM25Doc{ID: d.ID}
+		for k := range tfs[i] {
+			doc.Idx = append(doc.Idx, pos[k])
+		}
+		sort.Slice(doc.Idx, func(a, b int) bool { return doc.Idx[a] < doc.Idx[b] })
+		for _, j := range doc.Idx {
+			n := tfs[i][idx.Terms[j]]
+			doc.TF = append(doc.TF, int32(n))
+			doc.Len += int32(n)
+		}
+		total += int(doc.Len)
+		idx.Docs = append(idx.Docs, doc)
 	}
 	if len(idx.Docs) > 0 {
 		idx.AvgDL = float64(total) / float64(len(idx.Docs))
 	}
 	return idx
+}
+
+// tf 是词号 j 在这条条目里的次数。
+func (d *BM25Doc) tf(j int32) int32 {
+	k := sort.Search(len(d.Idx), func(i int) bool { return d.Idx[i] >= j })
+	if k < len(d.Idx) && d.Idx[k] == j {
+		return d.TF[k]
+	}
+	return 0
 }
 
 // BM25Hit 是一次关键词检索的结果。Terms 是提问里对上的词（最多 5 个，按贡献排序），用来解释为什么提示。
@@ -113,10 +149,27 @@ func (idx *BM25) Search(text string, allowed map[string]bool, minScore float64, 
 	if idx == nil || len(idx.Docs) == 0 {
 		return nil
 	}
-	q := Terms(text)
+	// 提问里在词表中的词
+	type qterm struct {
+		t   string
+		j   int32
+		idf float64
+	}
 	n := float64(len(idx.Docs))
+	var qs []qterm
+	for t := range Terms(text) {
+		j := sort.SearchStrings(idx.Terms, t)
+		if j < len(idx.Terms) && idx.Terms[j] == t {
+			df := float64(idx.DF[j])
+			qs = append(qs, qterm{t, int32(j), math.Log(1 + (n-df+0.5)/(df+0.5))})
+		}
+	}
+	if len(qs) < minTerms {
+		return nil
+	}
 	var hits []BM25Hit
-	for _, d := range idx.Docs {
+	for di := range idx.Docs {
+		d := &idx.Docs[di]
 		if allowed != nil && !allowed[d.ID] {
 			continue
 		}
@@ -126,17 +179,15 @@ func (idx *BM25) Search(text string, allowed map[string]bool, minScore float64, 
 		}
 		var parts []part
 		score := 0.0
-		for t := range q {
-			tf := float64(d.TF[t])
+		norm := 1 - bm25B + bm25B*float64(d.Len)/math.Max(idx.AvgDL, 1)
+		for _, q := range qs {
+			tf := float64(d.tf(q.j))
 			if tf == 0 {
 				continue
 			}
-			df := float64(idx.DF[t])
-			idf := math.Log(1 + (n-df+0.5)/(df+0.5))
-			norm := 1 - bm25B + bm25B*float64(d.Len)/math.Max(idx.AvgDL, 1)
-			s := idf * tf * (bm25K1 + 1) / (tf + bm25K1*norm)
+			s := q.idf * tf * (bm25K1 + 1) / (tf + bm25K1*norm)
 			score += s
-			parts = append(parts, part{t, s})
+			parts = append(parts, part{q.t, s})
 		}
 		if len(parts) < minTerms || score < minScore {
 			continue

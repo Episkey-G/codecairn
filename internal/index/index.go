@@ -3,6 +3,9 @@
 package index
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/gob"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -397,7 +400,7 @@ func Listed(e *core.Entry) bool {
 	return false
 }
 
-// WriteBM25 生成 state/bm25.json：关键词兜底检索用的词频（见 match.BM25）。
+// WriteBM25 生成 state/bm25.gob：关键词兜底检索用的词频（见 match.BM25）。
 func WriteBM25(store *core.Store) error {
 	entries, err := store.Entries("", true)
 	if err != nil {
@@ -409,19 +412,34 @@ func WriteBM25(store *core.Store) error {
 		docs = append(docs, match.BM25Fields{ID: e.ID, Title: e.Title(), Gist: core.Gist(body, gistLimit), Body: body,
 			Triggers: e.Triggers(), Symptoms: append(e.Symptoms(), e.Asks()...)})
 	}
-	return WriteJSONAtomic(store.WS.State("bm25.json"), match.BuildBM25(docs))
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(match.BuildBM25(docs)); err != nil {
+		return err
+	}
+	p := store.WS.State(bm25File)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
 }
 
-// LoadBM25 读关键词索引（先按 LoadRoute 的规则刷新路由表）；没有、格式旧或比路由表旧时重建。读不到返回 nil。
+const bm25File = "bm25.gob"
+
+// LoadBM25 读关键词索引；没有、格式旧或明显比路由表旧时重建。读不到返回 nil。
 func LoadBM25(ws *core.Workspace) *match.BM25 {
-	p := ws.State("bm25.json")
+	p := ws.State(bm25File)
 	read := func() *match.BM25 {
-		data, err := os.ReadFile(p)
+		f, err := os.Open(p)
 		if err != nil {
 			return nil
 		}
+		defer f.Close()
 		var idx match.BM25
-		if json.Unmarshal(data, &idx) != nil || idx.V < match.BM25Version {
+		if gob.NewDecoder(bufio.NewReader(f)).Decode(&idx) != nil || idx.V < match.BM25Version {
 			return nil
 		}
 		return &idx
