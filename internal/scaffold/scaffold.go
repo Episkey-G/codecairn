@@ -215,7 +215,7 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 	var b strings.Builder
 	b.WriteString("---\n")
 	if o.Name != "" {
-		fmt.Fprintf(&b, "name: %s\n", o.Name)
+		fmt.Fprintf(&b, "name: %s\n", scalar(o.Name))
 	} else {
 		b.WriteString("name: <短名，10 字左右>\n")
 	}
@@ -223,9 +223,12 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 	if status == "" {
 		status = "draft"
 	}
+	if o.Title != "" {
+		title = scalar(title)
+	}
 	fmt.Fprintf(&b, "title: %s\ntype: %s\nkind: %s\nstatus: %s\nverified_at: %s\n", title, typ, o.Kind, status, o.Today)
 	if len(o.Triggers) > 0 {
-		fmt.Fprintf(&b, "triggers: [%s]\n", strings.Join(o.Triggers, ", "))
+		fmt.Fprintf(&b, "triggers: %s\n", flow(o.Triggers))
 	} else {
 		b.WriteString("triggers: []            # 用户会说的短语、报错原文片段、命令名\n")
 	}
@@ -257,7 +260,7 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 		if len(paths) == 0 {
 			paths = []string{"<路径或 glob>"}
 		}
-		fmt.Fprintf(&b, "anchors:\n  - repo: %s\n    paths: [%s]\n    verified: %s\n", o.Repo, strings.Join(paths, ", "), verified)
+		fmt.Fprintf(&b, "anchors:\n  - repo: %s\n    paths: %s\n    verified: %s\n", o.Repo, flow(paths), verified)
 		b.WriteString("    # claims:                # 可选：说法指纹，先用 codecairn fingerprint 检查唯一\n")
 		b.WriteString("    #   - text: <说法>\n    #     file: <文件>\n    #     fingerprint: \"<该文件里唯一的一段原文>\"\n")
 	} else {
