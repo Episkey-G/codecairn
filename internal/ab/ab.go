@@ -50,7 +50,8 @@ type Run struct {
 	Secs    float64 `json:"secs"`
 	Tokens  int     `json:"tokens"` // 输入（含写缓存）+ 输出，不含读缓存
 	Cost    float64 `json:"cost"`
-	Hinted  bool    `json:"hinted,omitempty"` // 有知识库组：这题有没有注入提示（命中或目录）
+	Hinted  bool    `json:"hinted,omitempty"`    // 有知识库组：这题有没有注入提示（命中或目录）
+	Hint    string  `json:"hint_kind,omitempty"` // hit：按提问命中条目；catalog：没命中，给了目录；""：没有提示
 	Answer  string  `json:"answer,omitempty"`
 	Hits    []bool  `json:"hits,omitempty"`
 	Score   float64 `json:"score"`                 // 命中要点的比例
@@ -88,6 +89,7 @@ type QStat struct {
 	ID     string  `json:"id"`
 	Q      string  `json:"q"`
 	Hinted bool    `json:"hinted"`
+	Hint   string  `json:"hint_kind,omitempty"`
 	KB     ArmStat `json:"kb"`
 	NoKB   ArmStat `json:"nokb"`
 }
@@ -168,13 +170,29 @@ type Options struct {
 // Hint 是有知识库组这题拿到的提示：和真实 hook 的文字一样，再加一句知识库在哪
 // （真实使用时知识包是装好的 skill，Agent 知道目录；测试里用 --add-dir 给它读权限）。
 func Hint(ws *core.Workspace, q Question) (string, bool) {
+	h, _ := HintKind(ws, q)
+	return h, h != "" && !strings.HasPrefix(h, "知识包（skill）在")
+}
+
+// HintKind 和 Hint 一样，另外说明是命中（hit）、目录（catalog）还是没有提示（""）。
+func HintKind(ws *core.Workspace, q Question) (string, string) {
 	h := hooks.Preview(ws, q.Q, q.Cwd)
+	kind := ""
+	switch {
+	case strings.HasPrefix(h, "知识包目录"):
+		kind = "catalog"
+	case h != "":
+		kind = "hit"
+	}
 	loc := fmt.Sprintf("知识包（skill）在 %s/<包>/，条目在 references/<id>.md，SKILL.md 有目录。", ws.PacksDir())
 	if h == "" {
-		return loc, false
+		return loc, kind
 	}
-	return h + "\n" + loc, true
+	return h + "\n" + loc, kind
 }
+
+// Ask 是两组都一样附在题目后面的要求：让回答落到具体位置，评分时少些分歧。
+const Ask = "\n\n（只通过阅读代码和资料回答；结论给出具体的文件、函数或配置位置。）"
 
 // args 是一次运行的命令行：只读工具，不加载用户和项目的设置、hook、MCP、记忆，不写会话记录，
 // 两组完全一样，只差提示和知识库的读权限。题目从标准输入给（--allowedTools 这类参数会吞掉后面的位置参数）。
@@ -252,7 +270,7 @@ func runOnce(ctx context.Context, opt Options, q Question, arm, hint, kbRoot str
 	ctx, cancel := context.WithTimeout(ctx, opt.Timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, opt.Bin, args(opt.Model, hint, kbRoot)...)
-	cmd.Dir, cmd.Env, cmd.Stdin = q.Cwd, cmdEnv(), strings.NewReader(q.Q)
+	cmd.Dir, cmd.Env, cmd.Stdin = q.Cwd, cmdEnv(), strings.NewReader(q.Q+Ask)
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
 	out, err := cmd.Output()
@@ -268,8 +286,9 @@ var jsonObjRe = regexp.MustCompile(`(?s)\{.*\}`)
 // judgePrompt 让评委逐条判要点；它不知道回答来自哪一组。
 func judgePrompt(q Question, answer string) string {
 	var b strings.Builder
-	b.WriteString("你是评分员。下面是一个问题、参考要点和一份回答。逐条判断回答有没有覆盖每个要点（意思对就算，不要求原话），")
-	b.WriteString("再判断回答里有没有和参考要点直接矛盾的说法。回答说“需要核实”而没有给出要点内容的，算没覆盖。\n")
+	b.WriteString("你是严格的评分员。下面是一个问题、参考要点和一份回答。逐条判断回答有没有明确覆盖每个要点：")
+	b.WriteString("意思对、说到了要点里的具体内容（文件、函数、配置、数值）才算，不要求原话；含糊带过、只说“可能”或“需要核实”而没给出要点内容的，不算。")
+	b.WriteString("再判断回答里有没有和参考要点直接矛盾的说法。\n")
 	b.WriteString("只输出一个 JSON：{\"hits\":[true/false，按要点顺序],\"contradicts\":true/false}\n\n")
 	b.WriteString("问题：" + q.Q + "\n参考要点：\n")
 	for i, p := range q.Points {
@@ -308,7 +327,7 @@ func judge(ctx context.Context, opt Options, q Question, answer string) ([]bool,
 	return v.Hits, v.Contradicts, nil
 }
 
-// Execute 跑对照测试：每题每组 Reps 次，并行 Parallel 个；回答全部跑完后打乱顺序再评分。
+// Execute 跑对照测试：每题每组 Reps 次，并行 Parallel 个；回答全部跑完后打乱顺序再逐份评分。
 func Execute(ws *core.Workspace, qs []Question, opt Options) (*Result, error) {
 	if opt.Bin == "" {
 		opt.Bin = "claude"
@@ -347,10 +366,10 @@ func Execute(ws *core.Workspace, qs []Question, opt Options) (*Result, error) {
 		hint string
 	}
 	var jobs []job
-	hinted := map[string]bool{}
+	kinds := map[string]string{}
 	for _, q := range sel {
-		h, ok := Hint(ws, q)
-		hinted[q.ID] = ok
+		h, kind := HintKind(ws, q)
+		kinds[q.ID] = kind
 		for rep := 1; rep <= opt.Reps; rep++ {
 			jobs = append(jobs, job{q, "kb", rep, h}, job{q, "nokb", rep, ""})
 		}
@@ -358,41 +377,51 @@ func Execute(ws *core.Workspace, qs []Question, opt Options) (*Result, error) {
 	rand.New(rand.NewSource(time.Now().UnixNano())).Shuffle(len(jobs), func(i, j int) { jobs[i], jobs[j] = jobs[j], jobs[i] })
 	runs := make([]Run, len(jobs))
 	ctx := context.Background()
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, opt.Parallel)
 	var mu sync.Mutex
 	done := 0
-	for i, j := range jobs {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(i int, j job) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			r := runOnce(ctx, opt, j.q, j.arm, j.hint, kbRoot)
-			r.Q, r.Arm, r.Rep, r.Hinted = j.q.ID, j.arm, j.rep, j.arm == "kb" && hinted[j.q.ID]
-			if r.Err == "" {
-				hits, contra, err := judge(ctx, opt, j.q, r.Answer)
-				if err != nil {
-					r.Err = "评分失败：" + err.Error()
-				} else {
-					r.Hits, r.Contra = hits, contra
-					n := 0
-					for _, h := range hits {
-						if h {
-							n++
-						}
-					}
-					r.Score = float64(n) / float64(len(hits))
-				}
-			}
-			runs[i] = r
-			mu.Lock()
-			done++
-			opt.Log("[%d/%d] %s %s #%d：%d 次工具，%.0f 秒，要点 %.0f%%%s", done, len(jobs), r.Q, r.Arm, r.Rep, r.Tools, r.Secs, r.Score*100, errNote(r.Err))
-			mu.Unlock()
-		}(i, j)
+	parallel(len(jobs), opt.Parallel, func(i int) {
+		j := jobs[i]
+		r := runOnce(ctx, opt, j.q, j.arm, j.hint, kbRoot)
+		r.Q, r.Arm, r.Rep = j.q.ID, j.arm, j.rep
+		if j.arm == "kb" {
+			r.Hint, r.Hinted = kinds[j.q.ID], kinds[j.q.ID] != ""
+		}
+		runs[i] = r
+		mu.Lock()
+		done++
+		opt.Log("[%d/%d] %s %s #%d：%d 次工具，%.0f 秒%s", done, len(jobs), r.Q, r.Arm, r.Rep, r.Tools, r.Secs, errNote(r.Err))
+		mu.Unlock()
+	})
+	// 全部回答跑完后打乱顺序再评分：评委每次只看一份回答，不知道它来自哪一组
+	order := rand.New(rand.NewSource(time.Now().UnixNano())).Perm(len(runs))
+	byID := map[string]Question{}
+	for _, q := range sel {
+		byID[q.ID] = q
 	}
-	wg.Wait()
+	done = 0
+	parallel(len(order), opt.Parallel, func(k int) {
+		r := &runs[order[k]]
+		if r.Err == "" {
+			q := byID[r.Q]
+			hits, contra, err := judge(ctx, opt, q, r.Answer)
+			if err != nil {
+				r.Err = "评分失败：" + err.Error()
+			} else {
+				r.Hits, r.Contra = hits, contra
+				n := 0
+				for _, h := range hits {
+					if h {
+						n++
+					}
+				}
+				r.Score = float64(n) / float64(len(hits))
+			}
+		}
+		mu.Lock()
+		done++
+		opt.Log("评分 [%d/%d]", done, len(order))
+		mu.Unlock()
+	})
 	sort.SliceStable(runs, func(i, j int) bool {
 		if runs[i].Q != runs[j].Q {
 			return runs[i].Q < runs[j].Q
@@ -405,6 +434,22 @@ func Execute(ws *core.Workspace, qs []Question, opt Options) (*Result, error) {
 	res := Summarize(sel, runs)
 	res.Time, res.Model, res.Judge, res.Reps = time.Now().UTC().Format(time.RFC3339), opt.Model, opt.Judge, opt.Reps
 	return res, nil
+}
+
+// parallel 用最多 n 个并发跑 f(0..count-1)。
+func parallel(count, n int, f func(int)) {
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, n)
+	for i := 0; i < count; i++ {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			f(i)
+		}(i)
+	}
+	wg.Wait()
 }
 
 func errNote(e string) string {
@@ -476,13 +521,13 @@ func Summarize(qs []Question, runs []Run) *Result {
 	for _, q := range qs {
 		k := armStat(okRuns(runs, func(r Run) bool { return r.Q == q.ID && r.Arm == "kb" }))
 		n := armStat(okRuns(runs, func(r Run) bool { return r.Q == q.ID && r.Arm == "nokb" }))
-		hinted := false
+		hinted, kind := false, ""
 		for _, r := range runs {
 			if r.Q == q.ID && r.Hinted {
-				hinted = true
+				hinted, kind = true, r.Hint
 			}
 		}
-		qs := QStat{ID: q.ID, Q: q.Q, Hinted: hinted, KB: k, NoKB: n}
+		qs := QStat{ID: q.ID, Q: q.Q, Hinted: hinted, Hint: kind, KB: k, NoKB: n}
 		res.PerQ = append(res.PerQ, qs)
 		if k.N > 0 && n.N > 0 {
 			paired = append(paired, qs)

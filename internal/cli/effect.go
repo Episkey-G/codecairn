@@ -79,11 +79,8 @@ func abCmd(rest []string, root string, env *Env) (int, error) {
 			if len(only) > 0 && !only[q.ID] {
 				continue
 			}
-			h, ok := ab.Hint(ws, q)
-			tag := "没有提示"
-			if ok {
-				tag = "有提示"
-			}
+			h, kind := ab.HintKind(ws, q)
+			tag := map[string]string{"hit": "命中条目", "catalog": "没命中，给目录", "": "没有提示"}[kind]
 			env.out(fmt.Sprintf("== %s（%s）%s\n%s\n", q.ID, tag, q.Q, h))
 		}
 		return 0, nil
