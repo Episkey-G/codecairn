@@ -55,6 +55,14 @@ type Settings struct {
 		// SteerFile 换成自己的文本（相对知识库根目录或绝对路径，UTF-8，不超过 4096 字节）；读不了或超长时用默认文本并记进 hook-errors。
 		Steer     string `yaml:"steer"`
 		SteerFile string `yaml:"steer_file"`
+		// Context 为 on（默认）时，提问本身没命中，就把本会话前两次提问接上再匹配一次：
+		// “补进去”“开 MR”这类接着上文的短句自己没有业务词。前两次提问只存在本机 state/hook-ctx（log_prompts: off 时不存、不用）
+		Context string `yaml:"context"`
+		// BM25 为 on（默认）时，触发词、现象、标题都没命中，再按关键词相近程度（BM25，含正文）找一次，
+		// 分数不低于 BM25Min、且至少对上 BM25MinTerms 个不同的词才提示；off 关闭
+		BM25         string  `yaml:"bm25"`
+		BM25Min      float64 `yaml:"bm25_min"`
+		BM25MinTerms int     `yaml:"bm25_min_terms"`
 	} `yaml:"route"`
 	Distill struct {
 		// 只处理 cwd 含这些片段的会话；空表示全部捕获到的会话
@@ -203,6 +211,7 @@ func DefaultSettings() Settings {
 	s.Rules.Prefix = "cairn-"
 	s.Stamp.Mode, s.Stamp.RequireTTY = "agent", true
 	s.Route.MinScore, s.Route.RelToTop, s.Route.TopK, s.Route.HintLimit = 4.0, 0.5, 3, 900
+	s.Route.BM25Min, s.Route.BM25MinTerms = 12.0, 3
 	s.Distill.Model, s.Distill.BudgetPerCall = "haiku", "0.2"
 	s.Distill.SinceDays, s.Distill.Limit, s.Distill.MaxSourceChars = 3, 30, 9000
 	s.Report.SkipDirs = []string{"private-var", "private-tmp"}

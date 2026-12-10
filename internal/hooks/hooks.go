@@ -104,6 +104,16 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 	route := index.LoadRoute(ws)
 	inScope, outScope := match.SplitByScope(route.Entries, realOrEmpty(ev.Cwd), realRepos(ws.Repos))
 	hits := match.FindText(inScope, ev.Text, cfg.TopK, cfg.MinScore, cfg.RelToTop)
+	q := promptText(ws, ev.Text)
+	var prev []string
+	if !dry {
+		prev = ctxRemember(ws, ev.SessionID, q)
+	}
+	via := ""
+	if len(hits) == 0 {
+		// 字面没命中：先接上本会话前面的提问再匹配，再按关键词相近程度找；都只给本会话还没提示过的条目
+		hits, via = fallback(ws, ev, inScope, prev, dry)
+	}
 	// 范围外（锚定的仓库不含当前目录）本来会命中的条目不注入，只记进 route-log，界面上可以检查有没有误伤。
 	var blocked map[string]float64
 	for _, h := range match.FindText(outScope, ev.Text, cfg.TopK, cfg.MinScore, cfg.RelToTop) {
@@ -116,7 +126,7 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 		// 没命中也记一行（只在本机 state 里）：反复被问、却没有知识的提问就是知识缺口（codecairn gaps），
 		// 之后 Agent 自己打开了哪条条目，就说明那条该补触发词（codecairn tune）。route.log_prompts: off 关掉。
 		extra := map[string]any{"scores": map[string]float64{}, "skipped_seen": 0}
-		if q := promptText(ws, ev.Text); q != "" {
+		if q != "" {
 			extra["miss"], extra["q"] = true, q
 		}
 		out := ""
@@ -152,12 +162,21 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 		}
 	}
 	extra := map[string]any{"scores": scores, "skipped_seen": len(hits) - len(items)}
-	if q := promptText(ws, ev.Text); q != "" {
+	if q != "" {
 		extra["q"] = q // 命中时也记原文：eval harvest 从真实提问里抽评测题
+	}
+	lead := "按你这句话匹配到"
+	if via != "" {
+		// 字面没命中（gaps、tune 照样把它当没命中的提问）；via 说明是怎么找到的
+		extra["via"] = via
+		if q != "" {
+			extra["miss"] = true
+		}
+		lead = viaLead[via]
 	}
 	out := ""
 	if len(items) > 0 {
-		out = withLag(render.Hint(items, "按你这句话匹配到", fresh.LoadStatus(ws).Entries, cfg.HintLimit, ""), lagNote(ws, items))
+		out = withLag(render.Hint(items, lead, fresh.LoadStatus(ws).Entries, cfg.HintLimit, ""), lagNote(ws, items))
 		extra["chars"] = utf8.RuneCountInString(out)
 	}
 	if !dry {

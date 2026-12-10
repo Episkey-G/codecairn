@@ -231,6 +231,7 @@ func WriteRoute(store *core.Store) (*Route, error) {
 		return nil, err
 	}
 	r := &Route{V: RouteVersion, Generated: time.Now().Format(time.RFC3339), Entries: recs}
+	_ = WriteBM25(store) // 先写关键词索引再写路由表：路由表是判断“旧不旧”的那个文件
 	if err := WriteJSONAtomic(store.WS.State("route.json"), r); err != nil {
 		return nil, err
 	}
@@ -394,4 +395,47 @@ func Listed(e *core.Entry) bool {
 		}
 	}
 	return false
+}
+
+// WriteBM25 生成 state/bm25.json：关键词兜底检索用的词频（见 match.BM25）。
+func WriteBM25(store *core.Store) error {
+	entries, err := store.Entries("", true)
+	if err != nil {
+		return err
+	}
+	docs := make([]match.BM25Fields, 0, len(entries))
+	for _, e := range entries {
+		body := e.Body()
+		docs = append(docs, match.BM25Fields{ID: e.ID, Title: e.Title(), Gist: core.Gist(body, gistLimit), Body: body,
+			Triggers: e.Triggers(), Symptoms: append(e.Symptoms(), e.Asks()...)})
+	}
+	return WriteJSONAtomic(store.WS.State("bm25.json"), match.BuildBM25(docs))
+}
+
+// LoadBM25 读关键词索引（先按 LoadRoute 的规则刷新路由表）；没有、格式旧或比路由表旧时重建。读不到返回 nil。
+func LoadBM25(ws *core.Workspace) *match.BM25 {
+	p := ws.State("bm25.json")
+	read := func() *match.BM25 {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		var idx match.BM25
+		if json.Unmarshal(data, &idx) != nil || idx.V < match.BM25Version {
+			return nil
+		}
+		return &idx
+	}
+	fi, err := os.Stat(p)
+	ri, rerr := os.Stat(ws.State("route.json"))
+	// 两个文件在 WriteRoute 里前后脚写（关键词索引在前），所以允许路由表新几秒
+	if err == nil && (rerr != nil || !ri.ModTime().After(fi.ModTime().Add(5*time.Second))) {
+		if idx := read(); idx != nil {
+			return idx
+		}
+	}
+	if WriteBM25(&core.Store{WS: ws}) != nil {
+		return nil
+	}
+	return read()
 }
