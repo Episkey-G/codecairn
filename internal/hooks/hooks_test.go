@@ -595,3 +595,45 @@ func TestPreviewNoSideEffects(t *testing.T) {
 		t.Fatalf("hook text differs from preview:\n%s\n---\n%s", c, p)
 	}
 }
+
+// 注入的字数记进 route-log；改文件时 brief / review 的用法每个会话只说一次。
+func TestInjectCharsLoggedAndDevFooterOnce(t *testing.T) {
+	base := t.TempDir()
+	gw := filepath.Join(base, "gateway")
+	_ = os.MkdirAll(filepath.Join(gw, ".git"), 0o755)
+	db := strings.Replace(strings.Replace(entry, "internal/auth/**", "internal/db/**", 1), "网关签名校验", "数据库连接池", 1)
+	root := tk.MakeKB(t, filepath.Join(base, "kb"), map[string]string{"gw": gw},
+		map[tk.PackKey]string{{Pack: "demo", ID: "sig"}: entry, {Pack: "demo", ID: "pool"}: db}, "")
+	ws, st := tk.Open(t, root)
+	if _, err := index.WriteRoute(st); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(f string) string {
+		_, c := ctx(t, hook(t, "tool", map[string]any{"session_id": "s", "tool_name": "Edit", "tool_input": map[string]any{"file_path": gw + f}}, ws.Root))
+		return c
+	}
+	c1 := edit("/internal/auth/chain.go")
+	if !strings.Contains(c1, "references/sig.md") || !strings.Contains(c1, "codecairn brief") {
+		t.Fatalf("first edit: %s", c1)
+	}
+	c2 := edit("/internal/db/pool.go")
+	if !strings.Contains(c2, "references/pool.md") || strings.Contains(c2, "codecairn brief") {
+		t.Fatalf("second edit should drop the brief/review footer: %s", c2)
+	}
+	lines := strings.Split(strings.TrimSpace(tk.ReadFile(t, ws.State("route-log.jsonl"))), "\n")
+	for i, want := range []string{c1, c2} {
+		var rec map[string]any
+		_ = json.Unmarshal([]byte(lines[i]), &rec)
+		if rec["chars"] != float64(len([]rune(want))) {
+			t.Fatalf("line %d chars = %v, want %d", i, rec["chars"], len([]rune(want)))
+		}
+	}
+	// 提问命中也记字数
+	_, c := ctx(t, hook(t, "prompt", map[string]any{"session_id": "p", "prompt": "接口返回 170 签名错误怎么办"}, ws.Root))
+	lines = strings.Split(strings.TrimSpace(tk.ReadFile(t, ws.State("route-log.jsonl"))), "\n")
+	var rec map[string]any
+	_ = json.Unmarshal([]byte(lines[len(lines)-1]), &rec)
+	if rec["event"] != "prompt" || rec["chars"] != float64(len([]rune(c))) {
+		t.Fatalf("prompt chars: %v vs %d", rec, len([]rune(c)))
+	}
+}

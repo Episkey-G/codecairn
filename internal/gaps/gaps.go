@@ -37,6 +37,7 @@ type Rec struct {
 	Tool      string    `json:"tool"`
 	Catalog   []string  `json:"catalog"`      // 没命中时给了哪些包的条目目录
 	Skipped   int       `json:"skipped_seen"` // 命中了、但本会话已经提示过的条目数
+	Chars     int       `json:"chars"`        // 这次注入了多少字（旧日志没有这个字段）
 	T         time.Time `json:"-"`
 	// CatalogIDs 是 Catalog 里各包的条目（Load 时展开）：Agent 从目录里挑中的不算路由漏了
 	CatalogIDs []string `json:"-"`

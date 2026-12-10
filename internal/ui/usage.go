@@ -172,6 +172,7 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 	sessions := map[string]bool{}
 	tot := map[string]int{}
 	var logSince time.Time
+	injectBySession := map[string]int{} // 每个会话 hook 注入的总字数（只算记了字数的日志）
 	for _, rec := range recs {
 		if logSince.IsZero() || rec.T.Before(logSince) {
 			logSince = rec.T
@@ -194,6 +195,11 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 		}
 		if rec.SessionID != "" {
 			sessions[rec.SessionID] = true
+		}
+		if rec.Chars > 0 {
+			tot["inject_chars"] += rec.Chars
+			tot["injects"]++
+			injectBySession[rec.SessionID] += rec.Chars
 		}
 		d := day(rec.T)
 		switch rec.Event {
@@ -241,6 +247,17 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 		tot["followed"] += st.Followed
 		tot["organic"] += st.Organic
 		tot["catalog"] += st.Catalog
+	}
+	// 注入量：每个有注入的会话合计多少字，给中位数和最多的一个
+	if len(injectBySession) > 0 {
+		per := make([]int, 0, len(injectBySession))
+		for _, n := range injectBySession {
+			per = append(per, n)
+		}
+		sort.Ints(per)
+		tot["inject_sessions"] = len(per)
+		tot["inject_chars_median"] = per[len(per)/2]
+		tot["inject_chars_max"] = per[len(per)-1]
 	}
 	// 打开过的会话数（不管提示没提示）
 	type sk struct{ sid, id string }

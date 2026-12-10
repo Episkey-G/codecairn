@@ -77,9 +77,11 @@ const usage = `codecairn 命令行。
   gaps [--days N] [--min N] [--json]  知识缺口（0 token，只看本机日志）：反复被问却没有条目命中的提问、路由漏掉的、
                                      排障条目被反复找上门的、分诊时没地方放的新主题
   effect [--json]                    知识库帮了多少：最近一次对照测试的结果（同一批题有/无知识库各跑几次）
-  ab [hints|run] [--model M] [--runs N] [--parallel N] [--only q1,q2]
+  ab [hints|run] [--model M] [--runs N] [--parallel N] [--only q1,q2] [--steer builtin|FILE [--steer-on-kb]]
                                      对照测试：.state/ab-questions.jsonl 里的真实提问，同一模型、只读工具，
                                      一组带 hook 提示和知识库、一组不带，比工具调用、读代码、耗时、token、费用和答对的要点
+                                     --steer：改成比较一段省步骤的引导语（builtin 或文件），两组只差这段话；
+                                     默认两组都不带知识库，--steer-on-kb 时都带；结果另存 ab-steer-results.json
   gaps draft <编号> <包>/<id> --kind K [--repo R --path P]
                                      把一个新主题或知识缺口建成草稿条目（status: draft，说法放进“待核实”）
   eval [包…]                         离线路由回放：用各包 evals.md 的题（和 holdout.md 的留出题）检查不调模型的匹配；有失败时退出码 1

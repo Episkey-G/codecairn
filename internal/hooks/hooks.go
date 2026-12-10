@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Episkey-G/codecairn/internal/agent"
 	"github.com/Episkey-G/codecairn/internal/claim"
@@ -62,6 +63,7 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 		if ws.Settings.Route.CatalogOnMiss != "off" && ev.Cwd != "" {
 			if packs, cat := catalog(ws, ev.SessionID, route.Entries, realOrEmpty(ev.Cwd), ev.Text, dry); cat != "" {
 				extra["catalog"], out = packs, cat
+				extra["chars"] = utf8.RuneCountInString(out)
 			}
 		}
 		if !dry && (blocked != nil || extra["miss"] != nil) {
@@ -93,13 +95,15 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 	if q := promptText(ws, ev.Text); q != "" {
 		extra["q"] = q // 命中时也记原文：eval harvest 从真实提问里抽评测题
 	}
+	out := ""
+	if len(items) > 0 {
+		out = withLag(render.Hint(items, "按你这句话匹配到", fresh.LoadStatus(ws).Entries, cfg.HintLimit, ""), lagNote(ws, items))
+		extra["chars"] = utf8.RuneCountInString(out)
+	}
 	if !dry {
 		ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, itemIDs(items), withBlocked(extra, blocked))
 	}
-	if len(items) == 0 {
-		return ""
-	}
-	return withLag(render.Hint(items, "按你这句话匹配到", fresh.LoadStatus(ws).Entries, cfg.HintLimit, ""), lagNote(ws, items))
+	return out
 }
 
 // lagMin 是本机检出落后远端多少个提交才提醒：少量落后不影响条目里说的位置。
@@ -376,15 +380,22 @@ func onTool(ws *core.Workspace, ev *agent.Event) string {
 	for i, h := range freshHits {
 		items[i] = render.Item{Entry: h.Entry, Note: label + h.Where}
 	}
-	ledger.LogRoute(ws, "tool", ev.SessionID, ev.Cwd, itemIDs(items), map[string]any{"tool": ev.Tool, "skipped_seen": len(hits) - len(items)})
-	if len(items) == 0 {
-		return ""
+	logExtra := map[string]any{"tool": ev.Tool, "skipped_seen": len(hits) - len(items)}
+	out := ""
+	if len(items) > 0 {
+		extra, reason := "", "你刚查看的代码"
+		if editing {
+			reason = "你要改的代码"
+			// brief / review 的用法每个会话说一次就够：之后每次改文件都重复，只是在上下文里多占字数
+			if len(ledger.SeenFilter(ws, ev.SessionID, []string{"devfooter"})) > 0 {
+				extra = render.DevFooter(freshHits[0].Where)
+			}
+		}
+		out = withLag(render.Hint(items, reason, fresh.LoadStatus(ws).Entries, ws.Settings.Route.HintLimit, extra), lagNote(ws, items))
+		logExtra["chars"] = utf8.RuneCountInString(out)
 	}
-	extra, reason := "", "你刚查看的代码"
-	if editing {
-		extra, reason = render.DevFooter(freshHits[0].Where), "你要改的代码"
-	}
-	return withLag(render.Hint(items, reason, fresh.LoadStatus(ws).Entries, ws.Settings.Route.HintLimit, extra), lagNote(ws, items))
+	ledger.LogRoute(ws, "tool", ev.SessionID, ev.Cwd, itemIDs(items), logExtra)
+	return out
 }
 
 // distilling 表示当前是沉淀调用的模型会话，它的结束不算新内容。
