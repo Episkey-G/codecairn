@@ -403,7 +403,15 @@ func Execute(ws *core.Workspace, qs []Question, opt Options) (*Result, error) {
 		r := &runs[order[k]]
 		if r.Err == "" {
 			q := byID[r.Q]
-			hits, contra, err := judge(ctx, opt, q, r.Answer)
+			// 评委偶尔给错个数或输出不成 JSON：重试几次，免得整次运行被排除、两组次数不一样
+			var hits []bool
+			var contra bool
+			var err error
+			for try := 0; try < 3; try++ {
+				if hits, contra, err = judge(ctx, opt, q, r.Answer); err == nil {
+					break
+				}
+			}
 			if err != nil {
 				r.Err = "评分失败：" + err.Error()
 			} else {
@@ -642,10 +650,13 @@ func (r *Result) Text() []string {
 		fmt.Sprintf("  %-8s %4s %8s %8s %8s %9s %9s %8s %6s %6s", "", "次数", "工具调用", "读代码", "耗时秒", "token", "费用", "要点", "全中", "矛盾"),
 		fmt.Sprintf("  %-8s %4d %8.0f %8.0f %8.0f %9.0f %9.4f %7.0f%% %6d %6d", "无知识库", n.N, n.Tools, n.Code, n.Secs, n.Tokens, n.Cost, n.Score*100, n.Full, n.Contra),
 		fmt.Sprintf("  %-8s %4d %8.0f %8.0f %8.0f %9.0f %9.4f %7.0f%% %6d %6d", "有知识库", k.N, k.Tools, k.Code, k.Secs, k.Tokens, k.Cost, k.Score*100, k.Full, k.Contra),
-		"按题配对（每题两组各取平均再比；区间不跨 0 才算有差别）："}
+		"按题配对（每题两组各取平均再比；只列区间不跨 0 的指标）："}
 	names := map[string]string{"tools": "工具调用", "code": "读代码", "secs": "耗时", "tokens": "token", "cost": "费用", "score": "要点命中"}
 	sig := map[string]string{"better": "更好", "worse": "更差", "same": "看不出差别"}
 	for _, d := range r.Diffs {
+		if d.Sig == "same" { // 区间跨 0：看不出差别，不给结论
+			continue
+		}
 		if d.Metric == "score" {
 			out = append(out, fmt.Sprintf("  %s：%.0f%% → %.0f%%（%+.0f 个点，90%% 区间 %+.0f～%+.0f），%s", names[d.Metric], d.NoKB*100, d.KB*100, d.Delta*100, d.CI[0]*100, d.CI[1]*100, sig[d.Sig]))
 			continue
