@@ -38,6 +38,8 @@ jobs:
         env:
           DENYLIST: ${{ secrets.CODECAIRN_DENYLIST }}
         run: |
+          # 没配 secret 时直接失败，不让检查静默跳过
+          [ -n "$DENYLIST" ] || { echo "::error::没有配置 CODECAIRN_DENYLIST secret，禁用词检查没法执行"; exit 1; }
           printf '%s\n' "$DENYLIST" > "$RUNNER_TEMP/denylist"
           CODECAIRN_DENYLIST="$RUNNER_TEMP/denylist" sh scripts/denylist-check.sh
       - name: gitleaks（扫描全部历史）
