@@ -77,9 +77,23 @@ A daily job (launchd, systemd or cron) checks every knowledge base. With `--dist
 Every hint leaves a receipt: was the entry opened, did the problem come back. `codecairn eval` replays routing offline on each pack's questions, `codecairn effect` compares similar prompts before and after the knowledge base existed (steps before editing, time, tokens, corrections), and `codecairn bench` scores models answering with and without it.
 
 <p align="center">
+  <img src="docs/assets/eval.svg" width="900" alt="codecairn eval: offline routing replay on examples/kb">
+  <br><sub>Routing replay on <code>examples/kb</code>: each pack carries its own positive and negative questions.</sub>
+</p>
+
+<p align="center">
   <img src="docs/assets/ui-entries.png" width="860" alt="codecairn ui: entries with freshness and gists">
   <br><sub><code>codecairn ui</code>: a local page (no server, no database) to browse packs, freshness, history and usage.</sub>
 </p>
+
+## Why codecairn?
+
+- **Verified against a commit, per repository.** "Is this still true?" becomes a `git log`, not a guess.
+- **Stale at the level of a claim.** TOUCHED vs CHANGED keeps alerts rare and precise, so people keep reading them.
+- **Delivered at the moment of need.** Prompt and file hooks, ~10 ms, no model call, explainable scores.
+- **No write without evidence.** AI keeps the knowledge current, but every verdict quotes the code and every write can be undone.
+- **Measured, not assumed.** Receipts, offline replay, before/after comparison and a model benchmark ship with it.
+- **Nothing to operate.** One static binary and git; work and personal knowledge stay apart automatically.
 
 ## How it compares to memory tools
 
@@ -97,6 +111,14 @@ Memory tools remember *what happened* in conversations and recall it by similari
 > Status: pre-alpha. The engine is being extracted from a private prototype that has run daily on two internal systems for two months (~430 agent sessions). Interfaces will change. Output follows your locale (`CODECAIRN_LANG=en|zh`, or `lang:` in `~/.config/codecairn/config.yml`): help and `doctor` are translated so far, the rest of the CLI and the web page still speak Chinese.
 
 ## Quick start
+
+| I want to… | Do this |
+|---|---|
+| see it work in two minutes | install, then [try it on this repo](#1-try-it-on-this-repo) |
+| write down what my team knows | [start your own knowledge base](#2-start-your-own-knowledge-base) |
+| have my agent set everything up | give it the [setup guide for AI agents](#setup-guide-for-ai-agents) |
+| keep knowledge current without effort | [daily check](#daily-check) and [nothing needs you](#nothing-needs-you) |
+| use DeepSeek, MiniMax or another API | [other models](#other-models-deepseek-minimax-openai-compatible) |
 
 ### Install
 
@@ -143,6 +165,14 @@ More in [Install and start a knowledge base](#install-and-start-a-knowledge-base
 | **Anything else** | `codecairn install` links packs as Agent Skills and writes path-triggered rules as a fallback; `codecairn find` / `brief` / `review` work from any shell | [Commands](#commands) |
 
 Both agents get the same hooks: prompt routing, hints when a file or command touches anchored code, the session-start check, and capture for `distill`. `codecairn doctor` checks that they are wired up, and only once.
+
+## Common issues
+
+- **No hints in a session.** Run `codecairn doctor` inside the repository: it says which knowledge base the directory maps to, whether the hooks are wired up (and not twice), and whether the route table is current. A repository no knowledge base claims gets no hints by design; `codecairn claim` assigns it.
+- **Everything is UNKNOWN.** The repository is not in `repos.conf`, the path is wrong, it is a shallow clone, or the `verified` commit is not in your clone. `codecairn check <id>` names the reason.
+- **Hints fire twice in Claude Code.** Both the plugin and `hooks --print` in settings are active; keep one.
+- **Output is in the wrong language.** Set `CODECAIRN_LANG=en` (or `zh`), or `lang:` in `~/.config/codecairn/config.yml`; timers and hooks often run without your shell's locale.
+- **macOS blocks the binary.** Binaries installed with the script are not quarantined; if you downloaded one in a browser, run `xattr -d com.apple.quarantine ~/.local/bin/codecairn`.
 
 ## Setup guide for AI agents
 
@@ -456,6 +486,17 @@ Each question gets the same context a real session gets (the hook's hint, freshn
 **Distill token use.** Each run sends only what is new: a session that continued since the last run sends just the new part (plus a short overlap), and a session with under 800 new characters waits for the next run. Rules and the entry catalogue sit in the system prompt, identical across calls, so providers with prefix caching (Anthropic, DeepSeek) bill them at the cache rate. Candidates are checked against their target entry in one call per entry rather than one per candidate, near-verbatim duplicates of an entry sentence are dropped without a model call, and the entry is sent without its frontmatter. `codecairn distill --dry-run` estimates the tokens before you spend them.
 
 Development: `make check` (gofmt, vet, race-enabled tests, denylist scan). Releases: push a tag like `v0.1.0`; the release workflow builds macOS and Linux binaries (amd64, arm64) with checksums, which `scripts/install.sh` downloads.
+
+## Learn more
+
+- [spec/ENTRY-FORMAT.md](spec/ENTRY-FORMAT.md): the entry format, kinds, anchors, claims and naming.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): design, data model, runtime, the maintenance pipeline (Chinese).
+- [examples/kb](examples/kb): a working knowledge base about this repository.
+- [plugin/skills/codecairn/SKILL.md](plugin/skills/codecairn/SKILL.md): how agents are told to use it day to day.
+
+## Contributing
+
+Issues and pull requests are welcome. Before sending one, run `make check` (gofmt, vet, race-enabled tests, denylist scan). Changes to routing should keep `codecairn --root examples/kb eval` passing; changes to user-visible output should keep both languages working.
 
 ## License
 
