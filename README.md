@@ -70,7 +70,7 @@ Memory tools remember *what happened* in conversations and recall it by similari
 | Who can write | the model, auto-accepted | AI, only with code quotes checked verbatim; logged and revertible in git; optional human confirmation |
 | Infrastructure | daemon or server, DB, often embeddings | git and one static binary |
 
-> Status: pre-alpha. The engine is being extracted from a private prototype that has run daily on two internal systems for two months (~430 agent sessions). Interfaces will change. The CLI and the local web page currently speak Chinese.
+> Status: pre-alpha. The engine is being extracted from a private prototype that has run daily on two internal systems for two months (~430 agent sessions). Interfaces will change. Output follows your locale (`CODECAIRN_LANG=en|zh`, or `lang:` in `~/.config/codecairn/config.yml`): help and `doctor` are translated so far, the rest of the CLI and the web page still speak Chinese.
 
 ## Quick start
 

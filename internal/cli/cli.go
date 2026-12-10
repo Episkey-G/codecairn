@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Episkey-G/codecairn/internal/i18n"
 	"io"
 	"os"
 	"os/exec"
@@ -70,7 +71,7 @@ const usage = `codecairn 命令行。
   lint                               结构体检（0 token）：仓库登记、重复 id、supersedes、失效链接、SKILL.md 目录、提示不到的条目；
                                      有错误时退出码 1
   schedule install [--time HH:MM] [--distill] [--scheduler launchd|systemd|cron]
-                                     装每日巡检（check --all --notify + lint），默认 09:00；--distill 另外抽候选（会调模型）
+                                     装每日巡检（认领仓库 + check --all --notify + lint），默认 09:00；--distill 另外抽候选（会调模型）
   schedule status | uninstall | run [--distill]
                                      看定时任务和各知识库最近一次巡检；卸载；立刻跑一次（定时器调用的就是它）
   gaps [--days N] [--min N] [--json]  知识缺口（0 token，只看本机日志）：反复被问却没有条目命中的提问、路由漏掉的、
@@ -123,10 +124,11 @@ const usage = `codecairn 命令行。
   claim [目录 --to 库名 | --ignore | --auto]
                                      认不出归属的仓库：不带参数列出（有会话但哪个库都不认的仓库）；
                                      --to 归到某个库（登记进 repos.conf，之前的会话补进沉淀）；--ignore 以后不再记；
-                                     --auto 自动认领（定时任务每天会做）：同组织归到认它的库，新组织新建一个库
+                                     --auto 自动认领（每日巡检也会做）：同组织归到认它的库，新组织新建一个库
   root [路径]                         显示当前用哪个知识库；带路径时设为默认（hook 在项目目录里运行，靠它找到知识库）
 
 全局：--root <知识库目录>（也可用环境变量 CODECAIRN_ROOT）。
+输出语言：CODECAIRN_LANG=zh|en，或 ~/.config/codecairn/config.yml 里的 lang:，否则看系统语言。
 退出码：0 正常（不论新鲜度结果），2 用法或数据错误。
 `
 
@@ -214,7 +216,7 @@ func Run(argv []string, env *Env) int {
 	for len(argv) > 0 && strings.HasPrefix(argv[0], "-") {
 		switch {
 		case argv[0] == "-h" || argv[0] == "--help":
-			fmt.Fprint(env.Stdout, usage)
+			fmt.Fprint(env.Stdout, usageText())
 			return 0
 		case argv[0] == "--version":
 			env.out("codecairn " + Version)
@@ -224,12 +226,12 @@ func Run(argv []string, env *Env) int {
 		case strings.HasPrefix(argv[0], "--root="):
 			root, argv = strings.TrimPrefix(argv[0], "--root="), argv[1:]
 		default:
-			fmt.Fprintf(env.Stderr, "%s: 不认识的参数 %s\n", env.Prog, argv[0])
+			fmt.Fprintf(env.Stderr, i18n.T("%s: 不认识的参数 %s\n", "%s: unknown option %s\n"), env.Prog, argv[0])
 			return 2
 		}
 	}
 	if len(argv) == 0 {
-		fmt.Fprint(env.Stdout, usage)
+		fmt.Fprint(env.Stdout, usageText())
 		return 0
 	}
 	code, err := dispatch(argv[0], argv[1:], root, env)
@@ -265,7 +267,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			return 0, nil
 		}
 		if len(a.pos) == 0 {
-			fmt.Fprint(env.Stdout, usage)
+			fmt.Fprint(env.Stdout, usageText())
 			return 0, nil
 		}
 		e, err := store.Find(a.pos[0])
@@ -977,7 +979,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		fails := 0
 		mark := map[string]string{doctor.OK: "✓", doctor.Warn: "!", doctor.Fail: "✗", doctor.Info: "·"}
 		for _, c := range doctor.Run(doctor.Options{Root: root, Prog: env.Prog}) {
-			env.out(fmt.Sprintf("%s %s：%s", mark[c.Level], c.Name, c.Msg))
+			env.out(fmt.Sprintf("%s %s"+i18n.T("：", ": ")+"%s", mark[c.Level], c.Name, c.Msg))
 			if c.Fix != "" {
 				env.out("    → " + c.Fix)
 			}
@@ -1005,7 +1007,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, rootCmd(root, a.pos, env)
 	}
 	fmt.Fprintf(env.Stderr, "%s: 不认识的命令 %s\n", env.Prog, cmd)
-	fmt.Fprint(env.Stderr, usage)
+	fmt.Fprint(env.Stderr, usageText())
 	return 2, nil
 }
 
