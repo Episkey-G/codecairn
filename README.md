@@ -15,6 +15,7 @@
 </p>
 
 <p align="center">
+  <a href="#how-it-works">How it works</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#connect-your-agent">Connect your agent</a> ·
   <a href="#setup-guide-for-ai-agents">Setup guide for AI agents</a> ·
@@ -35,30 +36,53 @@
 | **Hooks** | route prompts and file reads to the right entry in ~10 ms, without calling a model | you want the agent to see the pitfall *before* it edits the file |
 | **Maintenance** | daily check against `origin/main`; optional AI triage and re-verification, each write quoted against the code and revertible | you want the knowledge to stay true without babysitting it |
 
-```mermaid
-flowchart LR
-    S[Agent sessions] -->|distill| C[Candidate facts]
-    C -->|triage: quote the code, verify| K[(Knowledge packs<br/>Markdown in git)]
-    K -->|prompt and file hooks| A[Agent at work]
-    G[Code repos<br/>origin/main] -->|check: what moved since verified| K
-    K -->|reverify / stamp| K
-```
-
 <p align="center">
-  <img src="docs/assets/ui-entries.png" width="860" alt="codecairn ui: entries with freshness, anchors and history">
-  <br><sub><code>codecairn ui</code>: a local page to browse packs, freshness, history and what the agents actually used.</sub>
+  <img src="docs/assets/workflow.svg" width="900" alt="How codecairn works: code repos and agent sessions feed knowledge packs in git; hooks deliver the right entry to the agent">
 </p>
 
-## Why codecairn?
+## How it works
 
-- **Verified against a commit, per repository.** Every entry records the `origin/main` commit it was checked against, so "is this still true?" is a `git log`, not a guess.
-- **Stale at the level of a claim.** Anchors can point at a single line of code. When it changes, codecairn tells *touched but probably still true* (TOUCHED) from *the code this claim relies on is gone* (CHANGED), so you aren't flooded with alerts.
-- **Shows up where the work is.** Prompt hooks route by symptoms, error codes and mixed Chinese-English wording; file hooks fire when the agent reads, edits or greps anchored code.
-- **No write without evidence.** AI can add and correct knowledge, but every verdict must quote the remote main branch and codecairn checks the quote verbatim. Each write is its own commit with an undo command.
-- **Proves its worth.** Every hint leaves a receipt; `eval` replays routing offline, `effect` compares sessions before and after, `bench` scores models with and without the knowledge base.
-- **Nothing to run.** One static binary and git. Knowledge for work and personal repositories is kept apart automatically.
+### Knowledge anchored to code
 
-### How it compares to memory tools
+An entry is a Markdown file with frontmatter. Its anchors say which repository, paths and even which single lines of code it is about, and `verified` records the `origin/main` commit it was checked against, per repository. One entry can span several repositories, which is how a request path through a set of microservices gets written down once.
+
+<p align="center">
+  <img src="docs/assets/ui-anchors.png" width="860" alt="An entry's anchors and freshness in codecairn ui">
+  <br><sub>An entry's claims, each pinned to a unique line of code, with the commit it was verified at.</sub>
+</p>
+
+### Knows when it's stale, claim by claim
+
+`codecairn check` asks git what moved since each entry was verified, then looks for every claim's fingerprint line. A commit that only touched the file is TOUCHED and raises no alert; a claim whose line disappeared is CHANGED, and the output names the claim and the diff to read. Nothing that can't be checked is ever reported fresh.
+
+<p align="center">
+  <img src="docs/assets/freshness.svg" width="900" alt="Freshness states: FRESH, TOUCHED, CHANGED, GONE, UNKNOWN">
+</p>
+
+### Shows up where the work is
+
+Hooks run on every prompt and every file the agent reads, edits or greps, in about 10 ms and without calling a model. They match symptoms, error codes, trigger phrases (mixed Chinese and English included) and paths, and inject one line per entry with its freshness and a short gist. If nothing matches but the session is inside an anchored repository, the agent gets the pack's entry list once, so it can pick an entry asked about in other words.
+
+<p align="center">
+  <img src="docs/assets/hint.svg" width="900" alt="A prompt hint injected by codecairn">
+  <br><sub>A real hint from <code>examples/kb</code>. Hints use the language the entries are written in.</sub>
+</p>
+
+### Keeps itself up to date
+
+A daily job (launchd, systemd or cron) checks every knowledge base. With `--distill` it also turns new sessions into candidate facts and triages them: duplicates are merged, additions the code supports are appended, sentences the code proves wrong are replaced after an independent second check, and contradictions the code can't settle are noted on the entry. Entries whose code changed are re-verified. Every write quotes the remote main branch, is checked verbatim, lands as its own commit and has an `undo`. Each automatic action can run `off`, `observe` (record what it would do) or `auto`, and a weekly digest says what was done.
+
+### Shows what it's worth
+
+Every hint leaves a receipt: was the entry opened, did the problem come back. `codecairn eval` replays routing offline on each pack's questions, `codecairn effect` compares similar prompts before and after the knowledge base existed (steps before editing, time, tokens, corrections), and `codecairn bench` scores models answering with and without it.
+
+<p align="center">
+  <img src="docs/assets/ui-entries.png" width="860" alt="codecairn ui: entries with freshness and gists">
+  <br><sub><code>codecairn ui</code>: a local page (no server, no database) to browse packs, freshness, history and usage.</sub>
+</p>
+
+## How it compares to memory tools
+
 
 Memory tools remember *what happened* in conversations and recall it by similarity. codecairn keeps *what is true about the code*. Use both: memory for the journey, codecairn for the verified conclusions.
 

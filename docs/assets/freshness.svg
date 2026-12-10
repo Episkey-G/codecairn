@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 250" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+  <title>Freshness states</title>
+  <rect width="960" height="250" rx="16" fill="#fff"/>
+  <rect x=".5" y=".5" width="959" height="249" rx="16" fill="none" stroke="#e4e7ee"/>
+  <!-- git line -->
+  <line x1="60" y1="62" x2="900" y2="62" stroke="#c9cdd8" stroke-width="2"/>
+  <circle cx="110" cy="62" r="9" fill="#2f9e5b"/><text x="110" y="40" font-size="12.5" fill="#16181d" text-anchor="middle" font-weight="600">verified: 660c3f2</text>
+  <g fill="#8b93a7"><circle cx="300" cy="62" r="6"/><circle cx="460" cy="62" r="6"/><circle cx="620" cy="62" r="6"/></g>
+  <text x="460" y="40" font-size="12" fill="#5b6273" text-anchor="middle">commits touching the watched paths</text>
+  <circle cx="850" cy="62" r="9" fill="#16181d"/><text x="850" y="40" font-size="12.5" fill="#16181d" text-anchor="middle" font-weight="600">origin/main</text>
+  <text x="480" y="92" font-size="12.5" fill="#5b6273" text-anchor="middle">codecairn check runs git log &lt;verified&gt;..origin/main -- &lt;watch&gt; per repo, then looks for each claim's fingerprint line</text>
+  <!-- states -->
+  <g font-size="12.5">
+    <rect x="32" y="116" width="168" height="108" rx="10" fill="#effaf3" stroke="#bfe6cd"/>
+    <text x="48" y="142" font-weight="700" fill="#2f7d4f">FRESH</text>
+    <text x="48" y="166" fill="#3b4252">no commit touched</text><text x="48" y="184" fill="#3b4252">the watched paths</text>
+    <rect x="212" y="116" width="168" height="108" rx="10" fill="#eef2ff" stroke="#cdd5ff"/>
+    <text x="228" y="142" font-weight="700" fill="#3d4fd6">TOUCHED</text>
+    <text x="228" y="166" fill="#3b4252">commits, but every</text><text x="228" y="184" fill="#3b4252">fingerprint is still there:</text><text x="228" y="202" fill="#3b4252">probably true, no alert</text>
+    <rect x="392" y="116" width="168" height="108" rx="10" fill="#fff6e8" stroke="#f3d7a6"/>
+    <text x="408" y="142" font-weight="700" fill="#b26a00">CHANGED</text>
+    <text x="408" y="166" fill="#3b4252">a claim's line is gone</text><text x="408" y="184" fill="#3b4252">or no longer unique:</text><text x="408" y="202" fill="#3b4252">re-check that claim</text>
+    <rect x="572" y="116" width="168" height="108" rx="10" fill="#fdeeee" stroke="#f1c4c4"/>
+    <text x="588" y="142" font-weight="700" fill="#c0392b">GONE</text>
+    <text x="588" y="166" fill="#3b4252">the anchored file was</text><text x="588" y="184" fill="#3b4252">deleted (renames are</text><text x="588" y="202" fill="#3b4252">followed first)</text>
+    <rect x="752" y="116" width="176" height="108" rx="10" fill="#f4f5f7" stroke="#dcdfe6"/>
+    <text x="768" y="142" font-weight="700" fill="#5b6273">UNKNOWN</text>
+    <text x="768" y="166" fill="#3b4252">repo missing, shallow</text><text x="768" y="184" fill="#3b4252">clone, or commit not</text><text x="768" y="202" fill="#3b4252">found: never "fresh"</text>
+  </g>
+</svg>
