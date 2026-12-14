@@ -254,7 +254,8 @@ codecairn mv OLD NEW [--name N] | mv --map FILE [--dry-run]
 codecairn check --all            FRESH / TOUCHED / CHANGED / GONE / UNKNOWN per entry, with the exact diff to read.
                                  TOUCHED = commits touched watched files, but the entry's fingerprints / mentioned
                                  identifiers are untouched: probably still true, no alert
-codecairn stamp <id> --note "…"   agent re-verified an entry: move it to the current commits, log the note as evidence
+codecairn stamp <id> --note "…"   agent re-verified an entry: move it to the commits it actually reviewed, log the note as evidence
+                                 (only commits listed by `check` or named in the note count; later ones keep the anchor behind)
                                  (stamp.mode: human → only a proposal, which a human confirms with `confirm`)
 codecairn confirm [id…]          human mode only: review proposals in a terminal and confirm them
 codecairn fingerprint repo:path "text"   check a line can serve as a claim fingerprint (unique at origin/main)

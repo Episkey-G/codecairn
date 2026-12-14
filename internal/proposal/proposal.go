@@ -105,6 +105,11 @@ func AgentVerify(ws *core.Workspace, store *core.Store, id, note string) (string
 	if len(problems) > 0 {
 		return "", core.Errorf("说法指纹对不上，先改条目再核实：\n  %s", strings.Join(problems, "\n  "))
 	}
+	held := fresh.GateReviewed(ws, e, &heads, note, time.Now())
+	if len(heads.Repos) == 0 && len(held) > 0 {
+		return "", core.Errorf("没有能推进的锚点：\n  %s", strings.Join(held, "\n  "))
+	}
+	skips = append(skips, held...)
 	if len(heads.Repos) == 0 {
 		reason := strings.Join(skips, "；")
 		if reason == "" {
@@ -160,6 +165,11 @@ func Propose(ws *core.Workspace, store *core.Store, id, note string) (string, er
 	if len(problems) > 0 {
 		return "", core.Errorf("说法指纹对不上，先改条目再提议：\n  %s", strings.Join(problems, "\n  "))
 	}
+	held := fresh.GateReviewed(ws, e, &heads, note, time.Now())
+	if len(heads.Repos) == 0 && len(held) > 0 {
+		return "", core.Errorf("没有能推进的锚点：\n  %s", strings.Join(held, "\n  "))
+	}
+	skips = append(skips, held...)
 	if len(heads.Repos) == 0 {
 		reason := strings.Join(skips, "；")
 		if reason == "" {

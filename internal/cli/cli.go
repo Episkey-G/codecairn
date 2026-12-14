@@ -283,6 +283,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		}
 		res := fresh.CheckEntry(ws, e, !a.bools["no-fetch"], nil)
 		_ = fresh.SaveStatus(ws, []*fresh.Result{res}, false)
+		fresh.RecordReceipts(ws, res) // stamp 只推进到这里列出过的提交
 		env.out(fresh.FormatOne(res))
 		return 0, nil
 
