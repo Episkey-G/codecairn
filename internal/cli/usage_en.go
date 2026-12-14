@@ -17,6 +17,10 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
                                      FRESH / TOUCHED / CHANGED / GONE / UNKNOWN
   check --all [--no-fetch] [--notify]
                                      check every entry (one fetch per repo); results go to state/last-check.txt and freshness.json
+  audit <id>… | --pack P | --all [--deep] [--all-names] [--days N]
+                                     find facts an entry missed from the start: names introduced in the N days before its
+                                     verified commit or used in its watched code that it never explains (cross-repo first);
+                                     --deep asks a model to read the code and point out misleading claims
   stamp <id> --note "…"              agent re-verified an entry: move it to each repo's current origin/main, log the note
                                      (stamp.mode: human only records a proposal for a human to confirm)
   confirm [id…]                      stamp.mode: human: a human reviews proposals in a terminal and confirms them
