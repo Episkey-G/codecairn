@@ -23,6 +23,7 @@ func setup(t *testing.T) (*core.Workspace, *core.Store, *core.Entry) {
 		map[tk.PackKey]string{{Pack: "demo", ID: "e"}: strings.ReplaceAll(entry, "SHA", sha)}, "")
 	ws, st := tk.Open(t, root)
 	e, _ := st.Find("e")
+	fresh.RecordReceipts(ws, fresh.CheckEntry(ws, e, false, nil)) // 照常流程：先 check 看过新提交再核实
 	return ws, st, e
 }
 

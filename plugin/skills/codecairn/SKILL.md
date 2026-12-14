@@ -26,7 +26,7 @@ Kinds: `op` (do this), `troubleshoot` (symptom → checks), `change` (how to mak
 
 ## Rules
 
-1. Stamp only after reading the diff yourself, and say what you read in `--note`; never stamp to silence a warning. Never run plain `codecairn stamp <id>` (no note) or `codecairn confirm`: those are for a human at a terminal.
+1. Stamp only after reading the diff yourself, and say what you read in `--note`; never stamp to silence a warning. Run `codecairn check <id>` first: stamp only moves an anchor past commits that `check` listed or that `--note` names by hash, and stops before anything newer. Never run plain `codecairn stamp <id>` (no note) or `codecairn confirm`: those are for a human at a terminal.
 2. Read one entry at a time; do not load whole packs.
 3. Entries are maps, not proof. Cite the entry's status and `verified_at` when you rely on it, and verify against the code before production actions.
 4. Production writes (databases, releases, permissions, gateway configuration) are written up as a runbook for the user to execute, not executed by you.

@@ -104,6 +104,7 @@ func TestDirectStampNeedsTTYAndFingerprint(t *testing.T) {
 func TestProposeThenConfirmViaCLI(t *testing.T) {
 	u, root := setup(t, "stamp:\n  mode: human\n")
 	u.Push("app/handler.go", handler+"\n// x\n", "comment")
+	run("", false, "--root", root, "check", "e", "--no-fetch")
 	if r := run("", false, "--root", root, "stamp", "e", "--propose", "--note", "只加注释"); r.code != 0 || !strings.Contains(r.out, "confirm e") {
 		t.Fatalf("%+v", r)
 	}
@@ -150,6 +151,11 @@ func TestAgentVerifiesDirectlyByDefault(t *testing.T) {
 	if r := run("", false, "--root", root, "stamp", "e", "--propose"); r.code != 2 || !strings.Contains(r.errOut, "复核结论") {
 		t.Fatalf("no note: %+v", r)
 	}
+	// 没 check 过、结论里也没写提交号：新提交没人看过，不许推进
+	if r := run("", false, "--root", root, "stamp", "e", "--note", "只加注释"); r.code != 2 || !strings.Contains(r.errOut, "没复核") {
+		t.Fatalf("unreviewed stamp: %+v", r)
+	}
+	run("", false, "--root", root, "check", "e", "--no-fetch")
 	if r := run("", false, "--root", root, "stamp", "e", "--note", "只加注释"); r.code != 0 || !strings.Contains(r.out, "已核实 e") {
 		t.Fatalf("%+v", r)
 	}

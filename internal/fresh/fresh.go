@@ -43,6 +43,10 @@ type AnchorResult struct {
 	Lines        []string
 	Commits      int
 	Note         string
+	// From、To 是这次比对的范围（核实点和远端主分支的提交号），Changed 是其间触及关注路径的提交（“短号 日期 作者 标题”）。
+	// check 把它们记成复核回执，stamp 只推进到回执看过的位置。
+	From, To string
+	Changed  []string
 }
 
 // Result 是一个条目的检查结果。
@@ -225,7 +229,8 @@ func checkAnchor(ws *core.Workspace, a core.Anchor, doFetch bool, fetched map[st
 	default:
 		lines = append(lines, fmt.Sprintf("  %s: FRESH（%s..%s）%s", a.Repo, a.Verified, branch, note))
 	}
-	return AnchorResult{Repo: a.Repo, Status: status, Lines: lines, Commits: len(changed)}
+	return AnchorResult{Repo: a.Repo, Status: status, Lines: lines, Commits: len(changed),
+		From: a.Verified, To: gitx.ShortHead(local, branch, 12), Changed: changed}
 }
 
 // CheckEntry 检查一个条目。fetched 记录本轮已经 fetch 过的仓库，保证一个仓库只 fetch 一次。
