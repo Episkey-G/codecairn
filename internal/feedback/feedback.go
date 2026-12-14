@@ -106,6 +106,7 @@ const reviewSys = `你在检查一次编码会话里，知识库的一条条目�
 - incomplete：条目说的对，但为了完成这件事，Agent 又查到了条目没写、和条目主题直接相关、以后还会用到的事实。items 写这些事实；
 - irrelevant：条目和这次的任务无关（被提示或打开了，但用不上）。
 items 里 claim 写成可以直接放进条目的一句话，evidence 写会话里的依据（命令、文件路径、输出或用户原话，尽量原文）。
+会话照着条目做、结果和条目一致，不等于条目对：后面用户纠正或补充了（指出条目没写的字段、数据来源、新上线的改动等），按用户的说法判 incorrect 或 incomplete。
 只写会话里有明确依据的，不要猜；只和这次任务有关的细节（具体单号、临时文件、某次的数字）不要写。最多 3 条。
 拿不准就答 ok。reason 用中文写一句。只输出 JSON。`
 
@@ -148,9 +149,29 @@ type Pair struct {
 
 func reviewKey(sid, id string) string { return "review\x00" + sid + "\x00" + id }
 
-// Pending 是还没看过的“会话 × 打开过的条目”：会话已经结束（Stop 记过），最后一次打开在结束之前。新的在前。
+// QuietFor 是会话最后一次 Stop 之后要安静多久才审。Stop 每轮都记，不是会话结束；
+// 刚答完一轮就审，后面几轮里用户的纠正就看不到了。
+const QuietFor = 30 * time.Minute
+
+// lastReviews 是每个“会话 × 条目”最近一次审的时间。
+func lastReviews(rs []Record) map[string]time.Time {
+	out := map[string]time.Time{}
+	for _, r := range rs {
+		if !strings.HasPrefix(r.Key, "review\x00") {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339, r.Time); err == nil && t.After(out[r.Key]) {
+			out[r.Key] = t
+		}
+	}
+	return out
+}
+
+// Pending 是要审的“会话 × 打开过的条目”：会话已经安静了 QuietFor（最后一次 Stop 之后没有新的），
+// 最后一次打开在那之前；没审过，或者审过之后会话又继续了（可能有用户纠正），都要审。新的在前。
 func Pending(ws *core.Workspace, since time.Time) []Pair {
-	seen := keys(Load(ws))
+	reviewed := lastReviews(Load(ws))
+	now := time.Now()
 	caps := captures(ws)
 	recs := gaps.Load(ws)
 	lastQ := map[string]string{} // 会话 → 打开之前最近的提问
@@ -176,11 +197,14 @@ func Pending(ws *core.Workspace, since time.Time) []Pair {
 	var times []time.Time
 	for kk, t := range opened {
 		c, ok := caps[kk.sid]
-		if !ok || seen[reviewKey(kk.sid, kk.id)] {
+		if !ok {
 			continue
 		}
 		ct, err := time.Parse(time.RFC3339, c.Time)
-		if err != nil || ct.Before(t) || !core.IsFile(c.TranscriptPath) {
+		if err != nil || ct.Before(t) || now.Sub(ct) < QuietFor || !core.IsFile(c.TranscriptPath) {
+			continue
+		}
+		if rt, done := reviewed[reviewKey(kk.sid, kk.id)]; done && !ct.After(rt) {
 			continue
 		}
 		out = append(out, Pair{kk.sid, kk.id, c.TranscriptPath, q[kk]})

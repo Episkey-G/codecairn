@@ -138,3 +138,28 @@ func TestRunWritesCardForIncorrectEntry(t *testing.T) {
 		t.Fatalf("rerun calls=%d err=%v", calls, err)
 	}
 }
+
+// 审过之后会话又继续了（用户后面纠正了），要再审；会话还在进行（刚 Stop 过）先不审。
+func TestPendingRereviewsContinuedSession(t *testing.T) {
+	ws, _ := setup(t)
+	since := time.Now().AddDate(0, 0, -30)
+	lines(t, ws.State(feedback.Log),
+		map[string]any{"time": at(90 * time.Minute), "key": "review\x00s1\x00sig", "type": "ok", "session_id": "s1", "entry": "sig"})
+	if ps := feedback.Pending(ws, since); len(ps) != 0 {
+		t.Fatalf("reviewed after last stop, want none: %+v", ps)
+	}
+	tr := filepath.Join(t.TempDir(), "s1.jsonl")
+	tk.WriteFile(t, tr, "{}\n")
+	// 会话在审之后又跑了几轮，最后一次 Stop 在 40 分钟前
+	lines(t, ws.State("capture.jsonl"),
+		map[string]any{"time": at(40 * time.Minute), "session_id": "s1", "transcript_path": tr})
+	if ps := feedback.Pending(ws, since); len(ps) != 1 || ps[0].SessionID != "s1" {
+		t.Fatalf("continued session not re-reviewed: %+v", ps)
+	}
+	// 最后一次 Stop 才 5 分钟：会话可能还在进行，先不审
+	lines(t, ws.State("capture.jsonl"),
+		map[string]any{"time": at(5 * time.Minute), "session_id": "s1", "transcript_path": tr})
+	if ps := feedback.Pending(ws, since); len(ps) != 0 {
+		t.Fatalf("active session reviewed: %+v", ps)
+	}
+}
