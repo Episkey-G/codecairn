@@ -52,14 +52,15 @@ func steerOnce(ws *core.Workspace, ev *agent.Event) string {
 	return text
 }
 
-// inRepos 是 cwd 在不在这个知识库登记的某个仓库（或项目根目录）里：别的目录里的会话不归它管，不加引导语。
+// inRepos 是 cwd 在不在这个知识库登记的某个仓库里，或者是装着这些仓库的项目根目录（和条目的作用域一样算）：
+// 别的目录里的会话不归它管，不加引导语。
 func inRepos(ws *core.Workspace, cwd string) bool {
 	if cwd == "" {
 		return false
 	}
 	c := core.RealPath(cwd)
 	for _, p := range realRepos(ws.Repos) {
-		if p != "" && (c == p || strings.HasPrefix(c, p+string(filepath.Separator))) {
+		if match.NearRepo(c, p) {
 			return true
 		}
 	}
