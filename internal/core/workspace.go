@@ -149,6 +149,14 @@ type Settings struct {
 		// 每次最多看几次“会话 × 打开过的条目”（每次一个模型调用）
 		MaxItems int `yaml:"max_items"`
 	} `yaml:"feedback"`
+	// Audit 是漏写审查（见 internal/audit）：每天先 0 token 找出条目没讲清、又在多个仓库里用到的名字，
+	// 再对新出现的线索逐个让模型读代码讲清含义，结论写成候选卡交给 triage 核实后写进条目
+	Audit struct {
+		// 定时任务开了沉淀时，沉淀后自动跑；false 时只能手动 codecairn audit
+		Auto bool `yaml:"auto"`
+		// 每天最多深审几个条目（每个条目最多追问 3 个名字，一个名字一次模型调用）
+		MaxEntries int `yaml:"max_entries"`
+	} `yaml:"audit"`
 	// Memory 是对 Agent 自带记忆（Claude Code 自动记忆、Codex 记忆）的核对（见 internal/triage/memory.go）
 	Memory struct {
 		// Mode：off 不核对；observe（默认）核对并记结果，不改笔记；auto 在过时的笔记后面加一段带依据的说明（codecairn memory undo 撤回）
@@ -228,6 +236,7 @@ func DefaultSettings() Settings {
 	s.Triage.Runtime, s.Triage.RuntimeDays = "merge", 30
 	s.Triage.Conflicts, s.Triage.NewEntries = "note", "create"
 	s.Feedback.Auto, s.Feedback.MaxItems = true, 10
+	s.Audit.Auto, s.Audit.MaxEntries = true, 3
 	s.Memory.Mode, s.Memory.MaxItems = "observe", 10
 	s.Tune.Mode, s.Tune.MinSessions = "auto", 2
 	s.Naming.MaxLen = 32

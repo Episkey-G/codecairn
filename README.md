@@ -254,6 +254,10 @@ codecairn mv OLD NEW [--name N] | mv --map FILE [--dry-run]
 codecairn audit <id>… | --pack P  facts an entry missed from the start, which `check` (diffs after the verified commit) cannot see:
                                  names its watched code uses (shared across repos first) or added in the 90 days before it was
                                  verified, that the entry never explains; `--deep` has a model read the code for misleading claims
+                                 `--ack a,b` records names checked and found irrelevant (audit_ignore) so they stop showing up.
+                                 The daily run does this for every entry, asks the model about each new lead once, and files the
+                                 answers as candidate cards for triage; `check` also turns TOUCHED into CHANGED when a commit adds
+                                 such a name the entry never mentions
 codecairn check --all            FRESH / TOUCHED / CHANGED / GONE / UNKNOWN per entry, with the exact diff to read.
                                  TOUCHED = commits touched watched files, but the entry's fingerprints / mentioned
                                  identifiers are untouched: probably still true, no alert

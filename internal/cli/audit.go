@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,13 +14,28 @@ import (
 
 // auditCmd：codecairn audit <id>... | --pack <包> | --all [--deep] [--days N] [--limit N]
 func auditCmd(rest []string, root string, env *Env) (int, error) {
-	a, err := parse(rest, []string{"all", "deep", "all-names"}, []string{"pack", "days", "limit"})
+	a, err := parse(rest, []string{"all", "deep", "all-names"}, []string{"pack", "days", "limit", "ack"})
 	if err != nil {
 		return 0, err
 	}
 	ws, store, err := open(root)
 	if err != nil {
 		return 0, err
+	}
+	if v := a.vals["ack"]; v != "" {
+		if len(a.pos) != 1 {
+			return 0, core.Errorf("用法：audit <id> --ack 名字1,名字2")
+		}
+		e, err := store.Find(a.pos[0])
+		if err != nil {
+			return 0, err
+		}
+		added, err := audit.Ack(e, strings.Split(v, ","))
+		if err != nil {
+			return 0, err
+		}
+		env.out(fmt.Sprintf("%s：记下 %d 个无关的名字（audit_ignore），之后不再报", e.ID, len(added)))
+		return 0, nil
 	}
 	var entries []*core.Entry
 	switch {
@@ -44,7 +58,7 @@ func auditCmd(rest []string, root string, env *Env) (int, error) {
 			}
 		}
 	default:
-		return 0, core.Errorf("用法：audit <id>... | --pack <包> | --all [--deep] [--all-names] [--days N] [--limit N]")
+		return 0, core.Errorf("用法：audit <id>... | --pack <包> | --all [--deep] [--all-names] [--days N] [--limit N]；audit <id> --ack 名字,…")
 	}
 	opt := audit.Options{DeepChars: 60000}
 	if v := a.vals["days"]; v != "" {
@@ -71,7 +85,7 @@ func auditCmd(rest []string, root string, env *Env) (int, error) {
 			continue
 		}
 		o := opt
-		o.Related = related(store, e)
+		o.Related = audit.Related(store, e)
 		r := audit.Entry(ws, e, o)
 		cost += r.CostUSD
 		env.out(audit.Format(r, limit, a.bools["all-names"]))
@@ -81,23 +95,3 @@ func auditCmd(rest []string, root string, env *Env) (int, error) {
 	}
 	return 0, nil
 }
-
-// related 是条目正文里用反引号点名的其他条目的正文。
-func related(store *core.Store, e *core.Entry) string {
-	var b strings.Builder
-	seen := map[string]bool{e.ID: true}
-	for _, m := range relatedRe.FindAllStringSubmatch(e.Body(), -1) {
-		id := m[1]
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		if o, err := store.Find(id); err == nil && o.ID == id {
-			b.WriteString(o.Body())
-			b.WriteString("\n")
-		}
-	}
-	return b.String()
-}
-
-var relatedRe = regexp.MustCompile("`([a-z][a-z0-9]*(?:-[a-z0-9]+)+)`")

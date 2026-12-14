@@ -14,6 +14,7 @@ package audit
 
 import (
 	"fmt"
+	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -48,8 +49,19 @@ type Options struct {
 	Now          time.Time // 测试用
 	Deep         Asker     // 非空时做深审
 	DeepChars    int       // 深审给模型的代码字数上限，默认 24000
+	// DeepNames 是深审时最多逐个追问几个线索名字，默认 3
+	DeepNames int
+	// Focus 非空时深审只追问这些名字（每日巡检只问新出现的线索）
+	Focus []string
 	// Related 是条目正文点名引用的其他条目的正文：“字段见 gw-log-fields”这类分工，名字在那边讲清了也算讲清。
 	Related string
+}
+
+func (o Options) deepNames() int {
+	if o.DeepNames <= 0 {
+		return 3
+	}
+	return o.DeepNames
 }
 
 // Asker 调一次模型，返回结果和花费。
@@ -91,6 +103,45 @@ func builtin(n string) bool {
 		return true
 	}
 	return false
+}
+
+// Ignored 是条目里 audit_ignore 记下的名字：看过、确认和条目无关，不再报。
+// 像 lint 的忽略清单一样只增不减地收紧：新出现的名字照样会报。
+func Ignored(e *core.Entry) map[string]bool {
+	out := map[string]bool{}
+	for _, n := range core.AsList(e.Get("audit_ignore")) {
+		out[n] = true
+	}
+	return out
+}
+
+// NewNames 是 since..until 之间关注路径上新加、条目没提、也没被忽略的名字（只看新增行，删掉的名字不算）。
+func NewNames(local, since, until string, watch []string, e *core.Entry) []string {
+	r := gitx.Run(local, append([]string{"log", "-p", "--format=", "--unified=0", since + ".." + until, "--"}, watch...)...)
+	if !r.OK() {
+		return nil
+	}
+	var plus, minus strings.Builder
+	for _, l := range strings.Split(r.Stdout, "\n") {
+		switch {
+		case strings.HasPrefix(l, "+++"), strings.HasPrefix(l, "---"):
+		case strings.HasPrefix(l, "+"):
+			plus.WriteString(l[1:] + "\n")
+		case strings.HasPrefix(l, "-"):
+			minus.WriteString(l[1:] + "\n")
+		}
+	}
+	old := Names(minus.String())
+	ign := Ignored(e)
+	body := e.Title() + "\n" + e.Body()
+	var out []string
+	for n := range Names(plus.String()) {
+		if !old[n] && !ign[n] && !strings.Contains(body, n) {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // mention 判断条目怎么提到一个名字：0 没提；1 只在一长串名字里带过；2 有解释。
@@ -252,6 +303,14 @@ func Entry(ws *core.Workspace, e *core.Entry, opt Options) *Report {
 			}
 		}
 	}
+	ign := Ignored(e)
+	kept0 := rep.Findings[:0]
+	for _, f := range rep.Findings {
+		if !ign[f.Name] {
+			kept0 = append(kept0, f)
+		}
+	}
+	rep.Findings = kept0
 	repos := map[string]map[string]bool{}
 	for _, s := range srcs {
 		for n := range Names(s.text) {
@@ -287,37 +346,29 @@ func Entry(ws *core.Workspace, e *core.Entry, opt Options) *Report {
 		if max <= 0 {
 			max = 24000
 		}
-		// 先放含有前两步线索的文件：代码太多放不下时，至少线索所在的那几份要让模型看到
-		var flagged []string
-		for _, f := range rep.Findings {
-			if f.Cross {
-				flagged = append(flagged, f.Name)
-			}
-		}
-		hits := func(t string) int {
-			n := 0
-			for _, x := range flagged {
-				if strings.Contains(t, x) {
-					n++
+		entryText := core.Head(e.Title()+"\n"+e.Body(), 8000)
+		pack := func(keep func(string) bool) string {
+			var b strings.Builder
+			for _, s := range srcs {
+				if b.Len() >= max {
+					break
+				}
+				if keep(s.text) {
+					fmt.Fprintf(&b, "==== %s:%s\n%s\n", s.repo, s.file, core.Head(s.text, max-b.Len()))
 				}
 			}
-			return n
+			return b.String()
 		}
-		sort.SliceStable(srcs, func(i, j int) bool { return hits(srcs[i].text) > hits(srcs[j].text) })
-		var b strings.Builder
-		for _, s := range srcs {
-			if b.Len() >= max {
-				break
+		ask := func(focus, code string) {
+			prompt := fmt.Sprintf("条目 %s：\n%s\n----\n条目依据的代码（远端主分支当前版本）：\n%s", e.ID, entryText, code)
+			if focus != "" {
+				prompt += "\n----\n" + focus
 			}
-			fmt.Fprintf(&b, "==== %s:%s\n%s\n", s.repo, s.file, core.Head(s.text, max-b.Len()))
-		}
-		prompt := fmt.Sprintf("条目 %s：\n%s\n----\n条目依据的代码（远端主分支当前版本）：\n%s", e.ID, core.Head(e.Title()+"\n"+e.Body(), 8000), b.String())
-		if len(flagged) > 0 {
-			prompt += "\n----\n这些名字在条目锚定的多个仓库里都出现，条目没讲清含义，先看它们是否会让人得出错的结论：" + strings.Join(flagged, "、")
-		}
-		res, cost := opt.Deep(deepSys, prompt, deepSchema)
-		rep.CostUSD += cost
-		if res != nil {
+			res, cost := opt.Deep(deepSys, prompt, deepSchema)
+			rep.CostUSD += cost
+			if res == nil {
+				return
+			}
 			list, _ := res["items"].([]any)
 			for i, x := range list {
 				m, _ := x.(map[string]any)
@@ -328,6 +379,30 @@ func Entry(ws *core.Workspace, e *core.Entry, opt Options) *Report {
 				}
 				rep.Findings = append(rep.Findings, Finding{Kind: "deep", Detail: strings.TrimSpace(claim), Where: strings.TrimSpace(ev)})
 			}
+		}
+		// 有前两步的线索时，一个名字问一次，只给含这个名字的文件：一次问一串，模型会挑熟悉的讲，漏掉要紧的那个
+		var flagged []Finding
+		focus := map[string]bool{}
+		for _, n := range opt.Focus {
+			focus[n] = true
+		}
+		for _, f := range rep.Findings {
+			if f.Cross && f.Kind != "deep" && len(flagged) < opt.deepNames() && (len(focus) == 0 || focus[f.Name]) {
+				flagged = append(flagged, f)
+			}
+		}
+		if len(flagged) == 0 {
+			ask("", pack(func(string) bool { return true }))
+		}
+		for _, f := range flagged {
+			name := f.Name
+			focus := fmt.Sprintf("只看名字 %s：它在条目锚定的多个仓库里都出现（一个组件写、另一个组件读），条目没讲清它的含义。"+
+				"从代码里查清它在哪写入、值从哪来、什么请求里有值，和条目里相近的字段（同样表示来源、身份、时间之类的）有什么区别。"+
+				"如果照条目做的人会因为不知道它而得出错的结论，写一条 claim：说清它是什么、什么时候该用它代替条目里的做法；不会就返回空 items。", name)
+			if f.Kind == "lookback" {
+				focus += "它是这个提交引入的：" + f.Where
+			}
+			ask(focus, pack(func(t string) bool { return strings.Contains(t, name) }))
 		}
 	}
 	return rep
@@ -388,3 +463,62 @@ func Format(r *Report, limit int, all bool) string {
 	}
 	return strings.Join(out, "\n")
 }
+
+// Ack 把看过、和条目无关的名字记进条目的 audit_ignore，之后回看、覆盖和新鲜度检查都不再报它。
+func Ack(e *core.Entry, names []string) ([]string, error) {
+	f, err := core.ReadFront(e.Path)
+	if err != nil {
+		return nil, err
+	}
+	have := Ignored(e)
+	var added []string
+	for _, n := range names {
+		if n = strings.TrimSpace(n); n != "" && !have[n] {
+			have[n] = true
+			added = append(added, n)
+		}
+	}
+	if len(added) == 0 {
+		return nil, nil
+	}
+	var all []string
+	for n := range have {
+		all = append(all, n)
+	}
+	sort.Strings(all)
+	line := "audit_ignore: [" + strings.Join(all, ", ") + "]"
+	inner := f.Inner()
+	lines := strings.Split(inner, "\n")
+	done := false
+	for i, l := range lines {
+		if strings.HasPrefix(l, "audit_ignore:") {
+			lines[i], done = line, true
+		}
+	}
+	if !done {
+		inner = strings.TrimRight(inner, "\n") + "\n" + line + "\n"
+	} else {
+		inner = strings.Join(lines, "\n")
+	}
+	return added, os.WriteFile(e.Path, []byte(f.Text[:f.Start]+inner+f.Text[f.End:]), 0o644)
+}
+
+// Related 是条目正文里用反引号点名的其他条目的正文：“字段见 gw-log-fields”这类分工，名字在那边讲清了也算讲清。
+func Related(store *core.Store, e *core.Entry) string {
+	var b strings.Builder
+	seen := map[string]bool{e.ID: true}
+	for _, m := range relatedRe.FindAllStringSubmatch(e.Body(), -1) {
+		id := m[1]
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if o, err := store.Find(id); err == nil && o.ID == id {
+			b.WriteString(o.Body())
+			b.WriteString("\n")
+		}
+	}
+	return b.String()
+}
+
+var relatedRe = regexp.MustCompile("`([a-z][a-z0-9]*(?:-[a-z0-9]+)+)`")
