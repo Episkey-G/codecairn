@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/agentmem"
+	"github.com/Episkey-G/codecairn/internal/audit"
+	"github.com/Episkey-G/codecairn/internal/auditrun"
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/decide"
 	"github.com/Episkey-G/codecairn/internal/distill"
@@ -49,6 +51,7 @@ type Last struct {
 	Reverify string `json:"reverify,omitempty"`
 	Tune     string `json:"tune,omitempty"`
 	Feedback string `json:"feedback,omitempty"`
+	Audit    string `json:"audit,omitempty"`
 	Memory   string `json:"memory,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
@@ -137,6 +140,16 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 				} else {
 					last.Feedback = sum.String()
 					out(last.Feedback)
+				}
+			}
+			// 漏写审查：条目写成时就漏掉、新鲜度检查看不到的事实；新线索写成候选卡，紧接着的分诊核实
+			if ws.Settings.Audit.Auto {
+				sum, err := auditrun.Run(ws, store, audit.Asker(feedback.DistillAsker(ws, store)), ws.Settings.Audit.MaxEntries, out)
+				if err != nil {
+					errs = append(errs, "audit："+err.Error())
+				} else {
+					last.Audit = sum.String()
+					out(last.Audit)
 				}
 			}
 			if triageMode != decide.Off {

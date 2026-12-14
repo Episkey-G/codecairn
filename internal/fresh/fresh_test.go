@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Episkey-G/codecairn/internal/audit"
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	tk "github.com/Episkey-G/codecairn/internal/testkit"
@@ -308,3 +309,20 @@ func TestCheckAllCountsTouchedWithoutNotifying(t *testing.T) {
 }
 
 func TestMain(m *testing.M) { os.Exit(m.Run()) }
+
+// 改动没碰到条目提到的标识符，但新加了一个对外字段、条目一个字没写：不能当 TOUCHED 静默放过。
+// 看过确认无关、记进 audit_ignore 后，回到 TOUCHED。
+func TestNewUnexplainedNameEscalatesTouched(t *testing.T) {
+	u, ws, st := setup(t, identEntry)
+	u.Push("app/handler.go", handler+"\nvar logFields = map[string]string{\"real_client_ip\": \"$x\"}\n", "add field")
+	res := fresh.CheckEntry(ws, find(t, st, "e"), false, nil)
+	if res.Status() != fresh.Changed || !anyLine(res.Lines(), "新加了条目没写的名字：real_client_ip") {
+		t.Fatalf("%s %v", res.Status(), res.Lines())
+	}
+	if _, err := audit.Ack(find(t, st, "e"), []string{"real_client_ip"}); err != nil {
+		t.Fatal(err)
+	}
+	if res := fresh.CheckEntry(ws, find(t, st, "e"), false, nil); res.Status() != fresh.Touched {
+		t.Fatalf("after ack: %s %v", res.Status(), res.Lines())
+	}
+}

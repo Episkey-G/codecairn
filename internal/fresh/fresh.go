@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Episkey-G/codecairn/internal/audit"
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/gitx"
 	"github.com/Episkey-G/codecairn/internal/index"
@@ -131,7 +132,7 @@ func Judge(claims []ClaimCount, idents []string, blob *string) (string, []string
 	return Changed, nil
 }
 
-func checkAnchor(ws *core.Workspace, a core.Anchor, doFetch bool, fetched map[string]bool, failed map[string]bool, idents []string) AnchorResult {
+func checkAnchor(ws *core.Workspace, e *core.Entry, a core.Anchor, doFetch bool, fetched map[string]bool, failed map[string]bool, idents []string) AnchorResult {
 	local, ok := ws.Repos[a.Repo]
 	if !ok || !gitx.IsRepo(local) {
 		return AnchorResult{Repo: a.Repo, Status: Unknown, Lines: []string{fmt.Sprintf("  %s: UNKNOWN（仓库登记里没有，或本机没有这个仓库）", a.Repo)}, Note: "no-repo"}
@@ -218,6 +219,17 @@ func checkAnchor(ws *core.Workspace, a core.Anchor, doFetch bool, fetched map[st
 		}
 		var reasons []string
 		status, reasons = Judge(claims, idents, blob)
+		// 改动没碰到条目提到的东西，但新加了对外可见的名字（字段、变量、配置键）而条目一个字没写：
+		// 这正是“条目写成后才有、或写的时候就漏了”的事实，不能当 TOUCHED 静默放过
+		if status == Touched {
+			if added := audit.NewNames(local, a.Verified, branch, a.Watch, e); len(added) > 0 {
+				status = Changed
+				if len(added) > 8 {
+					added = added[:8]
+				}
+				reasons = append(reasons, "新加了条目没写的名字："+strings.Join(added, "、")+"（看是否要补进条目；无关的用 `codecairn audit "+e.ID+" --ack 名字` 记下）")
+			}
+		}
 		lines = append(lines, fmt.Sprintf("  %s: %s，%s..%s 之间有 %d 个提交触及关注路径%s", a.Repo, status, a.Verified, branch, len(changed), note))
 		for _, c := range changed {
 			lines = append(lines, "    "+c)
@@ -251,7 +263,7 @@ func CheckEntry(ws *core.Workspace, e *core.Entry, doFetch bool, fetched map[str
 		if !loaded && len(a.Claims) == 0 {
 			idents, loaded = e.Identifiers(), true
 		}
-		res.Anchors = append(res.Anchors, checkAnchor(ws, a, doFetch, fetched, res.FetchFailed, idents))
+		res.Anchors = append(res.Anchors, checkAnchor(ws, e, a, doFetch, fetched, res.FetchFailed, idents))
 	}
 	return res
 }
