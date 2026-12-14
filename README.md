@@ -251,12 +251,12 @@ codecairn mv OLD NEW [--name N] | mv --map FILE [--dry-run]
                                  rename entries: the old id becomes an alias (old links, logs and evals keep resolving),
                                  references in the packs, SKILL.md index, route table and path rules are rewritten,
                                  one commit in the knowledge base's git
-codecairn check --all            FRESH / TOUCHED / CHANGED / GONE / UNKNOWN per entry, with the exact diff to read.
-                                 TOUCHED = commits touched watched files, but the entry's fingerprints / mentioned
-                                 identifiers are untouched: probably still true, no alert
 codecairn audit <id>… | --pack P  facts an entry missed from the start, which `check` (diffs after the verified commit) cannot see:
                                  names its watched code uses (shared across repos first) or added in the 90 days before it was
                                  verified, that the entry never explains; `--deep` has a model read the code for misleading claims
+codecairn check --all            FRESH / TOUCHED / CHANGED / GONE / UNKNOWN per entry, with the exact diff to read.
+                                 TOUCHED = commits touched watched files, but the entry's fingerprints / mentioned
+                                 identifiers are untouched: probably still true, no alert
 codecairn stamp <id> --note "…"   agent re-verified an entry: move it to the current commits, log the note as evidence
                                  (stamp.mode: human → only a proposal, which a human confirms with `confirm`)
 codecairn confirm [id…]          human mode only: review proposals in a terminal and confirm them
