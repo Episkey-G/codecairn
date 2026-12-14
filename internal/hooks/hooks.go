@@ -29,6 +29,13 @@ import (
 
 func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 	out := prompt(ws, ev, false)
+	if c := changedNote(ws, ev.SessionID); c != "" {
+		if out == "" {
+			out = c
+		} else {
+			out += "\n\n" + c
+		}
+	}
 	if s := steerOnce(ws, ev); s != "" {
 		if out == "" {
 			return s
@@ -36,6 +43,74 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 		return out + "\n\n" + s
 	}
 	return out
+}
+
+// changedKey 标记“条目在这个状态下已经告诉过 Agent”：锚定仓库又多了提交，key 就变了，会再说一次。
+func changedKey(id string, st fresh.EntryStatus) string {
+	var parts []string
+	for _, a := range st.Anchors {
+		if a.Commits > 0 {
+			parts = append(parts, fmt.Sprintf("%s=%d", a.Repo, a.Commits))
+		}
+	}
+	sort.Strings(parts)
+	return "changed:" + id + ":" + strings.Join(parts, ",")
+}
+
+// markChanged 把这次提示里已经带着“有提交没复核”的条目记下，changedNote 就不会再重复说。
+func markChanged(ws *core.Workspace, sessionID string, items []render.Item, statuses map[string]fresh.EntryStatus) {
+	var keys []string
+	for _, it := range items {
+		if st, ok := statuses[it.Entry.ID]; ok && st.Status == fresh.Changed {
+			keys = append(keys, changedKey(it.Entry.ID, st))
+		}
+	}
+	if len(keys) > 0 {
+		ledger.SeenFilter(ws, sessionID, keys)
+	}
+}
+
+// changedNote 是长会话里的补救：条目只在第一次命中时提示一次，之后会话巡检（或每日巡检）发现
+// 它依据的代码有了新提交，Agent 却还在照旧说法干活。这里对本会话提示过的条目，状态新变成 CHANGED 时说一次。
+func changedNote(ws *core.Workspace, sessionID string) string {
+	if sessionID == "" {
+		return ""
+	}
+	statuses := fresh.LoadStatus(ws).Entries
+	ids := map[string]bool{}
+	for k := range ledger.Seen(ws, sessionID) {
+		id := strings.TrimSuffix(k, "@edit")
+		if st, ok := statuses[id]; ok && st.Status == fresh.Changed {
+			ids[id] = true
+		}
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	var keys []string
+	byKey := map[string]string{}
+	for id := range ids {
+		k := changedKey(id, statuses[id])
+		keys = append(keys, k)
+		byKey[k] = id
+	}
+	sort.Strings(keys)
+	var lines []string
+	for _, k := range ledger.SeenFilter(ws, sessionID, keys) {
+		id := byKey[k]
+		var repos []string
+		for _, a := range statuses[id].Anchors {
+			if a.Commits > 0 {
+				repos = append(repos, fmt.Sprintf("%s %d 个提交", a.Repo, a.Commits))
+			}
+		}
+		lines = append(lines, fmt.Sprintf("- `%s`：%s", id, strings.Join(repos, "、")))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "知识包提醒：本会话前面用过的条目，它依据的代码刚有新提交，条目还没复核，前面照它得出的结论可能要重看：\n" +
+		strings.Join(lines, "\n") + "\n继续依赖它之前先跑 `codecairn check <id>` 读 diff；条目受影响就先改条目，再 `codecairn stamp <id> --note \"…\"`。"
 }
 
 // steerOnce 是这个会话第一次提问时附上的引导语（route.steer: off 关闭）。每个会话只给一次：
@@ -173,8 +248,12 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 	}
 	out := ""
 	if len(items) > 0 {
-		out = withLag(render.Hint(items, lead, fresh.LoadStatus(ws).Entries, cfg.HintLimit, ""), lagNote(ws, items))
+		statuses := fresh.LoadStatus(ws).Entries
+		out = withLag(render.Hint(items, lead, statuses, cfg.HintLimit, ""), lagNote(ws, items))
 		extra["chars"] = utf8.RuneCountInString(out)
+		if !dry {
+			markChanged(ws, ev.SessionID, items, statuses)
+		}
 	}
 	if !dry {
 		ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, itemIDs(items), withBlocked(extra, blocked))
@@ -467,7 +546,9 @@ func onTool(ws *core.Workspace, ev *agent.Event) string {
 				extra = render.DevFooter(freshHits[0].Where)
 			}
 		}
-		out = withLag(render.Hint(items, reason, fresh.LoadStatus(ws).Entries, ws.Settings.Route.HintLimit, extra), lagNote(ws, items))
+		statuses := fresh.LoadStatus(ws).Entries
+		out = withLag(render.Hint(items, reason, statuses, ws.Settings.Route.HintLimit, extra), lagNote(ws, items))
+		markChanged(ws, ev.SessionID, items, statuses)
 		logExtra["chars"] = utf8.RuneCountInString(out)
 	}
 	ledger.LogRoute(ws, "tool", ev.SessionID, ev.Cwd, itemIDs(items), logExtra)

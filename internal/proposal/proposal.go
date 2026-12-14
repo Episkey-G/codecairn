@@ -125,6 +125,10 @@ func AgentVerify(ws *core.Workspace, store *core.Store, id, note string) (string
 		"proposer": sessionID(), "note": note, "by": "agent", "entry_sha256": fileSHA(e.Path)})
 	ledger.Journal(ws, "", "verify", e.ID, "agent", note+"\n\n"+rangeLine(heads))
 	out := []string{"已核实 " + e.ID + "（Agent 复核，记入 stamp-log 和 " + ws.Settings.LogFile + "）："}
+	// 会话里改条目再 stamp 是常态：不提交的话改动只躺在工作区，别的会话、分诊、撤回都看不到它。
+	if c := commitKB(ws, "codecairn stamp: Agent 复核 "+e.ID+"\n\n"+core.Head(note, 600), e.Path); c != "" {
+		out = append(out, "  已提交到知识库 "+c)
+	}
 	for _, m := range msgs {
 		out = append(out, "  "+m)
 	}
@@ -376,4 +380,23 @@ func Drop(ws *core.Workspace, id, by string) error {
 	}
 	ledger.Append(ws, "stamp-log.jsonl", map[string]any{"time": ledger.UTC(), "id": id, "dropped": true, "by": by})
 	return nil
+}
+
+// commitKB 把条目文件和日志提交进知识库的 git（知识库不是 git 仓库时什么都不做），返回提交号。
+// 只提交点名的文件，工作区里别的改动不动。
+func commitKB(ws *core.Workspace, msg string, files ...string) string {
+	root := ws.Root
+	if !gitx.IsRepo(root) || gitx.TopLevel(root) == "" {
+		return ""
+	}
+	paths := append([]string{}, files...)
+	if logPath := ws.Path(ws.Settings.LogFile); core.IsFile(logPath) {
+		paths = append(paths, logPath)
+	}
+	add := append([]string{"add", "--"}, paths...)
+	commit := append([]string{"commit", "-q", "--no-verify", "-m", msg, "--"}, paths...)
+	if gitx.Run(root, add...).OK() && gitx.Run(root, commit...).OK() {
+		return strings.TrimSpace(gitx.Run(root, "rev-parse", "--short=12", "HEAD").Stdout)
+	}
+	return ""
 }
