@@ -704,3 +704,45 @@ func TestSteerOncePerSession(t *testing.T) {
 		t.Fatalf("steer off: %q", c)
 	}
 }
+
+// 长会话：条目第一次提示时还是新鲜的，之后巡检发现它依据的代码有了新提交，要在下一轮提问时说一次，
+// 同样的状态不重复说，再多了提交再说。
+func TestChangedAfterHintAlertsOnce(t *testing.T) {
+	ws, _, _, _ := setup(t)
+	p := map[string]any{"session_id": "s", "prompt": "接口返回 170 签名错误怎么办"}
+	if _, c := ctx(t, hook(t, "prompt", p, ws.Root)); !strings.Contains(c, "references/sig.md") || strings.Contains(c, "刚有新提交") {
+		t.Fatalf("first hint: %s", c)
+	}
+	writeChanged := func(n int) {
+		tk.WriteFile(t, ws.State("freshness.json"), fmt.Sprintf(`{"entries":{"sig":{"status":"CHANGED","verified_at":"2026-01-01","checked_at":"2026-01-02T00:00:00Z","anchors":[{"repo":"gw","status":"CHANGED","commits":%d}]}}}`, n))
+	}
+	writeChanged(1)
+	other := map[string]any{"session_id": "s", "prompt": "那这个 key 后来还有别的 IP 调吗"}
+	_, c := ctx(t, hook(t, "prompt", other, ws.Root))
+	if !strings.Contains(c, "刚有新提交") || !strings.Contains(c, "`sig`：gw 1 个提交") || !strings.Contains(c, "codecairn check") {
+		t.Fatalf("changed alert missing: %s", c)
+	}
+	if out := hook(t, "prompt", other, ws.Root); strings.Contains(out, "刚有新提交") {
+		t.Fatalf("same state alerted twice: %s", out)
+	}
+	writeChanged(2)
+	if _, c := ctx(t, hook(t, "prompt", other, ws.Root)); !strings.Contains(c, "gw 2 个提交") {
+		t.Fatalf("more commits should alert again: %s", c)
+	}
+	// 别的会话没用过这条：不提醒
+	if out := hook(t, "prompt", map[string]any{"session_id": "s2", "prompt": "那这个 key 后来还有别的 IP 调吗"}, ws.Root); strings.Contains(out, "刚有新提交") {
+		t.Fatalf("unrelated session alerted: %s", out)
+	}
+}
+
+// 第一次提示时条目已经是 CHANGED：提示里已带巡检说明，下一轮不再单独提醒。
+func TestChangedAtHintNotRepeated(t *testing.T) {
+	ws, _, _, _ := setup(t)
+	tk.WriteFile(t, ws.State("freshness.json"), `{"entries":{"sig":{"status":"CHANGED","verified_at":"2026-01-01","checked_at":"2026-01-02T00:00:00Z","anchors":[{"repo":"gw","status":"CHANGED","commits":1}]}}}`)
+	if _, c := ctx(t, hook(t, "prompt", map[string]any{"session_id": "s", "prompt": "接口返回 170 签名错误怎么办"}, ws.Root)); !strings.Contains(c, "还没复核") || strings.Contains(c, "刚有新提交") {
+		t.Fatalf("first hint: %s", c)
+	}
+	if out := hook(t, "prompt", map[string]any{"session_id": "s", "prompt": "那这个 key 后来还有别的 IP 调吗"}, ws.Root); strings.Contains(out, "刚有新提交") {
+		t.Fatalf("repeated: %s", out)
+	}
+}

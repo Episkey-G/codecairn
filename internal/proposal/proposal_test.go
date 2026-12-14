@@ -123,3 +123,27 @@ func TestJournalCanBeDisabled(t *testing.T) {
 		t.Fatal("log_file: - 时不写日志")
 	}
 }
+
+// 知识库是 git 仓库时，Agent 核实要把条目和日志提交掉，不让会话里的改动只躺在工作区；别的文件不动。
+func TestAgentVerifyCommitsEntry(t *testing.T) {
+	ws, st, e := setup(t)
+	tk.Sh(t, ws.Root, "git", "init", "-q")
+	tk.Sh(t, ws.Root, "git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A")
+	tk.Sh(t, ws.Root, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+	tk.Sh(t, ws.Root, "git", "config", "user.name", "t")
+	tk.Sh(t, ws.Root, "git", "config", "user.email", "t@t")
+	tk.WriteFile(t, e.Path, tk.ReadFile(t, e.Path)+"\n会话里补的一句。\n")
+	other := filepath.Join(ws.Root, "notes.txt")
+	tk.WriteFile(t, other, "别动我\n")
+	msg, err := proposal.AgentVerify(ws, st, "e", "补了一句，说法都还成立")
+	if err != nil || !strings.Contains(msg, "已提交到知识库") {
+		t.Fatalf("%s %v", msg, err)
+	}
+	status := tk.Sh(t, ws.Root, "git", "status", "--porcelain")
+	if strings.Contains(status, filepath.Base(e.Path)) || strings.Contains(status, "log.md") || !strings.Contains(status, "notes.txt") {
+		t.Fatalf("status: %q", status)
+	}
+	if body := tk.Sh(t, ws.Root, "git", "show", "HEAD:"+strings.TrimPrefix(e.Path, ws.Root+"/")); !strings.Contains(body, "会话里补的一句") {
+		t.Fatal(body)
+	}
+}
