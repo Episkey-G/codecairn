@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/audit"
+	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	tk "github.com/Episkey-G/codecairn/internal/testkit"
 )
