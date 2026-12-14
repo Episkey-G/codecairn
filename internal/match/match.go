@@ -63,11 +63,20 @@ func InScope(e *Entry, cwd string, repos map[string]string) bool {
 		if local == "" {
 			continue
 		}
-		if cwd == local || strings.HasPrefix(cwd, local+"/") || (!tooHigh(cwd) && strings.HasPrefix(local, cwd+"/")) {
+		if NearRepo(cwd, local) {
 			return true
 		}
 	}
 	return false
+}
+
+// NearRepo 是 cwd 在仓库 local 里，或者是装着它的项目根目录（不算 / 和家目录这么靠上的）。
+func NearRepo(cwd, local string) bool {
+	cwd, local = strings.TrimRight(cwd, "/"), strings.TrimRight(local, "/")
+	if cwd == "" || local == "" {
+		return false
+	}
+	return cwd == local || strings.HasPrefix(cwd, local+"/") || (!tooHigh(cwd) && strings.HasPrefix(local, cwd+"/"))
 }
 
 // tooHigh 是太靠上、不能当项目根目录的目录：/ 和家目录（及其上层）。

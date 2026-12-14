@@ -670,8 +670,11 @@ func TestSteerOncePerSession(t *testing.T) {
 	if c := ask("s2", "随便问一句别的事情", gw); !strings.HasSuffix(c, "\n\n"+render.DefaultSteer) {
 		t.Fatalf("steer after the catalog when nothing matches: %q", c)
 	}
-	if c := ask("s3", "随便问一句别的事情", base); strings.Contains(c, "省步骤") {
-		t.Fatalf("outside registered repos: no steer: %q", c)
+	if c := ask("s3", "随便问一句别的事情", base); !strings.Contains(c, "省步骤") {
+		t.Fatalf("project root holding a registered repo: steer: %q", c)
+	}
+	if c := ask("s3b", "随便问一句别的事情", t.TempDir()); strings.Contains(c, "省步骤") {
+		t.Fatalf("unrelated directory: no steer: %q", c)
 	}
 	var steers int
 	for _, line := range strings.Split(strings.TrimSpace(tk.ReadFile(t, ws.State("route-log.jsonl"))), "\n") {
@@ -684,7 +687,7 @@ func TestSteerOncePerSession(t *testing.T) {
 			}
 		}
 	}
-	if steers != 2 {
+	if steers != 3 {
 		t.Fatalf("steer events: %d", steers)
 	}
 	tk.WriteFile(t, filepath.Join(ws.Root, "steer.txt"), "  团队自己的引导语  \n")
