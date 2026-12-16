@@ -383,7 +383,7 @@ The plugin wires all hooks for every project and adds a skill that teaches agent
 /plugin install codecairn@codecairn
 ```
 
-It needs the `codecairn` binary (above). If you already pasted `codecairn hooks --print` into a project's settings, remove those hooks there, or both will fire. If you use `hooks --print` instead, print it again after upgrading: it now includes the async `SessionStart` check.
+It needs the `codecairn` binary (above). If you already pasted `codecairn hooks --print` into a project's settings, remove those hooks there, or both will fire. If you use `hooks --print` instead, print it again after upgrading: it now includes the async `SessionStart` check and a sync `compact` hook (re-hints entries after a session is compacted).
 
 ### Codex
 
