@@ -101,6 +101,27 @@ func TestPromptHintOncePerSession(t *testing.T) {
 	}
 }
 
+func TestPromptHintAgainAfterCompact(t *testing.T) {
+	ws, _, _, _ := setup(t)
+	p := map[string]any{"session_id": "s", "prompt": "接口返回 170 签名错误怎么办"}
+	if _, c := ctx(t, hook(t, "prompt", p, ws.Root)); !strings.Contains(c, "references/sig.md") {
+		t.Fatal(c)
+	}
+	// 普通的 resume 不清记录
+	hook(t, "session", map[string]any{"session_id": "s", "source": "resume", "hook_event_name": "SessionStart"}, ws.Root)
+	if out := hook(t, "prompt", p, ws.Root); out != "" {
+		t.Fatalf("resume 后仍应去重: %s", out)
+	}
+	// 压缩后条目正文已不在上下文里，要能再提示一次，之后照常去重
+	hook(t, "session", map[string]any{"session_id": "s", "source": "compact", "hook_event_name": "SessionStart"}, ws.Root)
+	if _, c := ctx(t, hook(t, "prompt", p, ws.Root)); !strings.Contains(c, "references/sig.md") {
+		t.Fatalf("compact 后应再提示: %s", c)
+	}
+	if out := hook(t, "prompt", p, ws.Root); out != "" {
+		t.Fatalf("再提示后应去重: %s", out)
+	}
+}
+
 func TestToolHookReadEditAndWorktree(t *testing.T) {
 	ws, _, gw, _ := setup(t)
 	f := gw + "/internal/auth/chain.go"

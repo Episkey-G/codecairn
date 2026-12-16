@@ -576,9 +576,17 @@ func onStop(ws *core.Workspace, ev *agent.Event) string {
 
 // onSession 是会话开始时的后台增量巡检（异步 hook，不注入内容）：只看当前项目相关的仓库，
 // 同一仓库最近拉过就不再拉，结果合并进 freshness.json，这个会话后面的提示就是最新状态。
+// 会话压缩（source=compact）后先清掉已提示记录：压缩摘要不保留条目正文，同一条目要能再提示一次。
 func onSession(ws *core.Workspace, ev *agent.Event) string {
+	src, _ := ev.Raw["source"].(string)
+	if src == "compact" {
+		ledger.ResetSeen(ws, ev.SessionID)
+	}
 	res, err := fresh.SessionCheck(ws, &core.Store{WS: ws}, ev.Cwd, ws.Settings.Fresh.SessionFetchMinutes, time.Now())
 	rec := map[string]any{"time": ledger.UTC(), "session_id": ev.SessionID, "cwd": ev.Cwd}
+	if src != "" {
+		rec["source"] = src
+	}
 	if res != nil {
 		rec["repos"], rec["fetched"], rec["skipped"], rec["entries"], rec["reason"] = res.Repos, res.Fetched, res.Skipped, res.Entries, res.Reason
 	}

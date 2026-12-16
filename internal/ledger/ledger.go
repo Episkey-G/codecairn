@@ -1,6 +1,6 @@
 // Package ledger 是账本：会话内去重和各种只追加的日志。写失败一律忽略（hook 不能因此出错）。
 //
-//	hook-seen/<会话>.json   这个会话已经提示过的条目，同一条目只提示一次
+//	hook-seen/<会话>.json   这个会话已经提示过的条目，同一条目只提示一次（会话压缩后清空）
 //	route-log.jsonl        每次匹配一行：事件、会话、命中条目、分数、被去重跳过的数量
 package ledger
 
@@ -60,6 +60,14 @@ func SeenFilter(ws *core.Workspace, sessionID string, keys []string) []string {
 		}
 	}
 	return fresh
+}
+
+// ResetSeen 清掉这个会话的已提示记录。会话被压缩（compact）后，之前注入的条目已经不在上下文里，
+// 不清的话同一条目在这个会话里再也不会被提示。
+func ResetSeen(ws *core.Workspace, sessionID string) {
+	if id := unsafeID.ReplaceAllString(sessionID, ""); id != "" {
+		_ = os.Remove(filepath.Join(ws.State("hook-seen"), id+".json"))
+	}
 }
 
 // Append 往 state/<name> 追加一行 JSON。
