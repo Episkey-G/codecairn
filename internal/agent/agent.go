@@ -104,7 +104,7 @@ func (Claude) Parse(kind string, data map[string]any) (*Event, error) {
 				ev.Files = []string{fp}
 			}
 		}
-	case "stop", "instructions", "session":
+	case "stop", "instructions", "session", "compact":
 	default:
 		return nil, core.Errorf("unknown hook kind: %s", kind)
 	}
@@ -270,7 +270,11 @@ func HooksConfig(command string) any {
 		PostToolUse: []hookGroup{{Matcher: "Bash|Grep|Glob|Read|Edit|Write|MultiEdit",
 			Hooks: []hookCmd{{Type: "command", Command: command + " hook tool", Timeout: 5}}}},
 		// 会话开始时后台巡检当前项目的仓库：异步执行，fetch 再慢也不挡会话
-		SessionStart:       []hookGroup{{Hooks: []hookCmd{{Type: "command", Command: command + " hook session", Timeout: 120, Async: true}}}},
+		// 会话压缩后同步清掉已提示记录，条目能再提示一次（要赶在下一次提问之前，所以不能异步）
+		SessionStart: []hookGroup{
+			{Hooks: []hookCmd{{Type: "command", Command: command + " hook session", Timeout: 120, Async: true}}},
+			{Matcher: "compact", Hooks: []hookCmd{{Type: "command", Command: command + " hook compact", Timeout: 5}}},
+		},
 		Stop:               []hookGroup{{Hooks: []hookCmd{{Type: "command", Command: command + " hook stop", Timeout: 10, Async: true}}}},
 		InstructionsLoaded: h("instructions"),
 	}}

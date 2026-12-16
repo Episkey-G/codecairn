@@ -112,13 +112,22 @@ func TestPromptHintAgainAfterCompact(t *testing.T) {
 	if out := hook(t, "prompt", p, ws.Root); out != "" {
 		t.Fatalf("resume 后仍应去重: %s", out)
 	}
-	// 压缩后条目正文已不在上下文里，要能再提示一次，之后照常去重
-	hook(t, "session", map[string]any{"session_id": "s", "source": "compact", "hook_event_name": "SessionStart"}, ws.Root)
-	if _, c := ctx(t, hook(t, "prompt", p, ws.Root)); !strings.Contains(c, "references/sig.md") {
-		t.Fatalf("compact 后应再提示: %s", c)
+	// 同步的 compact hook：不是压缩时不动记录
+	if out := hook(t, "compact", map[string]any{"session_id": "s", "source": "startup", "hook_event_name": "SessionStart"}, ws.Root); out != "" {
+		t.Fatalf("compact hook 不输出：%q", out)
 	}
 	if out := hook(t, "prompt", p, ws.Root); out != "" {
-		t.Fatalf("再提示后应去重: %s", out)
+		t.Fatalf("startup 不清记录: %s", out)
+	}
+	// 压缩后条目正文已不在上下文里，要能再提示一次，之后照常去重；同步 hook 和旧的异步 session hook 都能清
+	for _, kind := range []string{"compact", "session"} {
+		hook(t, kind, map[string]any{"session_id": "s", "source": "compact", "hook_event_name": "SessionStart"}, ws.Root)
+		if _, c := ctx(t, hook(t, "prompt", p, ws.Root)); !strings.Contains(c, "references/sig.md") {
+			t.Fatalf("%s: compact 后应再提示: %s", kind, c)
+		}
+		if out := hook(t, "prompt", p, ws.Root); out != "" {
+			t.Fatalf("%s: 再提示后应去重: %s", kind, out)
+		}
 	}
 }
 
@@ -268,6 +277,11 @@ func TestHooksConfigSnippet(t *testing.T) {
 	sess := h["SessionStart"][0]["hooks"].([]any)[0].(map[string]any)
 	if sess["async"] != true || sess["command"] != "/x/codecairn hook session" {
 		t.Errorf("session: %v", sess)
+	}
+	cg := h["SessionStart"][1]
+	cmp := cg["hooks"].([]any)[0].(map[string]any)
+	if cg["matcher"] != "compact" || cmp["async"] != nil || cmp["command"] != "/x/codecairn hook compact" {
+		t.Errorf("compact: %v", cg)
 	}
 }
 

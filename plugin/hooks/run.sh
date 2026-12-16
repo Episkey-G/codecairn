@@ -17,6 +17,12 @@ find_bin() {
 BIN=$(find_bin)
 
 if [ "$kind" = "session" ]; then
+  # 会话压缩后同步清掉已提示记录（不是压缩时 hook compact 什么也不做、不输出）
+  if [ -n "$BIN" ]; then
+    "$BIN" hook compact >/dev/null 2>&1
+  else
+    cat >/dev/null
+  fi
   msg=""
   if [ -z "$BIN" ]; then
     msg="codecairn 插件已启用，但找不到 codecairn 命令，知识库提示不会生效。请告诉用户：git clone https://github.com/Episkey-G/codecairn 后在仓库里运行 make install（或设置 CODECAIRN_BIN 指向二进制）。"

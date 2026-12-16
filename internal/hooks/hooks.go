@@ -576,7 +576,7 @@ func onStop(ws *core.Workspace, ev *agent.Event) string {
 
 // onSession 是会话开始时的后台增量巡检（异步 hook，不注入内容）：只看当前项目相关的仓库，
 // 同一仓库最近拉过就不再拉，结果合并进 freshness.json，这个会话后面的提示就是最新状态。
-// 会话压缩（source=compact）后先清掉已提示记录：压缩摘要不保留条目正文，同一条目要能再提示一次。
+// source=compact 时也清一次已提示记录（见 onCompact），兼容只配了这个异步 hook 的旧配置。
 func onSession(ws *core.Workspace, ev *agent.Event) string {
 	src, _ := ev.Raw["source"].(string)
 	if src == "compact" {
@@ -594,6 +594,16 @@ func onSession(ws *core.Workspace, ev *agent.Event) string {
 		rec["error"] = err.Error()
 	}
 	ledger.Append(ws, "session-check.jsonl", rec)
+	return ""
+}
+
+// onCompact 是会话压缩后的同步 hook：清掉这个会话的已提示记录。压缩摘要不保留条目正文，
+// 同一条目要能再提示一次。必须同步执行，否则下一次提问可能赶在清理之前，提示照样被去重跳过。
+// 不是压缩（插件里每次 SessionStart 都会调用）时什么也不做。
+func onCompact(ws *core.Workspace, ev *agent.Event) string {
+	if src, _ := ev.Raw["source"].(string); src == "compact" {
+		ledger.ResetSeen(ws, ev.SessionID)
+	}
 	return ""
 }
 
@@ -631,7 +641,7 @@ func withBlocked(extra map[string]any, blocked map[string]float64) map[string]an
 }
 
 var handlers = map[string]func(*core.Workspace, *agent.Event) string{
-	"prompt": onPrompt, "tool": onTool, "stop": onStop, "instructions": onInstructions, "session": onSession,
+	"prompt": onPrompt, "tool": onTool, "stop": onStop, "instructions": onInstructions, "session": onSession, "compact": onCompact,
 }
 
 // Run 是 hook 入口：读 stdin、处理、写 stdout。任何错误都静默（记进账本），调用方以退出码 0 结束。
