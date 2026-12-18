@@ -27,6 +27,9 @@ const configTmpl = `# codecairn 知识库配置。只写要改的项，其余用
 #   "@my-project": ~/code        # @ 开头的是项目根目录：install 在那里生成 .claude/rules 兜底规则
 
 # route:
+#   embedding_model: nomic-embed-text # 可选，先在本机 Ollama 下载模型，再运行 codecairn index
+#   rerank_model: qwen2.5:1.5b   # 可选本机 Ollama 重排，仅用于有多个候选的提问
+#   jev: false                   # 可选托管服务，同时设置 CODECAIRN_JEV_API_KEY 后才会发送问题与候选资料
 #   min_score: 4                 # 不调模型的路由阈值；改之前先跑 codecairn eval
 #   catalog_on_miss: on          # 提问没按字面命中时，把当前项目相关包的条目目录给 Agent（每会话一次），让它自己挑；off 关闭
 #   steer: on                    # 每个会话第一次提问附一段省步骤的引导语；off 关闭
@@ -66,7 +69,7 @@ description: %s
 
 ## 使用规则
 
-1. 在下面的目录里找匹配的条目，只读那一个文件；没有匹配就直接说本包里没有，不要编步骤。
+1. 从短目录或 codecairn memory search 查找依据。用 codecairn memory read <id> 看小节目录，追加行号只读对应小节。证据不足时明确说明。
 2. 改代码或做排查前先看条目里的不变量和步骤；条目和代码对不上时以代码为准，并在回答里指出来。
 3. 要依据条目动手时，先运行 ` + "`codecairn check <id>`" + `：FRESH 直接用；TOUCHED 照常用；CHANGED 先读它列出的 diff；UNKNOWN 照常用但说明哪部分没验证。
 4. 复核完条目（对照提交范围里的改动，逐条看说法是否还成立；需要改正文就先改）运行 ` + "`codecairn stamp <id> --note \"看了哪些改动、结论\"`" + `。提示里说某条依据的代码变了、而你正好要用它时，顺手复核这一条（只读列出的 diff），复核完下一个会话就直接受益；不要为了消掉提示而核实。
@@ -234,6 +237,7 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 	} else {
 		b.WriteString("triggers: []            # 用户会说的短语、报错原文片段、命令名\n")
 	}
+	b.WriteString("# asks: [与触发词不同的自然问法？]  # 只写本条能回答的问法，按意图拆分不同主题\n")
 	if o.SourceRepo != "" {
 		fmt.Fprintf(&b, "source_repo: %s\n", o.SourceRepo)
 	}
@@ -272,7 +276,7 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 	if o.Body != "" {
 		b.WriteString("---\n\n" + strings.TrimSpace(o.Body) + "\n")
 	} else {
-		b.WriteString("---\n\n> **速览**：<一两句话给结论>\n\n")
+		b.WriteString("---\n\n> **速览**：<适用条件、结论和关键例外，尽量在 160 字内写完整>\n\n")
 		b.WriteString(bodies[o.Kind])
 	}
 	if o.Extra != "" {

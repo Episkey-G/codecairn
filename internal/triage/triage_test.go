@@ -655,3 +655,20 @@ func TestTriageNewProjectGetsItsOwnPack(t *testing.T) {
 		t.Errorf("new pack should be linked for agents: %v", err)
 	}
 }
+
+func TestVerifiedMergeStaysOutsideDispute(t *testing.T) {
+	ws, st := setup(t)
+	path := filepath.Join(ws.PacksDir(), "demo/references/gw.md")
+	tk.WriteFile(t, path, tk.ReadFile(t, path)+"\n## 补充（自动核实）\n\n- 先前的结论\n\n## 有出入（待复核）\n\n- 等待核实的事\n")
+	tk.Sh(t, ws.Root, "git", "add", "-A")
+	tk.Sh(t, ws.Root, "git", "commit", "-qm", "both sections")
+	tk.WriteFile(t, filepath.Join(inbox.CardsDir(ws), "one.md"), card(time.Now().Format("2006-01-02T15:04:05"), item("网关会重试 3 次", "gw", "补充", "high", "")))
+	f := &fake{verify: map[string]map[string]any{"网关会重试 3 次": {"verdict": "supported", "quotes": quote("func Retry() int { return 3 }"), "reason": "Retry", "sentence": "网关失败后重试 3 次。"}}}
+	if _, err := triage.New(ws, st, f.ask).Run(nil); err != nil {
+		t.Fatal(err)
+	}
+	b := tk.ReadFile(t, path)
+	if !strings.Contains(strings.Split(b, "## 有出入（待复核）")[0], "网关失败后重试 3 次。") {
+		t.Fatal("verified addition in wrong section", b)
+	}
+}

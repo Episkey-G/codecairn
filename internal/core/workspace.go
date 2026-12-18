@@ -61,6 +61,10 @@ type Settings struct {
 		BM25         string  `yaml:"bm25"`
 		BM25Min      float64 `yaml:"bm25_min"`
 		BM25MinTerms int     `yaml:"bm25_min_terms"`
+		// 为空时只用本地词法检索。向量只走本机 Ollama。Jev 另需用户提供专用环境变量。
+		RerankModel    string `yaml:"rerank_model"`
+		EmbeddingModel string `yaml:"embedding_model"`
+		Jev            bool   `yaml:"jev"`
 	} `yaml:"route"`
 	Distill struct {
 		// 只处理 cwd 含这些片段的会话；空表示全部捕获到的会话

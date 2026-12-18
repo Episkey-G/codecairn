@@ -24,6 +24,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/gitx"
 	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/ledger"
+	"github.com/Episkey-G/codecairn/internal/match"
 )
 
 // 状态。
@@ -40,6 +41,8 @@ var Rank = map[string]int{Fresh: 0, Unknown: 1, Touched: 2, Changed: 3, Gone: 4}
 
 // AnchorResult 是一个锚点的检查结果。
 type AnchorResult struct {
+	Updates      []match.Source
+	Facts        map[string]string
 	Repo, Status string
 	Lines        []string
 	Commits      int
@@ -75,6 +78,15 @@ func (r *Result) Lines() []string {
 	var out []string
 	for _, a := range r.Anchors {
 		out = append(out, a.Lines...)
+		if len(a.Facts) > 0 {
+			n := 0
+			for _, status := range a.Facts {
+				if status == Fresh {
+					n++
+				}
+			}
+			out = append(out, fmt.Sprintf("    独立证据 %d 条未变，%d 条需核对", n, len(a.Facts)-n))
+		}
 	}
 	return out
 }
@@ -188,6 +200,32 @@ func checkAnchor(ws *core.Workspace, e *core.Entry, a core.Anchor, doFetch bool,
 	diffCmd := fmt.Sprintf("    查看：git -C %s diff %s %s -- %s", local, a.Verified, branch, strings.Join(a.Watch, " "))
 	var lines []string
 	status := Fresh
+	checks := map[string]string{}
+	var claims []ClaimCount
+	if len(changed) > 0 || len(missing) > 0 {
+		cache := map[string]*string{}
+		for _, c := range a.Claims {
+			text, ok := cache[c.File]
+			if !ok {
+				text = gitx.FileAt(local, branch, c.File)
+				cache[c.File] = text
+			}
+			n := core.CountFingerprint(text, c.Fingerprint)
+			claims = append(claims, ClaimCount{c, n})
+			id := index.ClaimID(a.Repo, a.Verified, c)
+			checks[id] = Changed
+			if n == 1 && !failed[a.Repo] {
+				old, ok := cache["old:"+c.File]
+				if !ok {
+					old = gitx.FileAt(local, a.Verified, c.File)
+					cache["old:"+c.File] = old
+				}
+				if equalClaimLine(old, text, c.Fingerprint) {
+					checks[id] = Fresh
+				}
+			}
+		}
+	}
 	switch {
 	case len(gone) > 0 && len(gone) == len(plain) && len(plain) == len(a.Watch):
 		status = Gone
@@ -207,10 +245,6 @@ func checkAnchor(ws *core.Workspace, e *core.Entry, a core.Anchor, doFetch bool,
 		}
 		lines = append(lines, diffCmd)
 	case len(changed) > 0:
-		var claims []ClaimCount
-		for _, c := range a.Claims {
-			claims = append(claims, ClaimCount{c, core.CountFingerprint(gitx.FileAt(local, branch, c.File), c.Fingerprint)})
-		}
 		var blob *string
 		if len(claims) == 0 {
 			if t, ok := gitx.DiffText(local, a.Verified, branch, a.Watch); ok {
@@ -219,6 +253,15 @@ func checkAnchor(ws *core.Workspace, e *core.Entry, a core.Anchor, doFetch bool,
 		}
 		var reasons []string
 		status, reasons = Judge(claims, idents, blob)
+		if status == Touched {
+			for _, state := range checks {
+				if state == Changed {
+					status = Changed
+					reasons = []string{"指纹所在整行发生变化或未能独立核实"}
+					break
+				}
+			}
+		}
 		// 改动没碰到条目提到的东西，但新加了对外可见的名字（字段、变量、配置键）而条目一个字没写：
 		// 这正是“条目写成后才有、或写的时候就漏了”的事实，不能当 TOUCHED 静默放过
 		if status == Touched {
@@ -241,8 +284,12 @@ func checkAnchor(ws *core.Workspace, e *core.Entry, a core.Anchor, doFetch bool,
 	default:
 		lines = append(lines, fmt.Sprintf("  %s: FRESH（%s..%s）%s", a.Repo, a.Verified, branch, note))
 	}
-	return AnchorResult{Repo: a.Repo, Status: status, Lines: lines, Commits: len(changed),
-		From: a.Verified, To: gitx.ShortHead(local, branch, 12), Changed: changed}
+	tip := gitx.ShortHead(local, branch, 12)
+	result := AnchorResult{Repo: a.Repo, Facts: checks, Status: status, Lines: lines, Commits: len(changed), From: a.Verified, To: tip, Changed: changed}
+	if len(changed) > 0 && !failed[a.Repo] && len(missing) == 0 && e.S("status") == "verified" {
+		result.Updates = index.RecentDeclarations(ws, a, tip, audit.Ignored(e))
+	}
+	return result
 }
 
 // CheckEntry 检查一个条目。fetched 记录本轮已经 fetch 过的仓库，保证一个仓库只 fetch 一次。
@@ -298,10 +345,12 @@ type AnchorStatus struct {
 
 // EntryStatus 是 freshness.json 里一个条目的结果。
 type EntryStatus struct {
-	Status     string         `json:"status"`
-	VerifiedAt string         `json:"verified_at"`
-	Anchors    []AnchorStatus `json:"anchors"`
-	CheckedAt  string         `json:"checked_at"`
+	Updates    []match.Source    `json:"updates,omitempty"`
+	Facts      map[string]string `json:"facts,omitempty"`
+	Status     string            `json:"status"`
+	VerifiedAt string            `json:"verified_at"`
+	Anchors    []AnchorStatus    `json:"anchors"`
+	CheckedAt  string            `json:"checked_at"`
 	// Unverifiable 是条目里代码查不到的前提有几条；UnverifiableDays 是巡检时的提醒阈值（fresh.unverifiable_days）。
 	// 这部分 git 判断不了，只能按核实日期老化。
 	Unverifiable     int    `json:"unverifiable,omitempty"`
@@ -374,12 +423,18 @@ func SaveStatus(ws *core.Workspace, results []*Result, replace bool) error {
 		if v := r.Entry.Get("verified_at"); v != nil {
 			va = core.PyStr(v)
 		}
+		checks := map[string]string{}
+		var updates []match.Source
 		as := make([]AnchorStatus, 0, len(r.Anchors))
 		for _, a := range r.Anchors {
+			updates = append(updates, a.Updates...)
 			as = append(as, AnchorStatus{a.Repo, a.Status, a.Commits, a.Note})
+			for key, state := range a.Facts {
+				checks[key] = state
+			}
 		}
 		by, _ := core.Str(r.Entry.Get("verified_by"))
-		sf.Entries[r.Entry.ID] = EntryStatus{Status: r.Status(), VerifiedAt: va, Anchors: as, CheckedAt: sf.CheckedAt,
+		sf.Entries[r.Entry.ID] = EntryStatus{Updates: updates, Facts: checks, Status: r.Status(), VerifiedAt: va, Anchors: as, CheckedAt: sf.CheckedAt,
 			Unverifiable: len(core.AsList(r.Entry.Get("unverifiable"))), UnverifiableDays: ws.Settings.Fresh.UnverifiableDays, VerifiedBy: by,
 			Dormant: IsDormant(r.Entry.ID, r.Status(), va, usage, ws.Settings.Fresh.DormantDays, now)}
 	}

@@ -57,8 +57,8 @@ func (t *Triager) dispute(a Action) Action {
 	if src == "" {
 		src = "会话候选"
 	}
-	text = strings.TrimRight(text, "\n") + fmt.Sprintf("\n- %s（%s，来自 %s；没能判断的原因：%s）\n",
-		claim, t.Now().Format("2006-01-02"), src, core.Head(a.Reason, 80))
+	text = appendUnder(text, disputeHeading, fmt.Sprintf("- %s（%s，来自 %s；没能判断的原因：%s）",
+		claim, t.Now().Format("2006-01-02"), src, core.Head(a.Reason, 80)))
 	if err := os.WriteFile(e.Path, []byte(text), 0o644); err != nil {
 		a.Action, a.Reason = "human", "写入失败："+err.Error()
 		return a

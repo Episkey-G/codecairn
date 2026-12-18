@@ -13,7 +13,7 @@ func TestParseStream(t *testing.T) {
 		`{"type":"result","duration_ms":12500,"total_cost_usd":0.012,"usage":{"input_tokens":100,"cache_creation_input_tokens":900,"cache_read_input_tokens":5000,"output_tokens":50},"result":"答案"}`,
 	}, "\n")
 	r := ParseStream([]byte(out))
-	if r.Tools != 3 || r.KBReads != 1 || r.Code != 2 || r.Secs != 12.5 || r.Tokens != 1050 || r.Cost != 0.012 || r.Answer != "答案" || r.Err != "" {
+	if r.Tools != 3 || r.KBReads != 1 || r.Code != 2 || r.Secs != 12.5 || r.Tokens != 1050 || r.TotalTokens != 6050 || r.CacheRead != 5000 || r.Cost != 0.012 || r.Answer != "答案" || r.Err != "" {
 		t.Fatalf("%+v", r)
 	}
 	if r := ParseStream([]byte(`{"type":"system"}`)); r.Err == "" {
@@ -78,5 +78,27 @@ func TestSteerText(t *testing.T) {
 	r := &Result{Steer: DefaultSteer, Arms: map[string]ArmStat{}}
 	if out := strings.Join(r.Text(), "\n"); !strings.Contains(out, "引导语对照（两组都不带知识库）") || !strings.Contains(out, "加引导语") {
 		t.Fatal(out)
+	}
+}
+
+func TestCountSearchAndRepeatReads(t *testing.T) {
+	stream := `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/src/a.go","limit":10}},{"type":"tool_use","name":"Read","input":{"file_path":"/src/a.go","offset":100}},{"type":"tool_use","name":"Read","input":{"limit":10,"file_path":"/src/a.go"}},{"type":"tool_use","name":"Glob","input":{"pattern":"*.go"}},{"type":"tool_use","name":"Grep","input":{"pattern":"Launch"}},{"type":"tool_use","name":"Read","input":{"file_path":"/kb/packs/demo/references/demo.md"}}]}}
+{"type":"result","result":"done"}`
+	r := ParseStream([]byte(stream))
+	if r.Searches != 2 || r.RepeatReads != 1 || r.KBReads != 1 || r.Code != 5 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestSummarizeCodeSearchCost(t *testing.T) {
+	report := Summarize([]Question{{ID: "a"}}, []Run{
+		{Q: "a", Arm: "nokb", Searches: 4, RepeatReads: 1}, {Q: "a", Arm: "kb", Searches: 1},
+	})
+	got := map[string]float64{}
+	for _, d := range report.Diffs {
+		got[d.Metric] = d.Delta
+	}
+	if got["searches"] != -3 || got["repeat_reads"] != -1 {
+		t.Fatal(got)
 	}
 }

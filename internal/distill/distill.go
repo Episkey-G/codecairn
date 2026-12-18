@@ -3,7 +3,7 @@
 // 两步，默认用便宜模型（`claude -p --model haiku`，精简系统提示、不给工具、不留会话记录），
 // 也可以用第三方模型（distill.model 写 deepseek、minimax 或 models 里配的名字，见 internal/llm）：
 //  1. 抽取：每个来源（一条自动记忆，或一个会话里上次沉淀之后的新内容）→ 至多 5 条候选事实，带证据和目标条目；
-//  2. 对照：先不调模型，条目里已经有几乎一样的句子就算已覆盖；剩下的按目标条目分组，每个条目调一次，
+//  2. 对照：先不调模型，条目里已经有相同的句子就算已覆盖；剩下的按目标条目分组，每个条目调一次，
 //     一次比对它名下的全部候选 → 已覆盖（丢弃）/ 新信息 / 与条目冲突。
 //
 // 省 token 的做法：规则和条目清单放在系统提示里、每次调用一字不差（服务端前缀缓存按缓存价计费）；
@@ -29,48 +29,20 @@ import (
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/index"
+	"github.com/Episkey-G/codecairn/internal/jev"
 	"github.com/Episkey-G/codecairn/internal/ledger"
 	"github.com/Episkey-G/codecairn/internal/llm"
 	"github.com/Episkey-G/codecairn/internal/match"
 )
 
 var (
-	secretAssign = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|口令|密码)(\s*[:=：]\s*|"\s*:\s*")([^\s"',;]+)`)
-	jwtRe        = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
-	alnumRun     = regexp.MustCompile(`[A-Za-z0-9]+`)
-	privateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`)
-	frontTypeRe  = regexp.MustCompile(`(?m)^\s*type:\s*(\w+)`)
-	claimLineRe  = regexp.MustCompile(`(?m)^- \*\*结论\*\*：(.+)$`)
-	slugRe       = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+	frontTypeRe = regexp.MustCompile(`(?m)^\s*type:\s*(\w+)`)
+	claimLineRe = regexp.MustCompile(`(?m)^- \*\*结论\*\*：(.+)$`)
+	slugRe      = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 )
 
-// Redact 把疑似口令、JWT、密钥、私钥打码。
-func Redact(text string) string {
-	text = secretAssign.ReplaceAllString(text, "${1}${2}<已打码>")
-	text = jwtRe.ReplaceAllString(text, "<jwt已打码>")
-	// 24 位以上、同时含大小写字母和数字的连续字母数字串当成疑似密钥
-	text = alnumRun.ReplaceAllStringFunc(text, func(s string) string {
-		if len(s) < 24 {
-			return s
-		}
-		var up, low, dig bool
-		for _, c := range s {
-			switch {
-			case c >= 'A' && c <= 'Z':
-				up = true
-			case c >= 'a' && c <= 'z':
-				low = true
-			case c >= '0' && c <= '9':
-				dig = true
-			}
-		}
-		if up && low && dig {
-			return "<疑似密钥已打码>"
-		}
-		return s
-	})
-	return privateKeyRe.ReplaceAllString(text, "<私钥已打码>")
-}
+// Redact 用于过滤模型输入和日志。
+func Redact(text string) string { return core.Redact(text) }
 
 const extractRules = `只抽“以后排障、开发或操作还会用到、能被代码/配置/命令验证”的事实：机制、配置位置、字段含义、命令用法、坑和不变量、改动步骤、现状数据。
 不要抽：一次性的任务进度、个人偏好、对话礼节、人名和联系方式、任何口令/密钥/token、纯猜测。
@@ -361,6 +333,11 @@ func (d *Distiller) ownsDir(cwd string) bool {
 
 // TranscriptText 只取用户和助手的文字，加上工具调用的一行摘要；不取工具输出。取末尾 limit 个字符（0 不限）。
 func TranscriptText(path string, limit int) string {
+	return TranscriptWindow(path, limit, time.Time{}, time.Time{})
+}
+
+// TranscriptWindow limits a correction review to the original and follow-up turns.
+func TranscriptWindow(path string, limit int, from, end time.Time) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
@@ -373,6 +350,16 @@ func TranscriptText(path string, limit int) string {
 		var x map[string]any
 		if json.Unmarshal(sc.Bytes(), &x) != nil {
 			continue
+		}
+		if !from.IsZero() {
+			raw, _ := x["timestamp"].(string)
+			ts, err := time.Parse(time.RFC3339Nano, raw)
+			if err != nil || ts.Before(from) || !ts.Before(end) {
+				continue
+			}
+			if side, _ := x["isSidechain"].(bool); side {
+				continue
+			}
 		}
 		if b, _ := x["isMeta"].(bool); b {
 			continue
@@ -509,13 +496,19 @@ func (d *Distiller) entryText(route *index.Route, id string) string {
 	return ""
 }
 
-var sentenceSplit = regexp.MustCompile(`[。！？；\n]+`)
+var sentenceSplit = regexp.MustCompile(`[。！？\n]+`)
 
-// coveredLocally 不调模型判断条目里是不是已经有几乎一样的一句话。
+// SameClaim 只消除排版差异。相似度无法区分数值、否定和新增例外。
+func SameClaim(a, b string) bool {
+	normalize := func(s string) string { return strings.TrimSuffix(strings.TrimSpace(s), "。") }
+	return normalize(a) == normalize(b)
+}
+
+// coveredLocally 在本机跳过正文里已有的相同说法。
 func coveredLocally(claim, entry string) bool {
 	for _, s := range sentenceSplit.Split(entry, -1) {
-		s = strings.TrimSpace(strings.TrimLeft(s, "-*>#0123456789. "))
-		if len([]rune(s)) >= 8 && Similar(claim, s) >= 0.6 {
+		s = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "- "))
+		if len([]rune(s)) >= 8 && SameClaim(claim, s) {
 			return true
 		}
 	}
@@ -558,6 +551,13 @@ func Similar(a, b string) float64 {
 	return float64(inter) / float64(union)
 }
 
+func usageForDecision(u jev.Usage) Usage {
+	if u.Status != "ok" {
+		return Usage{}
+	}
+	return Usage{InputTokens: u.Input, OutputTokens: u.Output, Calls: 1, CostUSD: u.EstimatedUSD()}
+}
+
 // Process 处理一个来源。
 //
 // 系统提示 = 规则 + 条目清单，同一次沉淀里每次调用都一样，命中服务端的前缀缓存；来源只放在用户消息里。
@@ -578,15 +578,16 @@ func (d *Distiller) Process(src Source, route *index.Route, existing []string) (
 		}
 		it, _ := ri.(map[string]any)
 		claim := strings.TrimSpace(Redact(str(it, "claim")))
-		if claim == "" {
+		evidence := strings.TrimSpace(Redact(str(it, "evidence")))
+		if claim == "" || (src.Kind == "session" && evidence == "") {
 			continue
 		}
 		dup := false
 		for _, e := range existing {
-			dup = dup || Similar(claim, e) >= 0.6
+			dup = dup || SameClaim(claim, e)
 		}
 		for _, k := range kept {
-			dup = dup || Similar(claim, k.Claim) >= 0.6
+			dup = dup || SameClaim(claim, k.Claim)
 		}
 		if dup {
 			continue
@@ -602,7 +603,7 @@ func (d *Distiller) Process(src Source, route *index.Route, existing []string) (
 		if conf == "" {
 			conf = "low"
 		}
-		kept = append(kept, Item{Claim: claim, Evidence: Redact(str(it, "evidence")), Target: target, Confidence: conf, Verdict: "new"})
+		kept = append(kept, Item{Claim: claim, Evidence: evidence, Target: target, Confidence: conf, Verdict: "new"})
 	}
 	// 对照：按目标条目分组，每个条目一次调用
 	byTarget := map[string][]int{}
@@ -625,6 +626,29 @@ func (d *Distiller) Process(src Source, route *index.Route, existing []string) (
 		byTarget[it.Target] = append(byTarget[it.Target], i)
 	}
 	for _, t := range targets {
+		// 仅跳过明显重复的候选。补充、冲突和不确定的判断仍由原流程核查。
+		if jev.Enabled(d.WS) {
+			var checks []string
+			for _, i := range byTarget[t] {
+				checks = append(checks, "资料是否完整包含以下事实，包括数值、适用范围和例外？有新增、冲突或无法判断均为否。"+kept[i].Claim)
+			}
+			scores, u := jev.Ask(d.WS, texts[t], checks)
+			cost.Add(usageForDecision(u))
+			if scores != nil {
+				var remaining []int
+				for j, i := range byTarget[t] {
+					if scores[j] >= 0.98 {
+						kept[i].Verdict = "covered"
+					} else {
+						remaining = append(remaining, i)
+					}
+				}
+				byTarget[t] = remaining
+				if len(remaining) == 0 {
+					continue
+				}
+			}
+		}
 		var lines []string
 		for n, i := range byTarget[t] {
 			lines = append(lines, fmt.Sprintf("[%d] %s", n+1, kept[i].Claim))

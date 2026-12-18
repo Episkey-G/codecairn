@@ -326,3 +326,34 @@ func TestNewUnexplainedNameEscalatesTouched(t *testing.T) {
 		t.Fatalf("after ack: %s %v", res.Status(), res.Lines())
 	}
 }
+
+func TestPerFactRemoteState(t *testing.T) {
+	u := tk.NewUpstream(t)
+	sha := u.Push("app/handler.go", "package app\nconst RedLimit = 3\nconst BlueLimit = 8\n", "two limits")
+	entry := strings.Replace(newStyle, "verified: SHA  # 核过 handler", "verified: "+sha+`
+    claims:
+      - text: red count
+        file: app/handler.go
+        fingerprint: "RedLimit = 3"
+      - text: blue count
+        file: app/handler.go
+        fingerprint: "BlueLimit = 8"`, 1)
+	ws, st := kb(t, u, map[tk.PackKey]string{{Pack: "demo", ID: "limits"}: entry})
+	e := find(t, st, "limits")
+	u.Push("app/handler.go", "package app\nconst RedLimit = 4\nconst BlueLimit = 8\n", "only red changed")
+	r := fresh.CheckEntry(ws, e, false, nil)
+	if r.Status() != fresh.Changed {
+		t.Fatal(r.Status())
+	}
+	if err := fresh.SaveStatus(ws, []*fresh.Result{r}, true); err != nil {
+		t.Fatal(err)
+	}
+	byFact := fresh.LoadStatus(ws).Entries["limits"].Facts
+	counts := map[string]int{}
+	for _, v := range byFact {
+		counts[v]++
+	}
+	if counts[fresh.Changed] != 1 || counts[fresh.Fresh] != 1 {
+		t.Fatal("lost per-fact state", byFact)
+	}
+}

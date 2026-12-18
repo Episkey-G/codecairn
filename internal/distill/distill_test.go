@@ -3,6 +3,7 @@ package distill
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/ledger"
 	"github.com/Episkey-G/codecairn/internal/llm"
+	tk "github.com/Episkey-G/codecairn/internal/testkit"
 )
 
 func TestParseResultReadsUsage(t *testing.T) {
@@ -198,5 +200,69 @@ func TestTranscriptTextCodex(t *testing.T) {
 	want := "【用户】网关签名为什么失败\n【工具 shell】bash -lc rg Sign internal\n【助手】签名先于鉴权"
 	if got != want {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestDecisionFiltersOnlyCoveredClaims(t *testing.T) {
+	ws := kb(t, "route:\n  jev: true\n", 1)
+	pack := filepath.Join(ws.PacksDir(), "p")
+	tk.WriteFile(t, filepath.Join(pack, "SKILL.md"), "---\nname: p\ndescription: p\n---\n")
+	tk.WriteFile(t, filepath.Join(pack, "references", "timeout.md"), "---\ntitle: Timeouts\n---\n最长等待三十秒。")
+	store := &core.Store{WS: ws}
+	route, err := index.WriteRoute(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODECAIRN_JEV_API_KEY", "fixture")
+	tk.HTTP(t, func(r *http.Request) (int, string) {
+		return 200, `{"answers":{"q0":{"type":"noul","noul":0.999},"q1":{"type":"noul","noul":0.1}},"usage":{"input_tokens":20}}`
+	})
+	d := New(ws, store, func(sys, p string, schema map[string]any) (map[string]any, Usage) {
+		return map[string]any{"items": []any{map[string]any{"claim": "默认超时等于 30s", "target": "timeout"}, map[string]any{"claim": "新接口可以单独配置上限", "target": "timeout"}}}, Usage{}
+	})
+	d.Judge = func(sys, p string, schema map[string]any) (map[string]any, Usage) {
+		if strings.Contains(p, "30s") || !strings.Contains(p, "新接口") {
+			t.Fatal(p)
+		}
+		return map[string]any{"verdicts": []any{map[string]any{"i": float64(1), "verdict": "conflict"}}}, Usage{}
+	}
+	items, usage := d.Process(Source{Text: "candidate"}, route, nil)
+	if len(items) != 1 || items[0].Verdict != "conflict" || usage.InputTokens != 20 {
+		t.Fatal(items, usage)
+	}
+}
+
+func TestDailyCorrectionsSurviveNearDuplicates(t *testing.T) {
+	ws := kb(t, "repos: {}\n", 1)
+	pack := filepath.Join(ws.PacksDir(), "p")
+	tk.WriteFile(t, filepath.Join(pack, "SKILL.md"), "---\nname: p\ndescription: p\n---\n")
+	const old = "导出任务调用下游服务的默认超时为 30 秒"
+	tk.WriteFile(t, filepath.Join(pack, "references", "jobs.md"), "---\ntitle: 导出任务\n---\n"+old+"。\n")
+	store := &core.Store{WS: ws}
+	route, err := index.WriteRoute(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := "导出任务调用下游服务的默认超时为 60 秒"
+	exception := update + "，但试用租户除外"
+	d := New(ws, store, func(_, _ string, _ map[string]any) (map[string]any, Usage) {
+		var items []any
+		for _, s := range []string{old + "。", update, update + "。", exception} {
+			items = append(items, map[string]any{"claim": s, "target": "jobs", "evidence": "jobs.go"})
+		}
+		items = append(items, map[string]any{"claim": "仅本次操作已执行", "target": "new", "evidence": ""})
+		return map[string]any{"items": items}, Usage{}
+	})
+	calls := 0
+	d.Judge = func(_, prompt string, _ map[string]any) (map[string]any, Usage) {
+		calls++
+		if !strings.Contains(prompt, "[1] "+update) || !strings.Contains(prompt, "[2] "+exception) || strings.Contains(prompt, "[3]") {
+			t.Fatal(prompt)
+		}
+		return map[string]any{"verdicts": []any{map[string]any{"i": float64(1), "verdict": "conflict"}, map[string]any{"i": float64(2), "verdict": "new"}}}, Usage{}
+	}
+	got, _ := d.Process(Source{Kind: "session", Text: update}, route, []string{old})
+	if calls != 1 || len(got) != 2 || got[0].Verdict != "conflict" || got[1].Claim != exception {
+		t.Fatal(calls, got)
 	}
 }

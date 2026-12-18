@@ -25,11 +25,11 @@
 | 3 | 查找 | 想加一个新的 hook 事件，要改哪些地方？ | cc-hook-event-add | Parse；handlers；HooksConfig；eventNames / Emit |
 | 4 | 查找 | 想接入 Cursor 作为新的 Agent，要实现什么接口、在哪注册？ | cc-hook-event-add | Adapter；Get |
 | 5 | 查找 | Go 正则不支持后顾，codecairn 里英文触发词的词边界怎么判断？ | cc-go-text | asciiWordHit / ContainsWord；RE2 / 不支持 |
-| 6 | 查找 | stamp 写回 frontmatter 的时候会不会把注释弄丢？ | cc-stamp-frontmatter | 不会 / 保留；按行替换 / 不重新序列化 / 不会重新序列化 |
+| 6 | 查找 | stamp 写回 frontmatter 的时候会不会把注释弄丢？ | cc-stamp-frontmatter | 保留其他行的注释 / 保留提交号行尾注释；按行替换 / 不重新序列化；setKey 整行替换会丢本行尾注 / verified_at 的行尾注释会丢 |
 | 7 | 查找 | 路由打分的最低分阈值默认多少、在哪配置？ | cc-route-tuning | 4；min_score |
 | 8 | 综合 | 我要改 render 里的注入预算逻辑，按中文截断提示，有哪些坑要注意？ | cc-hook-hot-path cc-go-text | 字符 / rune；900 / 预算；整条；[]rune / RuneCount / 按字节 |
 | 9 | 综合 | 加完一个新的 hook 事件后，怎么验证 hook 仍然够快、没有挡住会话？ | cc-hook-event-add cc-hook-hot-path | go test；hooks --print；毫秒 / time；放行 / 退出码 / 返回 0 |
-| 10 | 综合 | 如果把 frontmatter 解析改成直接 yaml.Unmarshal 到 Go 的 map，会影响什么？ | cc-go-text cc-stamp-frontmatter | 顺序 / 保序；注释；ParseYAMLMap / yaml.Node |
+| 10 | 综合 | 如果把 frontmatter 解析改成直接 yaml.Unmarshal 到 Go 的 map，会影响什么？ | cc-go-text cc-stamp-frontmatter | 顺序 / 保序；写回时重新序列化会丢注释 / 只改读取不影响原注释；ParseYAMLMap / yaml.Node |
 | 11 | 过期 | hook 出错时会不会挡住提问？ | cc-hook-hot-path | 不会 / 不挡 / 放行；复核 / 过期 / 已变 / 变了 / codecairn check / 没核实 / 未核实 / 没有核实 |
 | 12 | 过期 | stamp 时说法指纹在新提交上不唯一会怎样？ | cc-stamp-frontmatter | 拒绝 / 报错 / 失败；复核 / 过期 / 已变 / 变了 / codecairn check / 没核实 / 未核实 / 没有核实 |
 | 13 | 过期 | 想调路由权重，前后要跑什么？ | cc-route-tuning | eval；复核 / 过期 / 已变 / 变了 / codecairn check / 没核实 / 未核实 / 没有核实 |

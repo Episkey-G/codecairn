@@ -29,8 +29,34 @@ type CodePath struct {
 	Path string `json:"path"`
 }
 
+type Source struct {
+	Flow        string   `json:"flow,omitempty"`
+	Input       string   `json:"input,omitempty"`
+	Branch      string   `json:"branch,omitempty"`
+	Package     string   `json:"package,omitempty"`
+	Calls       []string `json:"calls,omitempty"`
+	End         int      `json:"end,omitempty"`
+	MovedFrom   string   `json:"moved_from,omitempty"`
+	Independent bool     `json:"independent,omitempty"`
+	Receipt     bool     `json:"receipt,omitempty"`
+	Support     []Source `json:"support,omitempty"`
+	Symbol      string   `json:"symbol,omitempty"`
+	Resolved    bool     `json:"resolved,omitempty"`
+	Blocked     bool     `json:"blocked,omitempty"`
+	ID          string   `json:"id,omitempty"`
+	LineHash    string   `json:"line_hash,omitempty"`
+	Text, File  string
+	Line        int    `json:"line,omitempty"`
+	Digest      string `json:"digest,omitempty"`
+}
+
 // Entry 是路由表里的一条。
 type Entry struct {
+	Symbols   []Source   `json:"symbols,omitempty"`
+	Disputed  bool       `json:"disputed,omitempty"`
+	Short     string     `json:"short,omitempty"`
+	Sources   []Source   `json:"sources,omitempty"`
+	Verified  bool       `json:"verified,omitempty"`
 	ID        string     `json:"id"`
 	Pack      string     `json:"pack"`
 	Title     string     `json:"title"`
@@ -109,9 +135,10 @@ func SplitByScope(entries []*Entry, cwd string, repos map[string]string) (in, ou
 
 // Hit 是一次文本匹配的结果。
 type Hit struct {
-	Score float64
-	Entry *Entry
-	Why   []string
+	Section Section
+	Score   float64
+	Entry   *Entry
+	Why     []string
 }
 
 // PathHit 是一次路径匹配的结果。

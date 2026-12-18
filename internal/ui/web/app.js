@@ -423,7 +423,7 @@ async function loadAB() {
 }
 // 效果页只放对照测试：同一批真实提问，同一个模型、同样只给只读工具，一组带知识库、一组不带，各跑几次。
 // 装前装后、用上没用上这类观察数据比的是难度不同的问题，看不出知识库的作用，不放。
-const ABM = {tools:["工具调用", v => (Math.round(v * 10) / 10) + " 次"], code:["读代码", v => (Math.round(v * 10) / 10) + " 步"], secs:["耗时", v => fS(v)], tokens:["token", v => fK(v)], cost:["费用", v => "$" + v.toFixed(4)], score:["答对的要点", v => Math.round(v * 100) + "%"]};
+const ABM = {tools:["工具调用", v => (Math.round(v * 10) / 10) + " 次"], code:["读代码", v => (Math.round(v * 10) / 10) + " 步"], secs:["耗时", v => fS(v)], tokens:["不含缓存读", v => fK(v)], total_tokens:["总 token", v => fK(v)], cost:["费用", v => "$" + v.toFixed(4)], score:["答对的要点", v => Math.round(v * 100) + "%"]};
 const SIG = {better:["c-ok","更好"], worse:["c-warn","更差"], same:["","看不出差别"]};
 function obsEff() {
   const u = AB.d; if (!u) { loadAB(); V.innerHTML = `<div class="empty">正在读对照测试结果…</div>`; return; }
@@ -432,19 +432,24 @@ function obsEff() {
   <div class="card" style="margin-top:22px"><div class="job"><div class="m" style="line-height:1.8">· 题目：${esc(u.path)}，每行一题 <code>{"id":"q01","q":"真实提问","cwd":"仓库目录","points":["要点1","要点2"]}</code>，现在 ${u.questions} 题。挑只读代码和知识库就能答的真实提问，要点按当前代码核实。<br>· 跑：<code>codecairn ab run</code>（默认 Haiku，每题每组 2 次，并行 4 个；只给读文件的工具，不碰线上）。先用 <code>codecairn ab hints</code> 看每题会拿到什么提示。<br>· 跑完这一页显示结果。</div></div></div></div>`; return; }
   const D = Object.fromEntries((u.diffs || []).map(d => [d.metric, d])), K = u.arms.kb, N = u.arms.nokb;
   const pc = d => d.metric === "score" ? `${d.delta >= 0 ? "+" : "−"}${Math.abs(Math.round(d.delta * 100))} 个点` : `${d.delta <= 0 ? "少" : "多"} ${Math.abs(Math.round(d.pct * 100))}%`;
-  const good = ["tools", "secs", "cost", "score"].filter(m => D[m] && D[m].sig === "better").map(m => `${ABM[m][0]}${pc(D[m])}`);
-  const bad = ["tools", "secs", "cost", "score"].filter(m => D[m] && D[m].sig === "worse").map(m => `${ABM[m][0]}${pc(D[m])}`);
+  const good = ["tools", "secs", "total_tokens", "cost", "score"].filter(m => D[m] && D[m].sig === "better").map(m => `${ABM[m][0]}${pc(D[m])}`);
+  const bad = ["tools", "secs", "total_tokens", "cost", "score"].filter(m => D[m] && D[m].sig === "worse").map(m => `${ABM[m][0]}${pc(D[m])}`);
   const h1 = good.length ? `同一批题，带知识库：${good.join("，")}` + (bad.length ? `；但${bad.join("，")}` : "") : bad.length ? `同一批题，带知识库反而更差：${bad.join("，")}` : "同一批题，带知识库 vs 不带";
-  // 区间跨 0 的指标不放：看不出差别的结论不展示
-  const show = m => D[m] && D[m].sig !== "same", sc = show("score");
-  const card = m => { const d = D[m]; if (!d || d.sig === "same") return ""; return `<div class="kpi"><div class="lb"><span>${ABM[m][0]}</span><span class="chip ${SIG[d.sig][0]}" style="font-size:11px">${SIG[d.sig][1]}</span></div><div class="v">${ABM[m][1](d.kb)}</div><div class="s">无知识库 ${ABM[m][1](d.nokb)} · ${pc(d)}</div></div>`; };
+  const sc = !!D.score, total = !!D.total_tokens;
+  const metric = total ? "total_tokens" : "tokens";
+  const tokenLabel = total ? "总 token" : "token（不含缓存读）";
+  const paired = (u.per_q || []).filter(q => q.kb.n && q.nokb.n);
+  const regressions = paired.filter(q => q.kb.score < q.nokb.score).length;
+  const more = paired.filter(q => q.kb[metric] > q.nokb[metric]).length;
+  const p95 = K.p95_secs && N.p95_secs ? ` · P95 耗时 ${fS(N.p95_secs)} → ${fS(K.p95_secs)}` : "";
+  const card = m => { const d = D[m]; if (!d) return ""; return `<div class="kpi"><div class="lb"><span>${ABM[m][0]}</span><span class="chip ${SIG[d.sig][0]}" style="font-size:11px">${SIG[d.sig][1]}</span></div><div class="v">${ABM[m][1](d.kb)}</div><div class="s">无知识库 ${ABM[m][1](d.nokb)} · ${pc(d)}</div></div>`; };
   const pq = (u.per_q || []).map(q => { const dd = q.kb.n && q.nokb.n ? q.kb.score - q.nokb.score : null;
-    return `<tr><td>${esc(q.id)}</td><td style="max-width:420px">${esc(q.q.length > 60 ? q.q.slice(0, 60) + "…" : q.q)} ${q.hint_kind === "hit" ? `<span class="chip c-acc">命中条目</span>` : q.hint_kind === "catalog" ? `<span class="chip">只给目录</span>` : `<span class="chip">没提示</span>`}</td><td class="num">${q.nokb.n ? Math.round(q.nokb.tools) : "—"} → ${q.kb.n ? Math.round(q.kb.tools) : "—"}</td><td class="num">${q.nokb.n ? fS(q.nokb.secs) : "—"} → ${q.kb.n ? fS(q.kb.secs) : "—"}</td>${sc ? `<td class="num">${q.nokb.n ? Math.round(q.nokb.score * 100) + "%" : "—"} → ${q.kb.n ? Math.round(q.kb.score * 100) + "%" : "—"}${dd != null && Math.abs(dd) >= 0.5 ? ` <span style="color:var(${dd > 0 ? "--ok" : "--warn"})">${dd > 0 ? "+" : "−"}${Math.abs(Math.round(dd * 100))}</span>` : ""}</td>` : ""}</tr>`; }).join("");
+    return `<tr><td>${esc(q.id)}</td><td style="max-width:420px">${esc(q.q.length > 60 ? q.q.slice(0, 60) + "…" : q.q)} ${q.hint_kind === "hit" ? `<span class="chip c-acc">命中条目</span>` : q.hint_kind === "catalog" ? `<span class="chip">只给目录</span>` : `<span class="chip">没提示</span>`}</td><td class="num">${q.nokb.n ? Math.round(q.nokb.tools) : "—"} → ${q.kb.n ? Math.round(q.kb.tools) : "—"}</td><td class="num">${q.nokb.n ? fS(q.nokb.secs) : "—"} → ${q.kb.n ? fS(q.kb.secs) : "—"}</td><td class="num">${q.nokb.n ? fK(q.nokb[metric]) : "—"} → ${q.kb.n ? fK(q.kb[metric]) : "—"}</td>${sc ? `<td class="num">${q.nokb.n ? Math.round(q.nokb.score * 100) + "%" : "—"} → ${q.kb.n ? Math.round(q.kb.score * 100) + "%" : "—"}${dd != null && Math.abs(dd) >= 0.5 ? ` <span style="color:var(${dd > 0 ? "--ok" : "--warn"})">${dd > 0 ? "+" : "−"}${Math.abs(Math.round(dd * 100))}</span>` : ""}</td>` : ""}</tr>`; }).join("");
   const errs = (u.runs || []).filter(r => r.error).length;
-  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${esc(h1)}</h1><p>${u.questions} 道真实提问 × ${u.reps} 次 · ${esc(u.model)} · ${esc(when(u.time))}</p></div></div>
-  <div class="kpis">${["tools", "code", "secs", "tokens", "cost", "score"].map(card).join("")}</div>
-  <div class="card" style="margin-top:20px;overflow-x:auto"><h3>两组中位数</h3><table class="log wide"><thead><tr><th></th><th class="num">工具调用</th><th class="num">读代码</th><th class="num">耗时</th><th class="num">token</th><th class="num">费用</th>${sc ? `<th class="num">答对要点（平均）</th><th class="num">要点全中</th><th class="num">和要点矛盾</th>` : ""}<th class="num">总费用</th></tr></thead><tbody>${[["无知识库", N], ["<b>有知识库</b>", K]].map(([n, a]) => `<tr><td>${n}</td><td class="num">${Math.round(a.tools)}</td><td class="num">${Math.round(a.code)}</td><td class="num">${fS(a.secs)}</td><td class="num">${fK(a.tokens)}</td><td class="num">$${a.cost.toFixed(4)}</td>${sc ? `<td class="num">${Math.round(a.score * 100)}%</td><td class="num">${a.full}</td><td class="num">${a.contra}</td>` : ""}<td class="num">$${a.total_cost.toFixed(2)}</td></tr>`).join("")}</tbody></table></div>
-  <div class="card" style="margin-top:20px;overflow-x:auto"><h3>逐题</h3><table class="log wide"><thead><tr><th></th><th>提问</th><th class="num">工具调用</th><th class="num">耗时</th>${sc ? `<th class="num">答对要点</th>` : ""}</tr></thead><tbody>${pq}</tbody></table></div>
+  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${esc(h1)}</h1><p>${u.questions} 道题 × 每组 ${u.reps} 次 · ${esc(u.model)} · ${esc(when(u.time))} · ${u.shared_steer ? "两组相同引导" : "未记录共用引导"}${u.embedding_model ? " · "+esc(u.embedding_model) : ""}${u.jev_enabled ? " · Jev 已启用" : ""}</p><p>${paired.length} 道可配对 · ${more} 道增加 token · ${regressions} 道得分下降${p95}${errs ? " · "+errs+" 次失败" : ""}</p><p>${total ? "总 token 含缓存读取。下方各项按题配对取平均。" : "此结果未记录缓存读取，只能比较非缓存读 token。"}</p></div></div>
+  <div class="kpis">${["tools", "code", "secs", "tokens", "total_tokens", "cost", "score"].map(card).join("")}</div>
+  <div class="card" style="margin-top:20px;overflow-x:auto"><h3>两组中位数</h3><table class="log wide"><thead><tr><th></th><th class="num">工具调用</th><th class="num">读代码</th><th class="num">耗时</th><th class="num">${tokenLabel}</th><th class="num">费用</th>${sc ? `<th class="num">答对要点（平均）</th><th class="num">要点全中</th><th class="num">和要点矛盾</th>` : ""}<th class="num">总费用</th></tr></thead><tbody>${[["无知识库", N], ["<b>有知识库</b>", K]].map(([n, a]) => `<tr><td>${n}</td><td class="num">${Math.round(a.tools)}</td><td class="num">${Math.round(a.code)}</td><td class="num">${fS(a.secs)}</td><td class="num">${fK(a[metric])}</td><td class="num">$${a.cost.toFixed(4)}</td>${sc ? `<td class="num">${Math.round(a.score * 100)}%</td><td class="num">${a.full}</td><td class="num">${a.contra}</td>` : ""}<td class="num">$${a.total_cost.toFixed(2)}</td></tr>`).join("")}</tbody></table></div>
+  <div class="card" style="margin-top:20px;overflow-x:auto"><h3>逐题</h3><table class="log wide"><thead><tr><th></th><th>提问</th><th class="num">工具调用</th><th class="num">耗时</th><th class="num">${tokenLabel}</th>${sc ? `<th class="num">答对要点</th>` : ""}</tr></thead><tbody>${pq}</tbody></table></div>
   </div>`;
 }
 const NX = {ok:["c-ok","解决"], fix:["c-warn","被纠正"], stop:["c-bad","打断"]};

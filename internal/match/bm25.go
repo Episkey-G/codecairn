@@ -24,20 +24,19 @@ type BM25 struct {
 
 // BM25Doc 是一条条目的词频：Idx 是 Terms 里的下标（升序），TF 和它对齐。
 type BM25Doc struct {
-	ID  string
-	Len int32
-	Idx []int32
-	TF  []int32
+	Section Section
+	ID      string
+	Len     int32
+	Idx     []int32
+	TF      []int32
 }
 
 // BM25Version 是 bm25.json 的格式版本。
-const BM25Version = 2
+const BM25Version = 4
 
 const (
 	bm25K1 = 1.2
 	bm25B  = 0.75
-	// bm25BodyMax 是正文最多算多少字：长条目的正文会把词频冲淡，也让 bm25.json 变大
-	bm25BodyMax = 6000
 )
 
 // Terms 是文本的词和次数（中文字二元组、英文词，去掉停用词）。
@@ -71,6 +70,7 @@ func Terms(text string) map[string]int {
 
 // BM25Fields 是一条条目参与关键词检索的文字。
 type BM25Fields struct {
+	Section               Section
 	ID, Title, Gist, Body string
 	Triggers, Symptoms    []string
 }
@@ -90,7 +90,7 @@ func BuildBM25(docs []BM25Fields) *BM25 {
 		add(strings.Join(d.Triggers, " "), 3)
 		add(strings.Join(d.Symptoms, " "), 2)
 		add(d.Gist, 1)
-		add(head(d.Body, bm25BodyMax), 1)
+		add(d.Body, 1)
 		for k := range tf {
 			df[k]++
 		}
@@ -108,7 +108,8 @@ func BuildBM25(docs []BM25Fields) *BM25 {
 	}
 	total := 0
 	for i, d := range docs {
-		doc := BM25Doc{ID: d.ID}
+		doc := BM25Doc{ID: d.ID, Section: d.Section}
+		doc.Section.Facts = nil
 		for k := range tfs[i] {
 			doc.Idx = append(doc.Idx, pos[k])
 		}
@@ -138,14 +139,24 @@ func (d *BM25Doc) tf(j int32) int32 {
 
 // BM25Hit 是一次关键词检索的结果。Terms 是提问里对上的词（最多 5 个，按贡献排序），用来解释为什么提示。
 type BM25Hit struct {
-	ID    string
-	Score float64
-	Terms []string
+	Section Section
+	ID      string
+	Score   float64
+	Terms   []string
 }
 
 // Search 在 allowed 里的条目中按 BM25 打分（allowed 为 nil 表示全部），返回分数不低于 minScore、
 // 且至少对上 minTerms 个不同的词的条目，按分数降序，最多 topK 条。
 func (idx *BM25) Search(text string, allowed map[string]bool, minScore float64, minTerms, topK int) []BM25Hit {
+	return idx.search(text, allowed, minScore, minTerms, topK, false)
+}
+
+// Evidence 给已经按触发词匹配的条目选小节，避免重复命中条目标题。
+func (idx *BM25) Evidence(text string, allowed map[string]bool) []BM25Hit {
+	return idx.search(text, allowed, 0, 2, len(allowed), true)
+}
+
+func (idx *BM25) search(text string, allowed map[string]bool, minScore float64, minTerms, topK int, sectionsOnly bool) []BM25Hit {
 	if idx == nil || len(idx.Docs) == 0 {
 		return nil
 	}
@@ -164,13 +175,14 @@ func (idx *BM25) Search(text string, allowed map[string]bool, minScore float64, 
 			qs = append(qs, qterm{t, int32(j), math.Log(1 + (n-df+0.5)/(df+0.5))})
 		}
 	}
+	sort.Slice(qs, func(i, j int) bool { return qs[i].j < qs[j].j })
 	if len(qs) < minTerms {
 		return nil
 	}
 	var hits []BM25Hit
 	for di := range idx.Docs {
 		d := &idx.Docs[di]
-		if allowed != nil && !allowed[d.ID] {
+		if (sectionsOnly && d.Section.Heading == "") || (allowed != nil && !allowed[d.ID]) {
 			continue
 		}
 		type part struct {
@@ -192,14 +204,31 @@ func (idx *BM25) Search(text string, allowed map[string]bool, minScore float64, 
 		if len(parts) < minTerms || score < minScore {
 			continue
 		}
-		sort.Slice(parts, func(i, j int) bool { return parts[i].s > parts[j].s })
+		sort.Slice(parts, func(i, j int) bool {
+			if parts[i].s == parts[j].s {
+				return parts[i].t < parts[j].t
+			}
+			return parts[i].s > parts[j].s
+		})
 		var ts []string
 		for i := 0; i < len(parts) && i < 5; i++ {
 			ts = append(ts, parts[i].t)
 		}
-		hits = append(hits, BM25Hit{ID: d.ID, Score: score, Terms: ts})
+		sec := d.Section
+		sec.Excerpt = sec.BestLine(text)
+		hits = append(hits, BM25Hit{ID: d.ID, Section: sec, Score: score, Terms: ts})
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
+	// 同一条目只保留最相关的小节，避免长文占满候选。
+	best := hits[:0]
+	seen := map[string]bool{}
+	for _, h := range hits {
+		if !seen[h.ID] {
+			seen[h.ID] = true
+			best = append(best, h)
+		}
+	}
+	hits = best
 	if topK > 0 && len(hits) > topK {
 		hits = hits[:topK]
 	}

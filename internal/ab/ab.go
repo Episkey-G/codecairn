@@ -1,5 +1,5 @@
 // Package ab 是有知识库 / 无知识库的对照测试：同一批真实提问、同一个模型、同样只给只读工具，
-// 一组带上 hook 会注入的提示并允许读知识库，另一组什么都不给；每题每组跑几次，看工具调用、
+// 两组共用相同的省步骤引导，只有一组额外获得知识和读取权限；每题每组跑几次，看工具调用、
 // 读代码步数、耗时、token、费用和答对的要点。只有这样比，两组的题目难度才一样，差别才是知识库带来的。
 //
 // 题目在知识库的 state 目录（只在本机，不进 git）：.state/ab-questions.jsonl，每行
@@ -32,6 +32,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/effect"
 	"github.com/Episkey-G/codecairn/internal/hooks"
+	"github.com/Episkey-G/codecairn/internal/jev"
 	"github.com/Episkey-G/codecairn/internal/render"
 )
 
@@ -45,36 +46,47 @@ type Question struct {
 
 // Run 是一次运行（一题、一组、第几次）。
 type Run struct {
-	Q       string  `json:"q"`
-	Arm     string  `json:"arm"` // kb | nokb
-	Rep     int     `json:"rep"`
-	Tools   int     `json:"tools"`
-	Code    int     `json:"code"`     // 读代码（Read/Grep/Glob 读的不是条目）
-	KBReads int     `json:"kb_reads"` // 读条目
-	Secs    float64 `json:"secs"`
-	Tokens  int     `json:"tokens"` // 输入（含写缓存）+ 输出，不含读缓存
-	Cost    float64 `json:"cost"`
-	Hinted  bool    `json:"hinted,omitempty"`    // 有知识库组：这题有没有注入提示（命中或目录）
-	Hint    string  `json:"hint_kind,omitempty"` // hit：按提问命中条目；catalog：没命中，给了目录；""：没有提示
-	Answer  string  `json:"answer,omitempty"`
-	Hits    []bool  `json:"hits,omitempty"`
-	Score   float64 `json:"score"`                 // 命中要点的比例
-	Contra  bool    `json:"contradicts,omitempty"` // 评委认为和要点矛盾
-	Err     string  `json:"error,omitempty"`
+	Searches      int              `json:"searches"`     // 代码 Grep/Glob，排除知识包
+	RepeatReads   int              `json:"repeat_reads"` // 代码 Read 参数完全相同的额外次数
+	Retrieval     *hooks.Retrieval `json:"retrieval,omitempty"`
+	RetrievalSecs float64          `json:"retrieval_secs,omitempty"`
+	Q             string           `json:"q"`
+	Arm           string           `json:"arm"` // kb | nokb
+	Rep           int              `json:"rep"`
+	Tools         int              `json:"tools"`
+	Code          int              `json:"code"`     // 读代码（Read/Grep/Glob 读的不是条目）
+	KBReads       int              `json:"kb_reads"` // 读条目
+	Secs          float64          `json:"secs"`
+	Input         int              `json:"input_tokens,omitempty"`
+	Output        int              `json:"output_tokens,omitempty"`
+	CacheRead     int              `json:"cache_read_tokens,omitempty"`
+	CacheWrite    int              `json:"cache_write_tokens,omitempty"`
+	TotalTokens   int              `json:"total_tokens,omitempty"`
+	Tokens        int              `json:"tokens"` // 输入（含写缓存）+ 输出，不含读缓存
+	Cost          float64          `json:"cost"`
+	Hinted        bool             `json:"hinted,omitempty"`    // 有知识库组：这题有没有注入提示（命中或目录）
+	Hint          string           `json:"hint_kind,omitempty"` // hit：按提问命中条目；catalog：没命中，给了目录；""：没有提示
+	Answer        string           `json:"answer,omitempty"`
+	Hits          []bool           `json:"hits,omitempty"`
+	Score         float64          `json:"score"`                 // 命中要点的比例
+	Contra        bool             `json:"contradicts,omitempty"` // 评委认为和要点矛盾
+	Err           string           `json:"error,omitempty"`
 }
 
 // ArmStat 是一组的汇总。
 type ArmStat struct {
-	N      int     `json:"n"`
-	Tools  float64 `json:"tools"` // 中位数
-	Code   float64 `json:"code"`
-	Secs   float64 `json:"secs"`
-	Tokens float64 `json:"tokens"`
-	Cost   float64 `json:"cost"`
-	Score  float64 `json:"score"` // 平均
-	Full   int     `json:"full"`  // 要点全中的次数
-	Contra int     `json:"contra"`
-	Total  float64 `json:"total_cost"`
+	P95         float64 `json:"p95_secs,omitempty"`
+	N           int     `json:"n"`
+	Tools       float64 `json:"tools"` // 中位数
+	Code        float64 `json:"code"`
+	Secs        float64 `json:"secs"`
+	TotalTokens float64 `json:"total_tokens,omitempty"`
+	Tokens      float64 `json:"tokens"`
+	Cost        float64 `json:"cost"`
+	Score       float64 `json:"score"` // 平均
+	Full        int     `json:"full"`  // 要点全中的次数
+	Contra      int     `json:"contra"`
+	Total       float64 `json:"total_cost"`
 }
 
 // Diff 是按题配对后，有知识库比无知识库的变化：先把每题两组各自取平均，再对题目平均，给 90% 区间。
@@ -100,15 +112,18 @@ type QStat struct {
 
 // Result 是一次对照测试的结果。
 type Result struct {
-	Time      string             `json:"time"`
-	Model     string             `json:"model"`
-	Judge     string             `json:"judge"`
-	Reps      int                `json:"reps"`
-	Questions int                `json:"questions"`
-	Arms      map[string]ArmStat `json:"arms"`
-	Diffs     []Diff             `json:"diffs"`
-	PerQ      []QStat            `json:"per_q"`
-	Runs      []Run              `json:"runs"`
+	SharedSteer    bool               `json:"shared_steer,omitempty"`
+	EmbeddingModel string             `json:"embedding_model,omitempty"`
+	JevEnabled     bool               `json:"jev_enabled,omitempty"`
+	Time           string             `json:"time"`
+	Model          string             `json:"model"`
+	Judge          string             `json:"judge"`
+	Reps           int                `json:"reps"`
+	Questions      int                `json:"questions"`
+	Arms           map[string]ArmStat `json:"arms"`
+	Diffs          []Diff             `json:"diffs"`
+	PerQ           []QStat            `json:"per_q"`
+	Runs           []Run              `json:"runs"`
 	// Steer 非空表示这是引导语对照：arms 的 kb / nokb 分别是“加引导语”和“不加”
 	Steer     string `json:"steer,omitempty"`
 	SteerOnKB bool   `json:"steer_on_kb,omitempty"`
@@ -137,6 +152,7 @@ func LoadQuestions(ws *core.Workspace) ([]Question, error) {
 	}
 	defer f.Close()
 	var qs []Question
+	ids := map[string]bool{}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1024*1024), 8*1024*1024)
 	for n := 1; sc.Scan(); n++ {
@@ -151,6 +167,10 @@ func LoadQuestions(ws *core.Workspace) ([]Question, error) {
 		if q.ID == "" || q.Q == "" || q.Cwd == "" || len(q.Points) == 0 {
 			return nil, core.Errorf("%s 第 %d 行：id、q、cwd、points 都要有", core.Display(QuestionsPath(ws)), n)
 		}
+		if ids[q.ID] {
+			return nil, core.Errorf("%s 第 %d 行：题目 id %q 重复", core.Display(QuestionsPath(ws)), n, q.ID)
+		}
+		ids[q.ID] = true
 		qs = append(qs, q)
 	}
 	return qs, sc.Err()
@@ -191,7 +211,10 @@ func Hint(ws *core.Workspace, q Question) (string, bool) {
 
 // HintKind 和 Hint 一样，另外说明是命中（hit）、目录（catalog）还是没有提示（""）。
 func HintKind(ws *core.Workspace, q Question) (string, string) {
-	h := hooks.Preview(ws, q.Q, q.Cwd)
+	return formatHint(ws, hooks.Preview(ws, q.Q, q.Cwd))
+}
+
+func formatHint(ws *core.Workspace, h string) (string, string) {
 	kind := ""
 	switch {
 	case strings.HasPrefix(h, "知识包目录"):
@@ -226,11 +249,19 @@ func args(model, hint, kbRoot string) []string {
 }
 
 func cmdEnv() []string {
-	return append(os.Environ(), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CODECAIRN_DISTILL=1")
+	env := os.Environ()
+	filtered := env[:0]
+	for _, s := range env {
+		if !strings.HasPrefix(s, "CODECAIRN_JEV_API_KEY=") {
+			filtered = append(filtered, s)
+		}
+	}
+	return append(filtered, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CODECAIRN_DISTILL=1")
 }
 
 // ParseStream 从 stream-json 输出里取出工具调用、耗时、token、费用和最终回答。
 func ParseStream(out []byte) Run {
+	reads := map[string]bool{}
 	var r Run
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 1024*1024), 64*1024*1024)
@@ -255,6 +286,18 @@ func ParseStream(out []byte) Run {
 					r.KBReads++
 				case effect.KindCode:
 					r.Code++
+					switch n {
+					case "Grep", "Glob":
+						r.Searches++
+					case "Read":
+						if input, ok := c["input"].(map[string]any); ok && input["file_path"] != nil {
+							key, _ := json.Marshal(input)
+							if reads[string(key)] {
+								r.RepeatReads++
+							}
+							reads[string(key)] = true
+						}
+					}
 				}
 			}
 		case "result":
@@ -265,7 +308,10 @@ func ParseStream(out []byte) Run {
 				r.Cost = c
 			}
 			if u, ok := x["usage"].(map[string]any); ok {
-				r.Tokens = num(u["input_tokens"]) + num(u["cache_creation_input_tokens"]) + num(u["output_tokens"])
+				r.Input, r.Output = num(u["input_tokens"]), num(u["output_tokens"])
+				r.CacheRead, r.CacheWrite = num(u["cache_read_input_tokens"]), num(u["cache_creation_input_tokens"])
+				r.Tokens = r.Input + r.Output + r.CacheWrite
+				r.TotalTokens = r.Tokens + r.CacheRead
 			}
 			r.Answer, _ = x["result"].(string)
 			if e, _ := x["is_error"].(bool); e && r.Err == "" {
@@ -390,9 +436,16 @@ func Execute(ws *core.Workspace, qs []Question, opt Options) (*Result, error) {
 		kbRoot = ""
 	}
 	for _, q := range sel {
-		h, kind := HintKind(ws, q)
+		h, kind := "", ""
+		if useKB && opt.Steer != "" {
+			h, kind = HintKind(ws, q)
+		}
 		kinds[q.ID] = kind
 		treat, ctrl := h, ""
+		if opt.Steer == "" && ws.Settings.Route.Steer != "off" {
+			ctrl = hooks.SteerText(ws)
+			treat = ctrl
+		}
 		if opt.Steer != "" {
 			base := ""
 			if opt.SteerOnKB {
@@ -411,10 +464,32 @@ func Execute(ws *core.Workspace, qs []Question, opt Options) (*Result, error) {
 	done := 0
 	parallel(len(jobs), opt.Parallel, func(i int) {
 		j := jobs[i]
-		r := runOnce(ctx, opt, j.q, j.arm, j.hint, kbRoot)
+		dir := kbRoot
+		if j.arm == "nokb" && opt.Steer == "" {
+			dir = ""
+		}
+		kind := kinds[j.q.ID]
+		var retrieval *hooks.Retrieval
+		var elapsed float64
+		if j.arm == "kb" && opt.Steer == "" {
+			start := time.Now()
+			hint, usage := hooks.Prepare(ws, j.q.Q, j.q.Cwd)
+			retrieval = &usage
+			h, k := formatHint(ws, hint)
+			j.hint, kind = strings.TrimSpace(h+"\n\n"+j.hint), k
+			elapsed = time.Since(start).Seconds()
+		}
+		r := runOnce(ctx, opt, j.q, j.arm, j.hint, dir)
+		if retrieval != nil {
+			r.Retrieval = retrieval
+			r.RetrievalSecs = elapsed
+			r.Secs += elapsed
+			r.Cost += retrieval.Jev.EstimatedUSD()
+			r.TotalTokens += retrieval.RerankTokens + retrieval.EmbedTokens + retrieval.Jev.Input + retrieval.Jev.Output
+		}
 		r.Q, r.Arm, r.Rep = j.q.ID, j.arm, j.rep
 		if useKB && (j.arm == "kb" || opt.Steer != "") {
-			r.Hint, r.Hinted = kinds[j.q.ID], kinds[j.q.ID] != ""
+			r.Hint, r.Hinted = kind, kind != ""
 		}
 		runs[i] = r
 		mu.Lock()
@@ -472,6 +547,11 @@ func Execute(ws *core.Workspace, qs []Question, opt Options) (*Result, error) {
 	res := Summarize(sel, runs)
 	res.Time, res.Model, res.Judge, res.Reps = time.Now().UTC().Format(time.RFC3339), opt.Model, opt.Judge, opt.Reps
 	res.Steer, res.SteerOnKB = opt.Steer, opt.SteerOnKB
+	res.SharedSteer = opt.Steer == "" && ws.Settings.Route.Steer != "off"
+	if opt.Steer == "" {
+		res.EmbeddingModel = ws.Settings.Route.EmbeddingModel
+		res.JevEnabled = jev.Enabled(ws)
+	}
 	return res, nil
 }
 
@@ -538,7 +618,11 @@ func armStat(rs []Run) ArmStat {
 	}
 	s.Tools = median(get(func(r Run) float64 { return float64(r.Tools) }))
 	s.Code = median(get(func(r Run) float64 { return float64(r.Code) }))
-	s.Secs = median(get(func(r Run) float64 { return r.Secs }))
+	secs := get(func(r Run) float64 { return r.Secs })
+	sort.Float64s(secs)
+	s.P95 = secs[int(math.Ceil(0.95*float64(len(secs))))-1]
+	s.Secs = median(secs)
+	s.TotalTokens = median(get(func(r Run) float64 { return float64(r.TotalTokens) }))
 	s.Tokens = median(get(func(r Run) float64 { return float64(r.Tokens) }))
 	s.Cost = median(get(func(r Run) float64 { return r.Cost }))
 	s.Score = mean(get(func(r Run) float64 { return r.Score }))
@@ -588,10 +672,13 @@ func Summarize(qs []Question, runs []Run) *Result {
 		{"code", func(rs []Run) float64 {
 			return mean(vals(rs, func(r Run) float64 { return float64(r.Code) }))
 		}, false},
+		{"searches", func(rs []Run) float64 { return mean(vals(rs, func(r Run) float64 { return float64(r.Searches) })) }, false},
+		{"repeat_reads", func(rs []Run) float64 { return mean(vals(rs, func(r Run) float64 { return float64(r.RepeatReads) })) }, false},
 		{"secs", func(rs []Run) float64 { return mean(vals(rs, func(r Run) float64 { return r.Secs })) }, false},
 		{"tokens", func(rs []Run) float64 {
 			return mean(vals(rs, func(r Run) float64 { return float64(r.Tokens) }))
 		}, false},
+		{"total_tokens", func(rs []Run) float64 { return mean(vals(rs, func(r Run) float64 { return float64(r.TotalTokens) })) }, false},
 		{"cost", func(rs []Run) float64 { return mean(vals(rs, func(r Run) float64 { return r.Cost })) }, false},
 		{"score", func(rs []Run) float64 { return mean(vals(rs, func(r Run) float64 { return r.Score })) }, true},
 	} {
@@ -600,7 +687,7 @@ func Summarize(qs []Question, runs []Run) *Result {
 			ks = append(ks, m.f(okRuns(runs, func(r Run) bool { return r.Q == p.ID && r.Arm == "kb" })))
 			ns = append(ns, m.f(okRuns(runs, func(r Run) bool { return r.Q == p.ID && r.Arm == "nokb" })))
 		}
-		if len(ks) == 0 {
+		if len(ks) == 0 || (m.name == "total_tokens" && mean(ks) == 0 && mean(ns) == 0) {
 			continue
 		}
 		d := Diff{Metric: m.name, KB: mean(ks), NoKB: mean(ns)}
@@ -692,15 +779,16 @@ func (r *Result) Text() []string {
 		fmt.Sprintf("  %-8s %4s %8s %8s %8s %9s %9s %8s %6s %6s", "", "次数", "工具调用", "读代码", "耗时秒", "token", "费用", "要点", "全中", "矛盾"),
 		fmt.Sprintf("  %-8s %4d %8.0f %8.0f %8.0f %9.0f %9.4f %7.0f%% %6d %6d", ln, n.N, n.Tools, n.Code, n.Secs, n.Tokens, n.Cost, n.Score*100, n.Full, n.Contra),
 		fmt.Sprintf("  %-8s %4d %8.0f %8.0f %8.0f %9.0f %9.4f %7.0f%% %6d %6d", lk, k.N, k.Tools, k.Code, k.Secs, k.Tokens, k.Cost, k.Score*100, k.Full, k.Contra),
-		"按题配对（每题两组各取平均再比；只列区间不跨 0 的指标）："}
-	names := map[string]string{"tools": "工具调用", "code": "读代码", "secs": "耗时", "tokens": "token", "cost": "费用", "score": "要点命中"}
+		"按题配对（每题两组各取平均再比；区间跨 0 时不判优劣）："}
+	names := map[string]string{"tools": "工具调用", "code": "读代码", "searches": "源码搜索", "repeat_reads": "相同参数重复读", "secs": "耗时", "tokens": "非缓存读 token", "total_tokens": "总 token（含缓存读）", "cost": "费用", "score": "要点命中"}
 	sig := map[string]string{"better": "更好", "worse": "更差", "same": "看不出差别"}
 	for _, d := range r.Diffs {
-		if d.Sig == "same" { // 区间跨 0：看不出差别，不给结论
-			continue
-		}
 		if d.Metric == "score" {
 			out = append(out, fmt.Sprintf("  %s：%.0f%% → %.0f%%（%+.0f 个点，90%% 区间 %+.0f～%+.0f），%s", names[d.Metric], d.NoKB*100, d.KB*100, d.Delta*100, d.CI[0]*100, d.CI[1]*100, sig[d.Sig]))
+			continue
+		}
+		if d.NoKB == 0 {
+			out = append(out, fmt.Sprintf("  %s：%s → %s，%s", names[d.Metric], fmtV(d.Metric, d.NoKB), fmtV(d.Metric, d.KB), sig[d.Sig]))
 			continue
 		}
 		out = append(out, fmt.Sprintf("  %s：%s → %s（%+.0f%%），%s", names[d.Metric], fmtV(d.Metric, d.NoKB), fmtV(d.Metric, d.KB), d.Pct*100, sig[d.Sig]))

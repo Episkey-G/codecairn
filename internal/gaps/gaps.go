@@ -40,7 +40,7 @@ type Rec struct {
 	Chars     int       `json:"chars"`        // 这次注入了多少字（旧日志没有这个字段）
 	T         time.Time `json:"-"`
 	// CatalogIDs 是 Catalog 里各包的条目（Load 时展开）：Agent 从目录里挑中的不算路由漏了
-	CatalogIDs []string `json:"-"`
+	CatalogIDs []string `json:"catalog_ids,omitempty"`
 }
 
 // writeTools 是改写文件的工具：Agent 改条目是在写知识，不是在用知识，不算“打开”。
@@ -107,8 +107,14 @@ func Load(ws *core.Workspace) []Rec {
 		for i, id := range r.IDs {
 			r.IDs[i] = resolve(id)
 		}
-		for _, p := range r.Catalog {
-			r.CatalogIDs = append(r.CatalogIDs, byPack[p]...)
+		if r.CatalogIDs == nil { // 旧日志只有包名
+			for _, p := range r.Catalog {
+				r.CatalogIDs = append(r.CatalogIDs, byPack[p]...)
+			}
+		} else {
+			for j, id := range r.CatalogIDs {
+				r.CatalogIDs[j] = resolve(id)
+			}
 		}
 		out = append(out, r)
 	})
