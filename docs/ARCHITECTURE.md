@@ -6,7 +6,7 @@
 
 **codecairn 是给 AI 编码 Agent 用的、锚定在代码上并经过核实的工程知识层。**
 
-每条知识都写明它讲的是哪个仓库的哪段代码、在哪个提交上核实过。Agent 碰到这段代码时，知识会自己出现；代码变了，它会告诉你具体该复核哪一条说法。知识是 git 里的 Markdown，没有服务、数据库和嵌入模型，热路径上也不调模型。
+每条知识都写明它讲的是哪个仓库的哪段代码、在哪个提交上核实过。Agent 碰到这段代码时，知识会自己出现；代码变了，它会告诉你具体该复核哪一条说法。知识是 git 里的 Markdown，默认检索只依赖本机索引。SQLite FTS5 随二进制分发。可选增强的接入和数据范围见 [README](../README.md#optional-retrieval)。
 
 ### 1.1 和记忆类工具的区别
 
@@ -91,11 +91,11 @@ sources: []                       # 可选：{type: commit|transcript|incident, 
 |---|---|---|
 | 会话开始时 | SessionStart hook（异步，不拖慢会话） | 只复查当前项目仓库锚定的条目，每个仓库 30 分钟内最多 fetch 一次 |
 | 会话压缩后 | SessionStart hook，matcher `compact`（同步，只删一个文件） | 清掉这个会话的已提示记录：压缩摘要不保留条目正文，同一条目能再提示一次 |
-| 提问时 | UserPromptSubmit hook | 按现象和触发词匹配，最多 3 条，每条一行，最相关的一条带速览；附上新鲜度，例如“核实于 1a2b3c4，之后 2 个提交触及相关路径”。字面没命中时按关键词相近程度（BM25，含正文，门槛严）再找一次（30 天真实提问回放：当轮指对 11.8% → 22.4%，无关提问多提示约 11%；接上前两次提问再匹配试过，没有收益，没做）；还没有，而会话在知识包锚定的仓库里时，每个会话给一次该包的条目目录（最多 12 条，按相近排序），让 Agent 自己挑 |
+| 提问时 | UserPromptSubmit hook | 过滤完整的系统提醒，先按触发词和现象召回。BM25 定位小节。触发词未命中时合并 BM25、小节事实 FTS5 和可选向量的排名。证据足够时停止扩搜。多候选可选本机 Ollama 或 Jev 重排。展示后再去重，未命中时最多给三个标题。 |
 | 读、改、grep 到相关文件时 | PostToolUse hook（Read、Edit、Write、MultiEdit、Grep、Glob、Bash） | 命中该路径的条目，附锚点状态；同一会话同一条目只出现一次 |
 | 会话结束时 | Stop hook | 记下会话位置，供 `distill` 抽取候选 |
 | 没有 hook 的环境 | 生成 `.claude/rules/*.md`（真实文件，不用软链），以及 Agent Skill | 同上，按路径加载 |
-| 主动查 | `codecairn find` / `show`，以后加 MCP | 分步展开：先给命中列表，再给摘要，最后给全文 |
+| 主动查 | `memory search` 和 `memory read` | 先看事实、文件及行号，再按行号展开对应小节。历史提问用 `memory history`，本机交接用 `memory handoff` 与 `memory resume`。 |
 | 开发前 | `codecairn brief <路径>` | 这块代码相关的改动配方、坑和不变量，以及它们的新鲜度 |
 | 审查时 | `codecairn review [--base]` | diff 涉及的文件 → 相关条目的不变量清单；条目自己的 watch 路径也在这次 diff 里时提示“条目可能要更新” |
 | CI（计划中） | `codecairn check --ci` | PR 改到了已核实条目的 watch 路径时，失败或评论 |
@@ -110,7 +110,7 @@ sources: []                       # 可选：{type: commit|transcript|incident, 
 
 ## 5. 模块划分
 
-用 Go 写，发布成一个静态二进制：hook 每次调用约 10ms（同样的逻辑用 Python 写是 50–100ms），安装只需下载一个文件，不需要任何运行时。外部依赖只有一个 YAML 解析库。热路径（hook）只读预编译的 JSON，不跑 git、不调模型。
+用 Go 写，发布成一个静态二进制：hook 每次调用约 10ms（同样的逻辑用 Python 写是 50–100ms），安装只需下载一个文件，不需要任何运行时。YAML 由 yaml.v3 解析，SQLite 通过 modernc.org/sqlite 编译进二进制，无需 CGO。默认的提问与文件钩子读取本地索引。提问可选启用本机 Ollama 和托管 Jev。
 
 ```
 cmd/codecairn/      入口
@@ -173,7 +173,7 @@ internal/
 - 本地状态：知识库下不进 git 的 `.state/`，里面放路由表、新鲜度、账本、捕获日志、候选卡。不放进插件目录（插件更新会换目录，卸载会删数据）。
 - 配置：知识库根目录的 `codecairn.yml`，分层为“用户 → 知识库 → 环境变量”。仓库登记支持 `repos.conf`（`名字 = 路径`，`@名字` 表示项目根目录）。
 - 多个知识库：用户配置 `~/.config/codecairn/config.yml` 的 `workspaces` 登记；会话按所在 git 仓库的归属（登记过的仓库、远端的组织）选库，工作和个人的知识不会混。
-- 默认不上报任何数据。巡检只对登记的仓库做 git fetch；只有开了 `distill`、`triage`、`reverify`、`bench` 时才调模型。提问原文只存在本机 `.state/`（`route.log_prompts: off` 可关）。
+- 默认不上报任何数据。巡检只对登记的仓库做 git fetch；联网模型功能包括沉淀、复核、答题评测及显式启用的 Jev。提问日志留在本机 `.state/`，`route.log_prompts: off` 关闭原文记录，不能用来禁用远程判断。
 
 ## 7. 证明有用
 

@@ -28,12 +28,12 @@
 
 ## What is codecairn?
 
-**codecairn gives coding agents the things they cannot work out by reading the code**: troubleshooting SOPs, flow maps across services, pitfalls and invariants, change recipes. Each entry says which code it is about and which commit it was verified against. It shows up on its own when the agent touches that code, and when the code moves, codecairn says exactly which claim to re-check. Plain Markdown in git: no server, no database, no embeddings, no model on the hot path.
+**codecairn gives coding agents the things they cannot work out by reading the code**: troubleshooting SOPs, flow maps across services, pitfalls and invariants, change recipes. Each entry says which code it is about and which commit it was verified against. It shows up on its own when the agent touches that code, and when the code moves, codecairn says exactly which claim to re-check. The default setup uses Markdown in git and local keyword search. Embeddings and hosted decisions are [optional](#optional-retrieval).
 
 | Part | What it does | You use it when |
 |---|---|---|
 | **Entries** | Markdown with anchors (repo, paths, line fingerprints) and the commit each was verified against | you want knowledge that is reviewed like code and travels with the team |
-| **Hooks** | route prompts and file reads to the right entry in ~10 ms, without calling a model | you want the agent to see the pitfall *before* it edits the file |
+| **Hooks** | route prompts and file reads to the right entry using local rules and BM25 by default | you want the agent to see the pitfall *before* it edits the file |
 | **Maintenance** | daily check against `origin/main`; optional AI triage and re-verification, each write quoted against the code and revertible | you want the knowledge to stay true without babysitting it |
 
 <p align="center">
@@ -61,7 +61,7 @@ An entry is a Markdown file with frontmatter. Its anchors say which repository, 
 
 ### Shows up where the work is
 
-Hooks run on every prompt and every file the agent reads, edits or greps, in about 10 ms and without calling a model. They match symptoms, error codes, trigger phrases (mixed Chinese and English included) and paths, and inject one line per entry with its freshness and a short gist. If nothing matches but the session is inside an anchored repository, the agent gets the pack's entry list once, so it can pick an entry asked about in other words.
+Hooks run on every prompt and every file the agent reads, edits or greps, using local matching by default. They match symptoms, error codes, trigger phrases (mixed Chinese and English included) and paths, and inject one line per entry with its freshness and a short gist. If nothing matches but the session is inside an anchored repository, the agent gets a shortlist of up to three entries once, so it can pick an entry asked about in other words.
 
 <p align="center">
   <img src="docs/assets/hint.svg" width="900" alt="A prompt hint injected by codecairn">
@@ -90,7 +90,7 @@ Every hint leaves a receipt: was the entry opened, did the problem come back. `c
 
 - **Verified against a commit, per repository.** "Is this still true?" becomes a `git log`, not a guess.
 - **Stale at the level of a claim.** TOUCHED vs CHANGED keeps alerts rare and precise, so people keep reading them.
-- **Delivered at the moment of need.** Prompt and file hooks, ~10 ms, no model call, explainable scores.
+- **Delivered at the moment of need.** Prompt and file hooks use explainable local matching by default.
 - **No write without evidence.** AI keeps the knowledge current, but every verdict quotes the code and every write can be undone.
 - **Measured, not assumed.** Receipts, offline replay, before/after comparison and a model benchmark ship with it.
 - **Nothing to operate.** One static binary and git; work and personal knowledge stay apart automatically.
@@ -286,8 +286,8 @@ codecairn feedback [--review]    usage feedback: when the knowledge base wasn't 
                                  0 tokens: a prompt that matched nothing after which the agent opened an entry or read code
                                  an entry covers (should have used it), or a prompt whose hinted entries were all ignored for
                                  another one (wrong entry); both feed `tune`. --review (daily run, `feedback.auto`, at most
-                                 `feedback.max_items` 10, counts toward the monthly budget) has the model read each finished
-                                 session next to the entries it opened: wrong or missing points become a candidate card that
+                                 `feedback.max_items` 10, counts toward the monthly budget) reviews opened entries and direct
+                                 hints followed by a possible correction. Evidence-backed candidates go to a card that
                                  triage verifies against the code and writes like any other (revertible commit)
 codecairn decisions              autonomy per action: triage, reverify and tune each run `off`, `observe` (record what it
                                  would do, change nothing) or `auto` (`<action>.mode` in codecairn.yml); mark observed
@@ -453,13 +453,121 @@ Each write is its own commit (entry + `log.md`); `codecairn reverify undo <commi
 
 Between daily runs, a session-start hook (async, so it never delays the session) re-checks only the entries anchored to the current project's repositories, fetching each repository at most once per 30 minutes. When a hint then says an entry's code changed, it also says how to re-verify it (`codecairn check <id>`, then `codecairn stamp <id> --note`), so the agent fixes the one entry it is about to use and the next session gets it fresh. If an entry the session already used turns CHANGED later (long sessions span several checks), the next prompt says so once, so earlier conclusions get a second look. An agent's `stamp` commits the entry and `log.md` to the knowledge base's git, so edits made in a session don't sit uncommitted. Every new entry and verification is appended to `log.md` in the knowledge base, which lives in git, so a team sees who verified what and why.
 
-The only runtime requirement is `git`. Hooks run in about 10 ms.
+The default setup requires only `git` at runtime.
 
-The prompt hook keeps the first 200 characters of each prompt in the knowledge base's local `.state/route-log.jsonl` (never committed, never sent anywhere) so that `gaps`, `tune` and `eval harvest` can work from real questions. Slash commands and very short messages are skipped; set `route.log_prompts: off` to keep no prompt text at all.
+The prompt hook keeps the first 200 characters of each prompt in the knowledge base's local `.state/route-log.jsonl` (local log, excluded from git) so that `gaps`, `tune` and `eval harvest` can work from real questions. Slash commands and very short messages are skipped; set `route.log_prompts: off` to keep no prompt text at all.
 
-When a prompt matches no entry by its wording and the session is inside (or at the root holding) a repository a pack is anchored to, the hook gives the agent that pack's entry list once per session, so the agent itself, already a model, can pick an entry asked about in other words ("refund stuck" for an entry titled "payment reconciliation job"). No model is called on the hook path. Set `route.catalog_on_miss: off` to turn it off.
+### Local memory and lookup
 
-Before that, one more model-free try runs when the prompt matches nothing by its triggers, symptoms or title: a strict BM25 keyword search over titles, triggers, symptoms and entry bodies. It only offers entries not yet hinted in the session, and the route log marks those hints with `via: bm25`. Replaying 30 days of real prompts (771 prompts, 62 sessions), it raised the share of turns where the entry the agent went on to open was hinted from 11.8% to 22.4%, at the cost of an extra hint on about 11% of prompts that needed none. Tune it with `route.bm25_min` (default 12; 15 is quieter) and `route.bm25_min_terms`, or turn it off with `route.bm25: off`.
+Keep editing and reviewing Markdown in git. The binary includes SQLite FTS5. No SQLite installation, background process, account or model is required. Run `codecairn index` after upgrading. The next lookup can also build a missing index.
+
+From the root of this checkout, try the bundled example:
+
+```sh
+codecairn --root examples/kb index
+codecairn --root examples/kb memory search "注入预算"
+codecairn --root examples/kb memory read cc-hook-hot-path
+# Pass a line from the search result to expand just that section.
+codecairn --root examples/kb memory read cc-hook-hot-path 32
+```
+
+The generated SKILL.md directory uses short names and up to two triggers. If the complete skill would exceed 200 lines or 25 KB, the generated block switches to topic counts and lookup instructions. Text outside the generated block stays intact. Automatic hints still respect the repository scope. Manual knowledge lookup from the knowledge root covers all active packs. Retired and superseded entries are excluded. Treat conflicts and changed anchors as requests to verify the source.
+
+The local database at `.state/index.sqlite` holds a derived index of facts and session search data. On refresh, each changed document replaces its rows. Removing the database while the CLI is idle is safe. Markdown, git history and saved handoffs remain intact. If SQLite is unavailable the ordinary hook can still use trigger and BM25 results.
+
+For a task that spans sessions, run these commands from the same working directory with your knowledge base configured:
+
+```sh
+codecairn memory handoff "Reproduced the failure. Next check the retry deadline."
+codecairn memory resume
+codecairn memory history "retry"
+codecairn memory handoff --clear
+```
+
+A handoff replaces the previous local note for this directory. It stays in `.state/handoffs/` until cleared. History searches only the prompt snippets and hinted IDs already in the local route log. It never opens raw transcripts. Resume shows the note and up to five recent questions. These results are for explicit local use. The prompt hook never injects history or handoffs. With `route.log_prompts: off`, history lookup removes cached question rows and returns no prompts. Keep the entire state directory private and out of version control.
+
+### Check individual facts
+
+Run these from the source checkout after installation. The example requires only the binary and Git.
+
+```sh
+codecairn --root examples/kb index
+codecairn --root examples/kb memory facts cc-hook-hot-path
+codecairn --root examples/kb memory facts cc-hook-hot-path --json
+```
+
+Your Markdown and Git commits remain authoritative. The local index records evidence identities and line hashes. A line moved within its file can be located again. Changed, ambiguous or missing evidence stops supporting that fact. A partially invalid entry loses its general summary. Independently supported facts remain available. An updated fact can be shown again in the same conversation.
+
+- **SUPPORTED** means the evidence still matches. **LOCATED** is a navigation hint for an identifier; it does not validate a claim.
+- **RESOLVED** identifies a single local literal declaration matching a competing value. The automatic resolver handles simple nonnegative decimal integers and booleans in Go constants and top-level JSON and YAML properties from explicitly named files. Multiple declarations, expressions, secrets and missing matches cannot decide which value to trust. A declaration describes the checkout, not necessarily the running service.
+- **CHANGED**, **GONE**, **UNKNOWN** and **CONFLICT** require verification. Unscoped disputes remain conservative. Explicitly reading Markdown still shows the original material. Resolve changes through normal review and commit them. Indexing alone does not stamp or rewrite shared facts.
+
+A previous local triage review can supply evidence when the exact sentence, source references and every quotation can still be located. Copies without local review logs can use explicit Markdown claims and code declarations. No new model, account, service, or migration is needed. See [how evidence is matched](spec/ENTRY-FORMAT.md#逐条事实和冲突).
+
+### See which hints need work
+
+Run `codecairn feedback --days 30` for local counts by entry. With prompt logging enabled, a turn is counted when one hinted entry can be matched to the recorded question, session and time. The report counts source reads and searches before the first edit, questions without those steps, and possible corrections in the next turn. Missing transcripts, interrupted turns, ambiguous multi-entry hints and sessions still within the quiet period are excluded. These counts are observational. A short answer can still be wrong.
+
+With model review enabled, a direct hint followed by a possible correction can enter review even if the agent never opened the Markdown. This path sends only the entry and the relevant redacted exchange to the configured reviewer. It uses the existing review limit and budget. User corrections are leads. Candidates still require evidence and normal triage before shared knowledge changes. Session extraction and feedback skip claims without evidence. Local deduplication ignores surrounding whitespace and a final Chinese full stop, preserving changed amounts and exceptions for review.
+
+### Learn settings and rules from daily changes
+
+If you already use daily checks, no extra job or model is needed. To try it on fetched Git history, run `codecairn check --all --no-fetch`, then `codecairn memory facts <id>`. A **DISCOVERED** row shows a new or changed integer, boolean or simple Go eligibility rule and the checked revision. The previous statement keeps its own review status.
+
+For example, a verified entry watches `plans.yml`. The next commit adds `free_trial_days: 21`. Once the checkout matches that commit, a check can supply the new value, file and line to a question naming `free_trial_days` inside the repository. A subsequent local edit stops that hint until the file matches again. This only establishes a source value. Overrides and live behavior require separate evidence.
+
+A rule like `func CanRefund(days int, paid bool) bool { return paid && days <= 7 }` can be found by its exact name or via one matched clause explicitly citing `CanRefund` in backticks. Only short exported Go functions with a single boolean return expression over named integer or boolean parameters are eligible. Calls, global dependencies, strings, methods and multi-step branches require inspection. A discovered rule describes the function itself. Other checks at its call sites may still apply.
+
+Discovery uses explicitly watched Go, JSON and YAML files. It is limited to simple, distinctive keys with a unique declaration in the file. It excludes common credential names and keys in `audit_ignore`. Keep sensitive files outside the watched paths. The last check is stored locally in `.state/freshness.json`. Shared Markdown stays on the existing review path.
+
+### Repair evidence locally
+
+Run `codecairn index` after pulling code. When an explicit claim loses its file, this command can map it to a unique committed rename with identical contents and extension. It checks the local verified revision against HEAD, then checks the bytes on disk. The prompt hook never starts Git for this. Missing Git history, duplicate destinations and edited files stay unresolved. See both paths in `memory facts` or inspect `moved_from` in JSON. Shared entries and verification commits stay unchanged.
+
+For existing review logs, a complete single-line Go declaration can also be matched after formatting. A changed value still needs review. For a documented Go function, JSON includes the definition span and static call names when available. Simple Python, JavaScript, TypeScript and Rust function declarations provide navigation only. Use concrete relative paths in your verified anchors. There is no recursive search through wildcard directories.
+
+### Review stale knowledge
+
+Running `codecairn index` also creates a local snapshot in `.state/repairs.json`. Use the commands below to recalculate the suggestions against the current checkout for this project. From the knowledge root the list includes all registered projects.
+
+```sh
+codecairn memory repairs
+codecairn memory repairs <id> --json
+```
+
+The first pass proposes a replacement for an isolated integer or boolean assignment in a verified note or a matching explicit claim. A second pass compares the current file with a regular blob in local Git HEAD, then checks the whole declaration independently of the original parser. This requires a local Git checkout with the relevant objects. The check never fetches remote files. Review states have specific limits.
+
+- **CONFIRMED** means the replacement literal matches that commit. Check conditions and runtime overrides before editing.
+- **LOCATION_ONLY** identifies a unique committed declaration or one line matching a pair of distinctive identifiers. Review the new signature, its behavior and the other citations.
+- **REVIEW** requests manual review. This includes missing history, ambiguity, uncommitted edits, conflicts and statements with no mechanical test.
+
+For a Go calculation followed by a branching condition on its result, the prompt can point directly at the conditional and request a check. A simple guard assigning an integer constant to an input is shown separately. A complete short return-only conditional can be provided inline. Calls, string literals and multi-step branches keep the location for a focused read. The prompt hook never reads this snapshot. No suggestion updates Markdown, creates a commit, or changes a verification stamp. Missing Git or unavailable evidence leaves the normal local search available. No additional model, services or keys are required.
+
+### Avoiding redundant lookups
+
+For verified entries with [claim anchors](spec/ENTRY-FORMAT.md), `codecairn index` locates unique fingerprints in the registered checkout. Before a prompt gets a code line number, the hook checks that file against its indexed SHA-256 digest. The hook can therefore provide a citable location with the relevant explanation. A local match establishes the location only. Check exceptions, changed behavior and explicit verification requests against the code. Re-index after moving code to restore line numbers.
+
+For entries without claims, a code identifier in backticks can provide a navigation hint if it occurs on a single line across the concrete files examined. This path does not expand globs. Both paths skip files outside the registered repository, non-regular files, binary data and files over 2 MiB. No source fingerprint is copied into the hint. These checks add local file I/O and require no external service.
+
+New A/B results track code searches (`Grep` and `Glob`) and repeated source reads with identical arguments within a single run. They exclude knowledge-pack reads and retain only the counts. Compare these metrics alongside key-point coverage, contradictions, total tokens and time.
+
+### Optional retrieval
+
+The default works offline. Run `codecairn index` to rebuild the local indexes. Local fallback combines BM25 section matching and FTS5 trigram matches by reciprocal rank fusion. It also covers text beyond character 6,000. Exact triggers run first. Strong local evidence can skip further searches. A hint can include the heading, source lines and one short excerpt. Point lookups can select a single clause with exceptions. A later request for the procedure can still retrieve the complete steps. When routing misses, the directory can show up to three titles once per pack per session. For missed queries, a unique documented function or a strong section match backed by current evidence can yield a direct hit. A local English-to-Chinese engineering glossary helps find relevant passages. Quoted counterexamples and sample request payloads are filtered before promotion. Relevant entries can include a checked citation and a short excerpt within the same character budget. Set `route.catalog_on_miss: off` to disable the list.
+
+The following services are opt-in. Merge the relevant keys into the existing `route` section in your knowledge base's `codecairn.yml`.
+
+```yaml
+route:
+  # embedding_model: nomic-embed-text
+  # rerank_model: qwen2.5:1.5b
+  jev: false
+```
+
+1. **Local semantic search.** Start [Ollama](https://docs.ollama.com/api/embed) on the same machine, run `ollama pull nomic-embed-text`, uncomment `embedding_model`, then run `codecairn index`. The CLI sends section text to the loopback embed endpoint and reuses unchanged vectors in `.state/vectors.json`. Re-run index after edits. Prompt queries use the same local service only when literal matching misses. A missing service or index leaves keyword search available. Use a local model and remove the setting to disable it. No separate vector database is required.
+2. **Local reranking.** With Ollama running and a local chat model installed, set `rerank_model` to its tag. When there are competing candidates, the local model selects an ID and indicates whether one entry suffices. An invalid choice or timeout preserves the local ranking. This option takes precedence over Jev for prompt ranking only.
+3. **Hosted relevance checks.** Set `jev: true` and provide `CODECAIRN_JEV_API_KEY` in the environment of the process running codecairn. Never put the key in git. Without both settings, codecairn makes no Jev requests. When enabled, [TypeSafe Jev](https://docs.typesafe.ai/models) receives the prompt and short candidates for ambiguous matches, the question and gist for feedback screening, and candidate claims and entry text for distillation. Enable only for material you can send to TypeSafe. The secret filter is best effort. `log_prompts: off` controls local logs only. The fixed endpoint is `https://api.typesafe.ai/v1/systemone`. Responses are cached by request hash in `.state/jev/`. Timeouts, invalid responses and rate limits preserve the local ranking or the normal review path. Estimates use standard input pricing.
+4. **Inspect a hint.** From a registered source directory run `codecairn --root /path/to/kb find --context "your question"`. This includes enabled integrations and reports missing configuration. Plain `find`, `eval` and `ab hints` remain offline. Check `.state/route-log.jsonl` for the candidates, displayed IDs and optional service usage. Two independent sessions marking the same question and entry irrelevant can lower its priority among alternatives. A single vote cannot suppress the only match.
 
 The first prompt of each session inside a registered repository (or at the project root holding one) also gets one short step-saving instruction (search narrowly, read only the lines you need, batch independent reads, stop once the evidence answers the question). It is sent once per session, so after that it sits in the cached history. On 60 real read-only questions it cut tokens by about a quarter on top of the knowledge-base hints without changing the key-point score (`codecairn ab run --steer builtin --steer-on-kb` reproduces this on your own questions). Replace it with `route.steer_file: <file>` (UTF-8, at most 4096 bytes) or turn it off with `route.steer: off`.
 
@@ -467,9 +575,11 @@ The first prompt of each session inside a registered repository (or at the proje
 
 Comparing real sessions before and after installing, or prompts that used an entry against ones that didn't, compares questions of different difficulty, so it can't show what the knowledge base did. `codecairn ab` runs a controlled test instead: put real questions in `.state/ab-questions.jsonl` (one per line: `{"id":"q01","q":"…","cwd":"/path/to/repo","points":["key point", "…"]}`, local only, never committed), then `codecairn ab run`. Each question runs several times in two arms with the same model (Haiku by default), the same directory and read-only tools only, and without your settings, hooks or memory; the only difference is that one arm gets the hint the hook would inject plus read access to the packs. A judge model scores the key points without knowing the arm. The UI's 效果 page and `codecairn effect` show tool calls, code reads, time, tokens, cost and key points per arm, paired by question with a 90% interval; differences whose interval crosses zero are reported as no difference. `codecairn ab hints` prints each question's hint without calling a model. `codecairn ab run --steer builtin` (or `--steer <file>`) reuses the same questions to test a short step-saving instruction instead: both arms are identical except for that text, without the knowledge base unless you add `--steer-on-kb`, and the result goes to `.state/ab-steer-results.json` rather than the 效果 page.
 
+Both arms receive the same step-saving instructions unless explicitly testing the instructions themselves. New results show total processed tokens including cache reads and retrieval tokens, alongside the previous answer-model count excluding cache reads. The time includes the answering CLI's reported duration and prompt retrieval. Judge calls and offline indexing are separate from the per-answer figures. The benchmark invokes Claude Code and can incur charges. Keep the question file and knowledge packs outside the source tree used for the control arm.
+
 ### Other models: DeepSeek, MiniMax, OpenAI-compatible
 
-Hooks never call a model, so they work the same whichever model your agent runs on (including Claude Code pointed at DeepSeek's or MiniMax's Anthropic-compatible endpoint). Only `distill` and `bench` call a model.
+The agent's answering model is independent of the optional retrieval services. The default prompt and file hooks run locally.
 
 **Set it up in the page.** `codecairn ui` has a 模型 (Models) page that works like the provider settings in Cherry Studio or LobeChat. Pick a provider on the left (DeepSeek, MiniMax international, MiniMax China, Anthropic, OpenAI, OpenRouter, Kimi, Qwen/DashScope, local Ollama) or add your own OpenAI- or Anthropic-compatible endpoint. Paste that provider's key, press 获取模型列表 (fetch models) to load the provider's own model list (`GET /v1/models`), and enable the models you want. If a provider does not list its models, type the model id. Each provider has its own key, so MiniMax's international and China sites use separate keys (`MINIMAX_API_KEY`, `MINIMAX_CN_API_KEY`), and each part of the page saves on its own. Then choose the models for distill and for `bench` at the bottom. A model is named `provider/model`, for example `deepseek/deepseek-flash` or `minimax-cn/MiniMax-M3`.
 

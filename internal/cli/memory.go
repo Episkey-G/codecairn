@@ -19,7 +19,7 @@ import (
 //	memory check [--limit N] [--dry-run] [--observe|--auto]
 //	memory undo [<记忆>|--all]       删掉 codecairn 加在笔记后面的说明
 func runMemory(env *Env, root string, rest []string) (int, error) {
-	a, err := parse(rest, []string{"json", "dry-run", "observe", "auto", "all"}, []string{"limit"})
+	a, err := parse(rest, []string{"json", "dry-run", "observe", "auto", "all", "clear"}, []string{"limit"})
 	if err != nil {
 		return 0, err
 	}
@@ -31,7 +31,20 @@ func runMemory(env *Env, root string, rest []string) (int, error) {
 	if len(a.pos) > 0 {
 		sub = a.pos[0]
 	}
+	if a.bools["clear"] && sub != "handoff" {
+		return 0, core.Errorf("--clear requires handoff")
+	}
 	switch sub {
+	case "repairs", "facts", "search", "read", "history", "resume", "handoff":
+		for flag := range a.bools {
+			if flag != "clear" && !((sub == "facts" || sub == "repairs") && flag == "json") {
+				return 0, core.Errorf("memory %s: unsupported --%s", sub, flag)
+			}
+		}
+		if len(a.vals) > 0 {
+			return 0, core.Errorf("memory %s: unsupported --limit", sub)
+		}
+		return localMemory(env, store, sub, a.pos[1:], a.bools["clear"], a.bools["json"])
 	case "", "list", "scan":
 		notes := agentmem.Scan(ws, agentmem.Dirs{})
 		if a.bools["json"] {

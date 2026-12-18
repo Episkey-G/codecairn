@@ -29,6 +29,7 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
   index                              regenerate each pack's SKILL.md index and the route table from entry frontmatter
   install                            index + link packs into each agent's skill dir + generate path-triggered fallback rules
   find "<question or symptom>"       model-free matching of related entries (top 3, with the scoring reasons)
+  find --context "<question>"        preview the scoped hint, including Ollama and Jev when enabled
   brief <path…>                      before changing code: change recipes, pitfalls and invariants, flows, and freshness
                                      (a file, a directory, a multi-repo project root, or REPO:PATH)
   review [--repo NAME] [--base REF] [--strict]
@@ -77,6 +78,13 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
   reverify [<id>…] [--dry-run | --observe] [--limit N] | reverify undo <commit>
                                      re-verify CHANGED / TOUCHED entries against the diff: re-stamp if still true, correct
                                      from the code if not (quotes checked verbatim, independent second check), else leave it
+  memory repairs [id] [--json]     list local repair suggestions and independent checks
+  memory facts <id> [--json]        show per-fact status, source locations and local fingerprints
+  memory search "<query>"            search local facts and return source lines
+  memory read <id> [line]            show a short outline or expand the section containing the line
+  memory history "<query>"           search prompts already logged for this directory
+  memory handoff "<progress and next step>" | memory handoff --clear | memory resume
+                                     keep a local handoff per directory and review recent questions
   memory [--json] | memory check [--limit N] [--dry-run] [--observe|--auto] | memory undo <note>|--all
                                      check code claims in the agents' own memories (Claude Code auto memory, Codex) against
                                      the code; with memory.mode: auto, stale notes get a dated note with evidence (revertible)

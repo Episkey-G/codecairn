@@ -59,7 +59,7 @@ func Build(entries []*core.Entry, mk [2]string) string {
 	lines := []string{mk[0], ""}
 	var sym []*core.Entry
 	for _, e := range entries {
-		if len(e.Symptoms()) > 0 {
+		if active(e) && len(e.Symptoms()) > 0 {
 			sym = append(sym, e)
 		}
 	}
@@ -71,7 +71,7 @@ func Build(entries []*core.Entry, mk [2]string) string {
 	for _, sec := range Sections {
 		var sel []*core.Entry
 		for _, e := range entries {
-			if e.S("type") == sec.Type && e.S("kind") == sec.Kind {
+			if active(e) && e.S("type") == sec.Type && e.S("kind") == sec.Kind {
 				sel = append(sel, e)
 			}
 		}
@@ -80,16 +80,45 @@ func Build(entries []*core.Entry, mk [2]string) string {
 		}
 		lines = append(lines, "## "+sec.Name, "")
 		for _, e := range sel {
-			trig := e.Triggers()
-			if len(trig) > 5 {
-				trig = trig[:5]
+			label := e.Name()
+			if label == "" {
+				label = core.Truncate(e.Title(), 48)
 			}
-			lines = append(lines, fmt.Sprintf("- [%s](%s): %s · %s %s", e.Title(), rel(e), strings.Join(trig, "、"), e.S("status"), e.S("verified_at")))
+			trig := e.Triggers()
+			label = fmt.Sprintf("- [%s](%s)", label, rel(e))
+			if len(trig) > 0 {
+				label += " · " + core.Truncate(strings.Join(trig[:min(2, len(trig))], "、"), 32)
+			}
+			if status := e.S("status"); status != "verified" {
+				label += " · " + status
+			}
+			lines = append(lines, label)
 		}
 		lines = append(lines, "")
 	}
 	lines = append(lines, mk[1])
 	return strings.Join(lines, "\n")
+}
+
+// 200 行或 25 KB 内优先保留作者的说明。超出时改为主题入口，完整目录仍可按需检索。
+func directory(entries []*core.Entry, mk [2]string, outside string) string {
+	content := Build(entries, mk)
+	if len(content)+len(outside) <= 25000 && strings.Count(content, "\n")+strings.Count(outside, "\n") < 200 {
+		return content
+	}
+	lines := []string{mk[0], "", "完整目录请用 `codecairn memory search <关键词>`，按需用 `codecairn memory read <id> <行号>` 展开。", ""}
+	for _, sec := range Sections {
+		n := 0
+		for _, e := range entries {
+			if active(e) && e.S("type") == sec.Type && e.S("kind") == sec.Kind {
+				n++
+			}
+		}
+		if n > 0 {
+			lines = append(lines, fmt.Sprintf("- %s · %d", sec.Name, n))
+		}
+	}
+	return strings.Join(append(lines, "", mk[1]), "\n")
 }
 
 // SymptomsFile 是包目录里生成的现象索引文件。
@@ -101,7 +130,7 @@ func BuildSymptoms(pack string, entries []*core.Entry) string {
 		"按看到的报错、告警、现象找条目，只读对应的那一条。", "", "| 看到这些 | 先读 |", "|---|---|"}
 	n := 0
 	for _, e := range entries {
-		if len(e.Symptoms()) == 0 {
+		if !active(e) || len(e.Symptoms()) == 0 {
 			continue
 		}
 		cells := make([]string, 0)
@@ -143,7 +172,7 @@ func WriteIndexes(store *core.Store) ([]PackCount, error) {
 		}
 		a := strings.Index(text, mk[0])
 		b := strings.Index(text, mk[1]) + len(mk[1])
-		updated := text[:a] + Build(entries, mk) + text[b:]
+		updated := text[:a] + directory(entries, mk, text[:a]+text[b:]) + text[b:]
 		if updated != text {
 			if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
 				return nil, err
@@ -164,13 +193,15 @@ func WriteIndexes(store *core.Store) ([]PackCount, error) {
 
 // Route 是路由表。
 type Route struct {
-	V         int            `json:"v,omitempty"` // 路由表格式版本；比 RouteVersion 旧的会重建
-	Generated string         `json:"generated,omitempty"`
-	Entries   []*match.Entry `json:"entries"`
+	HasReviews  bool           `json:"has_reviews,omitempty"`
+	SQLiteError string         `json:"sqlite_error,omitempty"`
+	V           int            `json:"v,omitempty"` // 路由表格式版本；比 RouteVersion 旧的会重建
+	Generated   string         `json:"generated,omitempty"`
+	Entries     []*match.Entry `json:"entries"`
 }
 
-// RouteVersion 是路由表的格式版本：2 起带条目速览（gist）。
-const RouteVersion = 2
+// RouteVersion 8 保存已过滤的完整短分支。
+const RouteVersion = 8
 
 // gistLimit 是路由表里速览的最大字数：提示总共只有约 900 字。
 const gistLimit = 160
@@ -183,16 +214,46 @@ func strPtr(v any) *string {
 	return &s
 }
 
+func active(e *core.Entry) bool {
+	status := e.S("status")
+	return status != "retired" && status != "superseded"
+}
+
 // Records 从条目生成路由表的条目。
-func Records(store *core.Store) ([]*match.Entry, error) {
+func Records(store *core.Store) ([]*match.Entry, error) { return records(store, nil) }
+func records(store *core.Store, repairs moves) ([]*match.Entry, error) {
 	entries, err := store.Entries("", true)
 	if err != nil {
 		return nil, err
 	}
+	receipts := reviewed(store.WS)
+	// 同一核实版本下，重建派生索引不能替代人工/分诊复核。
+	original := map[string]match.Source{}
+	for _, old := range readRoute(store.WS).Entries {
+		for _, s := range old.Sources {
+			if s.ID != "" && s.Symbol == "" && s.LineHash != "" {
+				original[old.ID+":"+s.ID] = s
+			}
+		}
+	}
 	out := make([]*match.Entry, 0, len(entries))
 	for _, e := range entries {
+		if !active(e) {
+			continue
+		}
+		disputed := strings.Contains(e.Body(), "## 有出入（待复核）") || e.S("status") == "stale" || conflictingValues(e.Body())
 		cps := []match.CodePath{}
+		var claims []match.Source
 		for _, a := range e.Anchors {
+			if a.Verified != "" && e.S("status") == "verified" {
+				for _, c := range a.Claims {
+					if c.File != "" && c.Text != "" {
+						src := locate(store.WS, a.Repo, a.Verified, c)
+						src = repairs.repair(store.WS, a.Repo, a.Verified, c, src, original[e.ID+":"+src.ID])
+						claims = append(claims, src)
+					}
+				}
+			}
 			local, ok := store.WS.Repos[a.Repo]
 			if !ok {
 				local = a.Repo
@@ -212,7 +273,22 @@ func Records(store *core.Store) ([]*match.Entry, error) {
 		if sym == nil {
 			sym = []string{}
 		}
-		out = append(out, &match.Entry{ID: e.ID, Pack: e.Pack, Title: e.Title(), Type: strPtr(e.Get("type")),
+		var symbols []match.Source
+		if e.S("status") == "verified" {
+			symbols = symbolLocations(store.WS, e)
+		}
+		claims = append(claims, receiptSources(store.WS, e, receipts[e.ID])...)
+		for i, src := range claims {
+			if first := original[e.ID+":"+src.ID].LineHash; first != "" && first != src.LineHash {
+				claims[i].LineHash = first
+				claims[i].Line = 0
+			}
+		}
+		claims = append(claims, derive(store.WS, e)...)
+		if disputed {
+			isolateDisputes(e.Body(), claims, receipts[e.ID])
+		}
+		out = append(out, &match.Entry{Symbols: symbols, ID: e.ID, Disputed: disputed, Sources: claims, Short: e.Name(), Verified: !disputed && e.S("status") == "verified", Pack: e.Pack, Title: e.Title(), Type: strPtr(e.Get("type")),
 			Kind: strPtr(e.Get("kind")), Triggers: trig, Symptoms: sym, CodePaths: cps, Scope: scopeOf(e),
 			Gist: core.Gist(e.Body(), gistLimit)})
 	}
@@ -229,12 +305,23 @@ func scopeOf(e *core.Entry) string {
 
 // WriteRoute 生成 state/route.json（原子替换：hook 可能同时在读）。
 func WriteRoute(store *core.Store) (*Route, error) {
-	recs, err := Records(store)
+	return writeRoute(store, nil)
+}
+
+// Rebuild inspects Git only on the explicit index command.
+func Rebuild(store *core.Store) (*Route, error) { return writeRoute(store, moves{}) }
+func writeRoute(store *core.Store, repairs moves) (*Route, error) {
+	recs, err := records(store, repairs)
 	if err != nil {
 		return nil, err
 	}
-	r := &Route{V: RouteVersion, Generated: time.Now().Format(time.RFC3339), Entries: recs}
-	_ = WriteBM25(store) // 先写关键词索引再写路由表：路由表是判断“旧不旧”的那个文件
+	r := &Route{HasReviews: core.IsFile(store.WS.State("triage-log.jsonl")), V: RouteVersion, Generated: time.Now().Format(time.RFC3339), Entries: recs}
+	if err := WriteBM25(store); err != nil {
+		return nil, err
+	}
+	if err := syncFacts(store); err != nil {
+		r.SQLiteError = err.Error()
+	}
 	if err := WriteJSONAtomic(store.WS.State("route.json"), r); err != nil {
 		return nil, err
 	}
@@ -248,7 +335,7 @@ func LoadRoute(ws *core.Workspace) *Route {
 		return r
 	}
 	r := readRoute(ws)
-	if r.V < RouteVersion && len(r.Entries) > 0 { // 旧版本的路由表：换了程序后第一次用时重建
+	if r.V < RouteVersion && len(r.Entries) > 0 || r.HasReviews && !core.IsFile(ws.State("triage-log.jsonl")) { // 旧版本的路由表：换了程序后第一次用时重建
 		if nr, err := WriteRoute(&core.Store{WS: ws}); err == nil {
 			return nr
 		}
@@ -292,7 +379,7 @@ func refreshIndexes(store *core.Store) {
 		}
 		a := strings.Index(text, mk[0])
 		b := strings.Index(text, mk[1]) + len(mk[1])
-		_ = os.WriteFile(path, []byte(text[:a]+Build(entries, mk)+text[b:]), 0o644)
+		_ = os.WriteFile(path, []byte(text[:a]+directory(entries, mk, text[:a]+text[b:])+text[b:]), 0o644)
 	}
 }
 
@@ -308,7 +395,7 @@ func RouteStale(ws *core.Workspace) bool {
 		st, err := os.Stat(p)
 		return err == nil && st.ModTime().After(built)
 	}
-	if newer(filepath.Join(ws.Root, "codecairn.yml")) || newer(filepath.Join(ws.Root, ws.Settings.ReposFile)) {
+	if newer(ws.State("triage-log.jsonl")) || newer(filepath.Join(ws.Root, "codecairn.yml")) || newer(filepath.Join(ws.Root, ws.Settings.ReposFile)) {
 		return true
 	}
 	stale := false
@@ -387,7 +474,7 @@ func Stale(store *core.Store, pack string) (bool, error) {
 	}
 	a := strings.Index(text, mk[0])
 	b := strings.Index(text, mk[1]) + len(mk[1])
-	return text[a:b] != Build(entries, mk), nil
+	return text[a:b] != directory(entries, mk, text[:a]+text[b:]), nil
 }
 
 // Listed 判断条目的 type、kind 能不能落进目录的某一节。
@@ -408,9 +495,23 @@ func WriteBM25(store *core.Store) error {
 	}
 	docs := make([]match.BM25Fields, 0, len(entries))
 	for _, e := range entries {
-		body := e.Body()
-		docs = append(docs, match.BM25Fields{ID: e.ID, Title: e.Title(), Gist: core.Gist(body, gistLimit), Body: body,
-			Triggers: e.Triggers(), Symptoms: append(e.Symptoms(), e.Asks()...)})
+		if !active(e) {
+			continue
+		}
+		data, err := os.ReadFile(e.Path)
+		if err != nil {
+			return err
+		}
+		text := string(data)
+		body := core.BodyOf(text)
+		first := 1 + strings.Count(text[:len(text)-len(body)], "\n")
+		parts := match.Sections(e.ID, body, first)
+		// 元数据只计一次，避免一个长文的每个小节都因同一触发词得高分。
+		parts[0].Title = e.Title()
+		parts[0].Triggers = e.Triggers()
+		parts[0].Symptoms = append(e.Symptoms(), e.Asks()...)
+		parts[0].Gist = core.Gist(body, gistLimit)
+		docs = append(docs, parts...)
 	}
 	var buf bytes.Buffer
 	if err := gob.NewEncoder(&buf).Encode(match.BuildBM25(docs)); err != nil {

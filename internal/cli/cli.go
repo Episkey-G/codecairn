@@ -28,6 +28,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/install"
+	"github.com/Episkey-G/codecairn/internal/jev"
 	"github.com/Episkey-G/codecairn/internal/ledger"
 	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/llm"
@@ -65,6 +66,7 @@ const usage = `codecairn 命令行。
   index                              从条目 frontmatter 重新生成各包 SKILL.md 的索引和路由表
   install                            index + 把包链接进各 Agent 的 skill 目录 + 生成按路径触发的兜底规则
   find "<问题或现象>"                 不调模型，匹配可能相关的条目（前 3 条，附打分依据）
+  find --context "<问题>"            查看当前目录的完整提示，使用已启用的本机向量和可选 Jev
   brief <路径…>                      动手改这块代码前：相关的改动配方、坑和不变量、链路，以及新鲜度
                                      （路径可以是文件、目录、多仓库的项目根，或 仓库名:相对路径）
   review [--repo 名] [--base 引用] [--strict]
@@ -116,6 +118,13 @@ const usage = `codecairn 命令行。
   reverify [<id>…] [--dry-run | --observe] [--limit N] | reverify undo <提交号>
                                      复核过期条目（CHANGED、TOUCHED）：对照代码改动判断，还成立就刷新核实点，
                                      不成立就按代码改正（逐字引用核对 + 独立复核，进 git、可撤回），判断不了的留给人
+  memory repairs [id] [--json]     查看本地修复建议和独立复核结果
+  memory facts <id> [--json]        查看逐条说法的核实状态、本地代码位置和自动指纹
+  memory search "<关键词>"           本机检索知识事实、来源和行号，限定当前项目
+  memory read <id> [行号]            默认只列速览和目录，给出行号时只展开所在小节
+  memory history "<关键词>"          仅搜索当前目录已经记录的提问和提示条目
+  memory handoff "<进度和下一步>" | memory handoff --clear | memory resume
+                                     保存、清除或查看本机当前目录的交接，resume 同时列出最近提问
   memory [--json] | memory check [--limit N] [--dry-run] [--observe|--auto] | memory undo <记忆>|--all
                                      核对 Agent 自带的记忆（Claude Code 自动记忆、Codex 记忆）里讲代码的笔记还对不对；
                                      memory.mode: auto 时在过时的笔记后面加一段带依据的说明（原文不动、可撤回）
@@ -386,8 +395,29 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		for _, d := range done {
 			env.out(fmt.Sprintf("index %s：%d 条", d.Pack, d.N))
 		}
-		_, err = index.WriteRoute(store)
-		_ = ws
+		route, err := index.Rebuild(store)
+		if err == nil {
+			rows, err := repairReport(ws, route.Entries)
+			if err != nil {
+				return 0, err
+			}
+			if err := index.WriteJSONAtomic(ws.State("repairs.json"), rows); err != nil {
+				return 0, err
+			}
+			if len(rows) > 0 {
+				env.out(fmt.Sprintf("memory repairs · %d", len(rows)))
+			}
+		}
+		if err == nil && route.SQLiteError != "" {
+			return 0, core.Errorf("Markdown and BM25 ready, SQLite index unavailable: %s", route.SQLiteError)
+		}
+		if err == nil && ws.Settings.Route.EmbeddingModel != "" {
+			var added int
+			added, err = index.WriteVectors(ws, route)
+			if err == nil {
+				env.out(fmt.Sprintf("Ollama %s：新增 %d 个小节向量", ws.Settings.Route.EmbeddingModel, added))
+			}
+		}
 		return 0, err
 
 	case "install":
@@ -402,7 +432,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, err
 
 	case "find":
-		a, err := parse(rest, nil, nil)
+		a, err := parse(rest, []string{"context"}, nil)
 		if err != nil {
 			return 0, err
 		}
@@ -412,6 +442,40 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		ws, store, err := open(root)
 		if err != nil {
 			return 0, err
+		}
+		if a.bools["context"] {
+			cwd := env.Cwd
+			if cwd == "" {
+				cwd, err = os.Getwd()
+				if err != nil {
+					return 0, err
+				}
+			}
+			hint, usage := hooks.Prepare(ws, strings.Join(a.pos, " "), cwd)
+			if hint != "" {
+				env.out(hint)
+			} else {
+				env.out("没有需要注入的知识")
+			}
+			if usage.EmbedError != "" {
+				env.out("向量检索不可用：" + usage.EmbedError)
+			}
+			if usage.EmbedTokens > 0 {
+				env.out(fmt.Sprintf("本机向量检索：%d tokens", usage.EmbedTokens))
+			}
+			if usage.RerankStatus != "" {
+				env.out(fmt.Sprintf("Ollama rerank: %s (%d tokens)", usage.RerankStatus, usage.RerankTokens))
+			}
+			if ws.Settings.Route.Jev && ws.Settings.Route.RerankModel == "" {
+				status := usage.Jev.Status
+				if !jev.Enabled(ws) {
+					status = "未设置 CODECAIRN_JEV_API_KEY，使用本地检索"
+				} else if status == "" {
+					status = "无需判断"
+				}
+				env.out("Jev: " + status)
+			}
+			return 0, nil
 		}
 		if !core.IsFile(ws.State("route.json")) {
 			if _, err := index.WriteRoute(store); err != nil {

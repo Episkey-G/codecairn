@@ -1,11 +1,12 @@
 // Package hooks 处理 hook 事件：事件 → 要注入的文本（或空）。
 //
-// 热路径（prompt、tool）：只读预编译的 route.json 和 freshness.json，不跑 git、不调模型。
+// 默认只读本地索引，不跑 git。提问可选使用本机 Ollama 和托管 Jev。
 // session 是例外：它在异步 hook 里跑 git fetch 和增量巡检，不在热路径上。
 // 任何错误都不能挡住用户的会话（fail-open）；失败原因记进账本 hook-errors.jsonl。
 package hooks
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/agent"
 	"github.com/Episkey-G/codecairn/internal/claim"
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/feedback"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/ledger"
@@ -27,8 +29,39 @@ import (
 	"github.com/Episkey-G/codecairn/internal/render"
 )
 
+func taskText(raw string) string {
+	s := strings.TrimSpace(raw)
+	for {
+		tag := ""
+		for _, name := range []string{"system-reminder", "side-sessions-event", "task-notification"} {
+			if strings.HasPrefix(s, "<"+name+">") {
+				tag = name
+				break
+			}
+		}
+		if tag == "" {
+			break
+		}
+		_, tail, ok := strings.Cut(s, "</"+tag+">")
+		if !ok {
+			break
+		}
+		s = strings.TrimSpace(tail)
+	}
+	return core.Head(s, 4000)
+}
+
 func onPrompt(ws *core.Workspace, ev *agent.Event) string {
-	out := prompt(ws, ev, false)
+	// 先处理宿主完整的状态提醒，再截取后面的用户正文。
+	raw, ok := ev.Raw["prompt"].(string)
+	if !ok {
+		raw = ev.Text
+	}
+	ev.Text = taskText(raw)
+	if ev.Text == "" {
+		return ""
+	}
+	out := prompt(ws, ev, false, &Retrieval{})
 	if c := changedNote(ws, ev.SessionID); c != "" {
 		if out == "" {
 			out = c
@@ -122,7 +155,7 @@ func steerOnce(ws *core.Workspace, ev *agent.Event) string {
 	if len(ledger.SeenFilter(ws, ev.SessionID, []string{"steer"})) == 0 {
 		return ""
 	}
-	text := steerText(ws)
+	text := SteerText(ws)
 	ledger.LogRoute(ws, "steer", ev.SessionID, ev.Cwd, nil, map[string]any{"chars": utf8.RuneCountInString(text)})
 	return text
 }
@@ -142,8 +175,8 @@ func inRepos(ws *core.Workspace, cwd string) bool {
 	return false
 }
 
-// steerText 是要附上的引导语：route.steer_file 有效时用它，否则用默认文本。
-func steerText(ws *core.Workspace) string {
+// SteerText 是要附上的引导语：route.steer_file 有效时用它，否则用默认文本。
+func SteerText(ws *core.Workspace) string {
 	f := ws.Settings.Route.SteerFile
 	if f == "" {
 		return render.DefaultSteer
@@ -168,11 +201,17 @@ func steerText(ws *core.Workspace) string {
 // Preview 是这句话在 cwd 下会注入的提示，和真实 hook 的文字一样，但不记日志、不按会话去重：
 // 对照测试（codecairn ab）拿它给“有知识库”组生成提示。
 func Preview(ws *core.Workspace, text, cwd string) string {
-	return prompt(ws, &agent.Event{Text: text, Cwd: cwd}, true)
+	return prompt(ws, &agent.Event{Text: taskText(text), Cwd: cwd}, true, nil)
 }
 
-// prompt 生成提问的提示；dry 时没有副作用（不写 route-log、不记已提示过）。
-func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
+// Prepare 供真实评测使用，包括用户启用的检索服务，不写会话记录。
+func Prepare(ws *core.Workspace, text, cwd string) (string, Retrieval) {
+	var u Retrieval
+	body := prompt(ws, &agent.Event{Text: taskText(text), Cwd: cwd}, true, &u)
+	return body, u
+}
+
+func prompt(ws *core.Workspace, ev *agent.Event, dry bool, u *Retrieval) string {
 	if len([]rune(strings.TrimSpace(ev.Text))) < 4 {
 		return ""
 	}
@@ -182,9 +221,95 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 	hits := match.FindText(inScope, ev.Text, cfg.TopK, cfg.MinScore, cfg.RelToTop)
 	q := promptText(ws, ev.Text)
 	via := ""
-	if len(hits) == 0 {
+	statuses := fresh.LoadStatus(ws).Entries
+	recent := recentSetting(ws, realOrEmpty(ev.Cwd), ev.Text, inScope, statuses)
+	if recent != nil && (len(hits) == 0 || len(hits) == 1 && hits[0].Entry.ID == recent.Entry.ID) {
+		hits = []match.Hit{*recent}
+	} else if len(hits) == 0 {
 		// 字面没命中：按关键词相近程度再找一次，只给本会话还没提示过的条目
-		hits, via = fallback(ws, ev, inScope, dry)
+		hits, via = fallback(ws, ev, inScope, u)
+	} else if cfg.BM25 != "off" {
+		allowed := map[string]bool{}
+		for _, h := range hits {
+			allowed[h.Entry.ID] = true
+		}
+		for _, part := range index.LoadBM25(ws).Evidence(ev.Text, allowed) {
+			for i := range hits {
+				if hits[i].Entry.ID == part.ID {
+					hits[i].Section = part.Section
+				}
+			}
+		}
+	}
+	// A single matched clause may name the current rule even when the
+	// question uses only business language. Never reuse its old wording.
+	if recent == nil && len(hits) == 1 && !explicitSymbol.MatchString(ev.Text) && !acronym.MatchString(ev.Text) {
+		h := hits[0]
+		st := statuses[h.Entry.ID]
+		line := h.Section.Excerpt
+		if _, n := overlap(ev.Text, line); n >= 2 && len(st.Updates) > 0 && !excludedExample(ev.Text, line) {
+			for _, s := range st.Updates {
+				if strings.HasPrefix(s.Text, "func ") && strings.Contains(line, "`"+s.Symbol+"`") {
+					recent = recentSetting(ws, realOrEmpty(ev.Cwd), line, []*match.Entry{h.Entry}, statuses)
+					if recent != nil {
+						hits = []match.Hit{*recent}
+					}
+					break
+				}
+			}
+		}
+	}
+	seenKeys := map[string]string{}
+	partials := map[string]bool{}
+	navigationLines := map[string]string{}
+	unlocated := map[string]string{}
+	seen := ledger.Seen(ws, ev.SessionID)
+	skipped := 0
+	pending := hits[:0]
+	for _, h := range hits {
+		old := h.Entry
+		if old.Disputed {
+			navigationLines[old.ID] = h.Section.Excerpt
+		}
+		key := h.Section.SeenKey(old.ID)
+		var partial bool
+		if recent != nil && old == recent.Entry {
+			partial = true
+		} else {
+			h, partial = factHit(ws, ev.Text, h, statuses[old.ID])
+		}
+		if !partial && h.Entry.Verified {
+			focused := focus(ev.Text, &h.Section)
+			key += focused
+			if focused != "" && !qualifier.MatchString(h.Entry.Gist) {
+				copyEntry := *h.Entry
+				copyEntry.Gist = ""
+				h.Entry = &copyEntry
+			}
+		}
+		partials[old.ID] = partial
+		if len(old.Sources) > 0 {
+			summary := sha256.New()
+			fmt.Fprintf(summary, "%t", partial)
+			for _, s := range h.Entry.Sources {
+				fmt.Fprintf(summary, " %s:%s:%d", s.ID+"@"+s.Symbol, s.LineHash+"@"+s.Branch+"@"+s.Input+"@"+s.Flow, s.Line)
+			}
+			key += fmt.Sprintf("@facts-%x", summary.Sum(nil))
+		}
+		if partial && !old.Disputed && len(old.Sources) == 1 && old.Sources[0].Line == 0 && old.Sources[0].LineHash == "" && !old.Sources[0].Receipt && old.Sources[0].Symbol == "" {
+			unlocated[old.ID] = sourceFor(ev.Text, old)
+		}
+		seenKeys[old.ID] = key
+		if seen[key] {
+			skipped++
+			continue
+		}
+		pending = append(pending, h)
+	}
+	hits = pending
+	feedback.PreferRelevant(ws, q, hits)
+	if u != nil {
+		hits = rerank(ws, ev.Text, hits, via, u)
 	}
 	// 范围外（锚定的仓库不含当前目录）本来会命中的条目不注入，只记进 route-log，界面上可以检查有没有误伤。
 	var blocked map[string]float64
@@ -197,43 +322,69 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 	if len(hits) == 0 {
 		// 没命中也记一行（只在本机 state 里）：反复被问、却没有知识的提问就是知识缺口（codecairn gaps），
 		// 之后 Agent 自己打开了哪条条目，就说明那条该补触发词（codecairn tune）。route.log_prompts: off 关掉。
-		extra := map[string]any{"scores": map[string]float64{}, "skipped_seen": 0}
+		extra := map[string]any{"scores": map[string]float64{}, "skipped_seen": skipped, "retrieval": u}
 		if q != "" {
 			extra["miss"], extra["q"] = true, q
 		}
 		out := ""
-		if ws.Settings.Route.CatalogOnMiss != "off" && ev.Cwd != "" {
-			if packs, cat := catalog(ws, ev.SessionID, route.Entries, realOrEmpty(ev.Cwd), ev.Text, dry); cat != "" {
+		if skipped == 0 && (u == nil || !u.Rejected) && ws.Settings.Route.CatalogOnMiss != "off" && ev.Cwd != "" {
+			if packs, ids, cat := catalog(ws, ev.SessionID, inScope, realOrEmpty(ev.Cwd), ev.Text, dry); cat != "" {
+				extra["catalog_ids"] = ids
 				extra["catalog"], out = packs, cat
 				extra["chars"] = utf8.RuneCountInString(out)
 			}
 		}
-		if !dry && (blocked != nil || extra["miss"] != nil) {
+		if !dry && (skipped > 0 || blocked != nil || extra["miss"] != nil || (u != nil && u.Jev.Status != "")) {
 			ledger.LogRoute(ws, "prompt", ev.SessionID, ev.Cwd, nil, withBlocked(extra, blocked))
 		}
 		return out
 	}
-	ids := make([]string, len(hits))
-	for i, h := range hits {
-		ids[i] = h.Entry.ID
-	}
-	newIDs := toSet(ids)
-	if !dry {
-		newIDs = toSet(ledger.SeenFilter(ws, ev.SessionID, ids))
-	}
 	var items []render.Item
+	hasBranch := false
 	scores := map[string]float64{}
 	for _, h := range hits {
 		scores[h.Entry.ID] = round1(h.Score)
-		if newIDs[h.Entry.ID] {
-			why := h.Why
-			if len(why) > 2 {
-				why = why[:2]
+		why := h.Why[:min(2, len(h.Why))]
+		partial := partials[h.Entry.ID]
+		source, located, branch := evidenceFor(ws, ev.Text, h)
+		if branch != nil {
+			if branch.Flow != "" {
+				hasBranch = true
+				why = []string{branch.File + ":" + branch.Branch}
 			}
-			items = append(items, render.Item{Entry: h.Entry, Note: strings.Join(why, "；")})
+			copyEntry := *h.Entry
+			copyEntry.Gist = ""
+			copyEntry.Title = copyEntry.ID
+			h.Entry = &copyEntry
+			h.Section = match.Section{}
+			partial = true
 		}
+		if source == "" && unlocated[h.Entry.ID] != "" {
+			source = "未定位：" + unlocated[h.Entry.ID]
+		}
+		item := render.Item{Recent: recent != nil && recent.Entry == h.Entry, Partial: partial, Entry: h.Entry, Section: h.Section, Source: source, Located: located, Note: strings.Join(why, "；")}
+		if located && partial && len(h.Entry.Sources) > 0 {
+			item.Declared = true
+			for _, c := range h.Entry.Sources {
+				if c.Symbol == "" {
+					item.Declared = false
+				}
+			}
+		}
+		if h.Entry.Disputed {
+			h.Section.Excerpt = navigationLines[h.Entry.ID]
+			item.Navigation = navigation(ws, ev.Text, h)
+		}
+		items = append(items, item)
 	}
-	extra := map[string]any{"scores": scores, "skipped_seen": len(hits) - len(items)}
+	// Keep the source range in the header even when the whole branch cannot fit.
+	// Drop a redundant overview before sacrificing primary evidence.
+	if hasBranch && len(items) > 1 && items[0].Section.Excerpt != "" {
+		e := *items[0].Entry
+		e.Gist = ""
+		items[0].Entry = &e
+	}
+	extra := map[string]any{"scores": scores, "skipped_seen": skipped, "retrieval": u}
 	if q != "" {
 		extra["q"] = q // 命中时也记原文：eval harvest 从真实提问里抽评测题
 	}
@@ -248,10 +399,21 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool) string {
 	}
 	out := ""
 	if len(items) > 0 {
-		statuses := fresh.LoadStatus(ws).Entries
-		out = withLag(render.Hint(items, lead, statuses, cfg.HintLimit, ""), lagNote(ws, items))
+		body, n := render.Fit(items, lead, statuses, cfg.HintLimit, "")
+		if n < len(items) {
+			extra["dropped_budget"] = len(items) - n
+		}
+		items = items[:n]
+		out = withLag(body, lagNote(ws, items))
 		extra["chars"] = utf8.RuneCountInString(out)
 		if !dry {
+			keys := itemIDs(items)
+			for _, it := range items {
+				if key := seenKeys[it.Entry.ID]; key != it.Entry.ID {
+					keys = append(keys, key)
+				}
+			}
+			ledger.SeenFilter(ws, ev.SessionID, keys)
 			markChanged(ws, ev.SessionID, items, statuses)
 		}
 	}
@@ -316,7 +478,7 @@ func withLag(hint, lag string) string {
 // catalogMax 是没命中时给出的目录最多列几条。对照测试里整包 19 条的目录让模型多读了 4 条不相关的条目，
 // 但目录也确实救回了说法不同的提问（“日志详情页打不开”找到条目，38 步降到 5 步），所以不按字面删条目，
 // 只按和提问字面相近的程度排序、少列几条，并要求最多读一两条。
-const catalogMax = 12
+const catalogMax = 3
 
 // looseOverlap 是提问和条目（标题、触发词、问法、速览）共有的字二元组个数：比路由打分宽松得多，
 // 只用来给目录排序、去掉完全不沾边的。
@@ -332,9 +494,8 @@ func looseOverlap(e *match.Entry, textBi map[string]bool) int {
 }
 
 // catalog 是提问没命中时给 Agent 的条目目录：只列“当前目录落在它锚定的仓库里”的包，
-// 每个会话每个包只给一次。零模型的匹配只认字面说法，说法不同（“情报接口”对“内网接口调用环境”）
-// 就交给正在干活的模型自己从目录里挑。返回给了哪些包和要注入的文字。
-func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd, text string, dry bool) ([]string, string) {
+// 每个会话每个包只给一次。相关且可复核的候选可带一条短证据，未命中仍按目录记录。
+func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd, text string, dry bool) ([]string, []string, string) {
 	repos := realRepos(ws.Repos)
 	// 当前目录在包锚定的某个仓库里，或者是装着这些仓库的项目根目录
 	anchored := map[string]bool{}
@@ -343,52 +504,102 @@ func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd, 
 			anchored[e.Pack] = true
 		}
 	}
-	var keys []string
-	for p := range anchored {
-		keys = append(keys, "catalog:"+p)
-	}
-	sort.Strings(keys)
-	var packs []string
 	if !dry {
-		keys = ledger.SeenFilter(ws, sessionID, keys)
+		for pack := range ledger.Seen(ws, sessionID) {
+			if k, ok := strings.CutPrefix(pack, "catalog:"); ok {
+				delete(anchored, k)
+			}
+		}
 	}
-	for _, k := range keys {
-		packs = append(packs, strings.TrimPrefix(k, "catalog:"))
+	if len(anchored) == 0 {
+		return nil, nil, ""
 	}
-	if len(packs) == 0 {
-		return nil, ""
+	terms := directoryTerms(text)
+	textBi := match.Bigrams(terms)
+	allowed := map[string]bool{}
+	for _, e := range entries {
+		if anchored[e.Pack] && e.Verified && len(e.Sources) > 0 {
+			allowed[e.ID] = true
+		}
 	}
-	textBi := match.Bigrams(text)
+	sections := map[string]match.Section{}
+	if len(allowed) > 0 && ws.Settings.Route.BM25 != "off" {
+		for _, part := range index.LoadBM25(ws).Evidence(terms, allowed) {
+			sections[part.ID] = part.Section
+		}
+	}
+	statuses := fresh.LoadStatus(ws).Entries
 	type cand struct {
 		e *match.Entry
 		n int
 	}
-	inPack := map[string]bool{}
-	for _, p := range packs {
-		inPack[p] = true
-	}
 	var cs []cand
 	for _, e := range entries {
-		if !inPack[e.Pack] {
+		if !anchored[e.Pack] {
 			continue
 		}
-		cs = append(cs, cand{e, looseOverlap(e, textBi)})
+		n := looseOverlap(e, textBi)
+		if allowed[e.ID] {
+			_, m := overlap(terms, sections[e.ID].Excerpt)
+			for _, src := range e.Sources {
+				_, v := overlap(terms, src.Text)
+				m = max(m, v)
+			}
+			n += m
+		}
+		cs = append(cs, cand{e, n})
 	}
 	sort.SliceStable(cs, func(i, j int) bool { return cs[i].n > cs[j].n })
-	more := 0
-	if len(cs) > catalogMax {
-		more = len(cs) - catalogMax
-		cs = cs[:catalogMax]
+	head := "知识包目录（按相关性排序）："
+	foot := "仅用相关条款。已读依据足够时直接简答并引用出处。缺项、冲突、修改或要求实查时定点核对。"
+	limit := ws.Settings.Route.HintLimit
+	if limit <= 0 {
+		limit = render.DefaultLimit
 	}
-	lines := []string{"知识包目录（你这句话没有按字面匹配到条目；下面是当前项目相关的条目，和你这句话字面越近越靠前，本会话只列一次）："}
+	lines := []string{head}
+	remaining := limit - utf8.RuneCountInString(head+foot) - 1
+	var packs, ids []string
 	for _, c := range cs {
-		lines = append(lines, fmt.Sprintf("- skill `%s` 的 `%s`：%s", c.e.Pack, c.e.ID, c.e.Title))
+		if len(ids) == catalogMax {
+			break
+		}
+		// 没有直接命中时保留用途，让模型可以判断哪一条值得读。
+		label := core.Truncate(c.e.Title, 60)
+		if !c.e.Disputed {
+			if file := sourceFor("", c.e); file != "" {
+				label += " · " + file
+			}
+		}
+		line := fmt.Sprintf("- skill `%s` 的 `%s`：%s", c.e.Pack, c.e.ID, label)
+		if c.n >= 2 && len(ids) < 2 && allowed[c.e.ID] {
+			detail := catalogDetail(ws, text, terms, match.Hit{Entry: c.e, Section: sections[c.e.ID]}, statuses[c.e.ID])
+			if utf8.RuneCountInString(line+detail)+1 <= remaining-80 {
+				line += detail
+			}
+		}
+		size := utf8.RuneCountInString(line) + 1
+		if size > remaining {
+			continue
+		}
+		remaining -= size
+		lines = append(lines, line)
+		ids = append(ids, c.e.ID)
+		if anchored[c.e.Pack] {
+			packs = append(packs, c.e.Pack)
+			delete(anchored, c.e.Pack)
+		}
 	}
-	if more > 0 {
-		lines = append(lines, fmt.Sprintf("（还有 %d 条，见各包 SKILL.md 的目录）", more))
+	if len(ids) == 0 {
+		return nil, nil, ""
 	}
-	lines = append(lines, "条目在 references/<id>.md。只有某条标题就是你要做的事（说法不同也算）时才读，最多读一两条；都不像就忽略，照常干活。")
-	return packs, strings.Join(lines, "\n")
+	if !dry {
+		var keys []string
+		for _, pack := range packs {
+			keys = append(keys, "catalog:"+pack)
+		}
+		ledger.SeenFilter(ws, sessionID, keys)
+	}
+	return packs, ids, strings.Join(append(lines, foot), "\n")
 }
 
 // promptText 是提问要记下的文字：斜杠命令、系统注入的内容、太短的闲聊不记，最多 200 字。
@@ -518,7 +729,11 @@ func onTool(ws *core.Workspace, ev *agent.Event) string {
 	for i, h := range hits {
 		keys[i] = key(h.Entry.ID)
 	}
-	newKeys := toSet(ledger.SeenFilter(ws, ev.SessionID, keys))
+	seen := ledger.Seen(ws, ev.SessionID)
+	newKeys := toSet(keys)
+	for k := range seen {
+		delete(newKeys, k)
+	}
 	var freshHits []match.PathHit
 	for _, h := range hits {
 		if newKeys[key(h.Entry.ID)] && len(freshHits) < 3 {
@@ -532,22 +747,40 @@ func onTool(ws *core.Workspace, ev *agent.Event) string {
 		label = "涉及文件 "
 	}
 	items := make([]render.Item, len(freshHits))
+	statuses := fresh.LoadStatus(ws).Entries
 	for i, h := range freshHits {
-		items[i] = render.Item{Entry: h.Entry, Note: label + h.Where}
+		checked, partial := factHit(ws, "", match.Hit{Entry: h.Entry}, statuses[h.Entry.ID])
+		items[i] = render.Item{Entry: checked.Entry, Partial: partial, Note: label + h.Where}
 	}
-	logExtra := map[string]any{"tool": ev.Tool, "skipped_seen": len(hits) - len(items)}
+	logExtra := map[string]any{"tool": ev.Tool, "skipped_seen": len(hits) - len(newKeys)}
 	out := ""
 	if len(items) > 0 {
 		extra, reason := "", "你刚查看的代码"
 		if editing {
 			reason = "你要改的代码"
 			// brief / review 的用法每个会话说一次就够：之后每次改文件都重复，只是在上下文里多占字数
-			if len(ledger.SeenFilter(ws, ev.SessionID, []string{"devfooter"})) > 0 {
+			if !seen["devfooter"] {
 				extra = render.DevFooter(freshHits[0].Where)
 			}
 		}
-		statuses := fresh.LoadStatus(ws).Entries
-		out = withLag(render.Hint(items, reason, statuses, ws.Settings.Route.HintLimit, extra), lagNote(ws, items))
+		body, n := render.Fit(items, reason, statuses, ws.Settings.Route.HintLimit, extra)
+		if n == 0 && extra != "" {
+			extra = ""
+			body, n = render.Fit(items, reason, statuses, ws.Settings.Route.HintLimit, "")
+		}
+		if n < len(newKeys) {
+			logExtra["dropped_budget"] = len(newKeys) - n
+		}
+		items = items[:n]
+		out = withLag(body, lagNote(ws, items))
+		shown := itemIDs(items)
+		for i, id := range shown {
+			shown[i] = key(id)
+		}
+		if n > 0 && extra != "" {
+			shown = append(shown, "devfooter")
+		}
+		ledger.SeenFilter(ws, ev.SessionID, shown)
 		markChanged(ws, ev.SessionID, items, statuses)
 		logExtra["chars"] = utf8.RuneCountInString(out)
 	}

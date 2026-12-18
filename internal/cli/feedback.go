@@ -49,7 +49,14 @@ func feedbackCmd(rest []string, root string, env *Env) (int, error) {
 	} else {
 		feedback.Sync(ws)
 	}
-	since := time.Now().AddDate(0, 0, -days).UTC().Format("2006-01-02T15:04:05Z")
+	start := time.Now().AddDate(0, 0, -days).UTC()
+	since := start.Format(time.RFC3339)
+	if rows := feedback.Usage(ws, start); len(rows) > 0 {
+		env.out("单条提示后的行为（查代码仅统计首次修改前的读取和搜索，纠正需复核）")
+		for _, r := range rows {
+			env.out(fmt.Sprintf("%s · %d 问，未查代码 %d 问，查代码 %d 次，疑似纠正 %d 问", r.Entry, r.Questions, r.NoCode, r.Code, r.Corrections))
+		}
+	}
 	route := index.LoadRoute(ws)
 	tri := feedback.TriageByCard(ws)
 	var shown int

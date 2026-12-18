@@ -484,7 +484,7 @@ func (t *Triager) dedupe(items []Item, sum *Summary) []Item {
 	for _, it := range items {
 		dup := -1
 		for i, k := range keep {
-			if k.Target == it.Target && k.Conflict == it.Conflict && distill.Similar(k.Claim, it.Claim) >= 0.6 {
+			if k.Target == it.Target && k.Conflict == it.Conflict && distill.SameClaim(k.Claim, it.Claim) {
 				dup = i
 				break
 			}
@@ -529,6 +529,12 @@ func (t *Triager) record(sum *Summary, a Action) {
 		Action: a.Action, Reason: a.Reason, Commit: a.Commit, CostUSD: a.Cost, NewPack: a.NewPack}
 	if a.V != nil {
 		r.Quotes = a.V.Quotes
+		if a.Action == "dispute" && a.V.Old != "" {
+			r.Old = strings.TrimSpace(a.V.Old)
+		}
+		if a.Action == "merge" || a.Action == "promote" || a.Action == "create" {
+			r.New = a.V.Sentence
+		}
 		if a.Action == "supersede" {
 			r.Old, r.New = a.V.Old, a.V.New
 		}
@@ -859,6 +865,20 @@ func readFile(p string) string {
 
 const mergeHeading = "## 补充（自动核实）"
 
+// 两类事实分节写入，防止追加到全文末尾时把已核实结论写进争议区。
+func appendUnder(text, heading, line string) string {
+	start := strings.Index(text, "\n"+heading+"\n")
+	if start < 0 {
+		return strings.TrimRight(text, "\n") + "\n\n" + heading + "\n" + line + "\n"
+	}
+	from := start + 1 + len(heading)
+	end := len(text)
+	if pos := strings.Index(text[from:], "\n## "); pos >= 0 {
+		end = from + pos
+	}
+	return strings.TrimRight(text[:end], "\n") + "\n" + line + "\n" + text[end:]
+}
+
 // apply 把结论写进条目：知识库是 git 仓库时，条目有未提交的改动就不动（交给人），写完单独提交一次。
 func (t *Triager) apply(a Action, e *core.Entry) Action {
 	if t.DryRun {
@@ -878,10 +898,7 @@ func (t *Triager) apply(a Action, e *core.Entry) Action {
 	var note string
 	switch a.Action {
 	case "merge":
-		if !strings.Contains(text, mergeHeading) {
-			text = strings.TrimRight(text, "\n") + "\n\n" + mergeHeading + "\n"
-		}
-		text = strings.TrimRight(text, "\n") + "\n- " + a.V.Sentence + "（依据：" + cite + "）\n"
+		text = appendUnder(text, mergeHeading, "- "+a.V.Sentence+"（依据："+cite+"）")
 		note = "并入：" + a.V.Sentence + "\n\n依据：" + cite + "\n\n来源候选：" + a.Item.File
 		if a.Item.DraftLine != "" {
 			var done bool

@@ -19,11 +19,11 @@ anchors:
         fingerprint: "func setKey(front, key, value string) string {"
 ---
 
-> **速览**：条目是人写的，注释、键的顺序、引号都要原样保留。`fresh.Stamp` 只按行替换 `verified` 提交号和 `verified_at`/`verified_by`，从不把 YAML 解析后再写回去。
+> **速览**：未修改行的注释、顺序和引号保留。`setKey` 覆盖整行时会丢掉该行尾注。`fresh.Stamp` 只按行替换 `verified` 提交号和 `verified_at`/`verified_by`，从不把 YAML 解析后再写回去。
 
 ## 不变量
 
-- **不重新序列化 YAML**：解析只用来读；写回一律按行替换，保留行尾注释（`stampLegacy`、`stampAnchor`、`setKey`）。
+- **不重新序列化 YAML**：解析只用来读；`stampLegacy` 和 `stampAnchor` 保留提交号后的注释。`setKey` 会替换 `verified_at` 和 `verified_by` 的整行，说明请写在独立行。
 - **旧写法只改 `verified_commits:` 区块里的行**：`code_paths` 写在前面时，同名仓库的那一行不能被误改（`TestStampLegacyOnlyTouchesVerifiedCommitsBlock`）。
 - **说法指纹在新提交上对不上就拒绝 stamp**：`fresh.PlanStamp` 在要刷到的提交上数指纹，不唯一就报错，要求先改条目。
 - **confirm 用的是提议时记下的提交和条目哈希**：`proposal.Confirm` 不重新解析远端主分支；条目在提议之后被改过就拒绝，要重新提议。

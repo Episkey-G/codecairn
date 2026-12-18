@@ -27,6 +27,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/gaps"
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/index"
+	"github.com/Episkey-G/codecairn/internal/jev"
 	"github.com/Episkey-G/codecairn/internal/ledger"
 	"github.com/Episkey-G/codecairn/internal/match"
 )
@@ -83,7 +84,9 @@ func keys(rs []Record) map[string]bool {
 
 // Sync 把路由日志里新出现的“该用没用”“用错条目”记进 feedback.jsonl，返回新记的条数。0 token。
 func Sync(ws *core.Workspace) int {
-	seen := keys(Load(ws))
+	records := Load(ws)
+	refreshRanking(ws, records)
+	seen := keys(records)
 	n := 0
 	for _, c := range gaps.Cases(gaps.Load(ws), time.Time{}) {
 		k := c.Key()
@@ -142,9 +145,10 @@ func captures(ws *core.Workspace) map[string]capture {
 	return out
 }
 
-// Pair 是一次“会话打开过某条条目”，等模型看。
+// Pair 是一次待复核的打开记录或被用户纠正的单条提示。
 type Pair struct {
 	SessionID, Entry, Transcript, Q string
+	from, end                       time.Time
 }
 
 func reviewKey(sid, id string) string { return "review\x00" + sid + "\x00" + id }
@@ -207,8 +211,27 @@ func Pending(ws *core.Workspace, since time.Time) []Pair {
 		if rt, done := reviewed[reviewKey(kk.sid, kk.id)]; done && !ct.After(rt) {
 			continue
 		}
-		out = append(out, Pair{kk.sid, kk.id, c.TranscriptPath, q[kk]})
+		out = append(out, Pair{SessionID: kk.sid, Entry: kk.id, Transcript: c.TranscriptPath, Q: q[kk]})
 		times = append(times, t)
+	}
+	if ws.Settings.Route.LogPrompts != "off" {
+		latest := map[k]turn{}
+		for _, h := range singleHints(recs, caps, since) {
+			key := k{h.q.Session, h.entry}
+			if h.correction.IsZero() || !h.end.After(h.correction) || !h.correction.After(reviewed[reviewKey(key.sid, key.id)]) {
+				continue
+			}
+			if h.correction.After(latest[key].correction) {
+				latest[key] = h
+			}
+		}
+		for key, h := range latest {
+			if _, ok := opened[key]; ok {
+				continue
+			}
+			out = append(out, Pair{SessionID: key.sid, Entry: key.id, Transcript: caps[key.sid].TranscriptPath, Q: core.Head(h.q.Full, 200), from: h.q.Time, end: h.end})
+			times = append(times, h.correction)
+		}
 	}
 	idx := make([]int, len(out))
 	for i := range idx {
@@ -254,6 +277,11 @@ func Run(ws *core.Workspace, store *core.Store, ask Asker, max int, dryRun bool,
 	sum := Summary{ByType: map[string]int{}}
 	if !dryRun {
 		sum.Synced = Sync(ws)
+		defer func() {
+			if sum.Reviewed > 0 {
+				refreshRanking(ws, Load(ws))
+			}
+		}()
 	}
 	if ask == nil || max <= 0 {
 		return sum, nil
@@ -276,12 +304,33 @@ func Run(ws *core.Workspace, store *core.Store, ask Asker, max int, dryRun bool,
 			continue
 		}
 		entry := core.Head("# "+e.Title()+"\n"+strings.TrimSpace(e.Body()), 8000)
-		transcript := distill.Redact(distill.TranscriptText(p.Transcript, 16000))
+		transcript := distill.Redact(distill.TranscriptWindow(p.Transcript, 16000, p.from, p.end))
+		if transcript == "" {
+			continue
+		}
 		prompt := fmt.Sprintf("条目 %s：\n%s\n----\n会话记录（最后一部分）：\n%s", e.ID, entry, transcript)
 		if p.Q != "" {
-			prompt = "用户当时问的：" + p.Q + "\n\n" + prompt
+			prompt = "用户当时问的：" + distill.Redact(p.Q) + "\n\n" + prompt
 		}
-		res, cost := ask(reviewSys, prompt, reviewSchema)
+		// 初筛仅使用问题和速览，不向决策接口发送会话记录。
+		var res map[string]any
+		var cost float64
+		var decision jev.Usage
+		if !dryRun && p.from.IsZero() && jev.Enabled(ws) && p.Q != "" {
+			if gist := core.Gist(e.Body(), 160); gist != "" {
+				var scores []float64
+				scores, decision = jev.Ask(ws, p.Q, []string{"该知识是否与问题完全无关？仅在任务和对象均不相关时答是。" + e.Title() + " " + gist})
+				cost = decision.EstimatedUSD()
+				if scores != nil && scores[0] >= 0.98 {
+					res = map[string]any{"verdict": "irrelevant", "reason": "Jev 根据问题与速览判断不相关（未核查会话）"}
+				}
+			}
+		}
+		if res == nil {
+			var reviewCost float64
+			res, reviewCost = ask(reviewSys, prompt, reviewSchema)
+			cost += reviewCost
+		}
 		sum.CostUSD += cost
 		if res == nil {
 			if out != nil {
@@ -302,14 +351,25 @@ func Run(ws *core.Workspace, store *core.Store, ask Asker, max int, dryRun bool,
 			for i, x := range list {
 				m, _ := x.(map[string]any)
 				claim := strings.TrimSpace(distill.Redact(str(m, "claim")))
-				if claim == "" || i >= 3 {
+				evidence := strings.TrimSpace(distill.Redact(str(m, "evidence")))
+				if claim == "" || evidence == "" || i >= 3 {
+					continue
+				}
+				duplicate := false
+				for _, prior := range rec.Claims {
+					if distill.SameClaim(claim, prior) {
+						duplicate = true
+						break
+					}
+				}
+				if duplicate {
 					continue
 				}
 				v := "new"
 				if verdict == "incorrect" {
 					v = "conflict"
 				}
-				items = append(items, distill.Item{Claim: claim, Evidence: distill.Redact(str(m, "evidence")), Target: e.ID,
+				items = append(items, distill.Item{Claim: claim, Evidence: evidence, Target: e.ID,
 					Confidence: "medium", Verdict: v, Note: "使用反馈（" + Labels[verdict] + "）：" + reason})
 				rec.Claims = append(rec.Claims, claim)
 			}
@@ -332,7 +392,7 @@ func Run(ws *core.Workspace, store *core.Store, ask Asker, max int, dryRun bool,
 		}
 		ledger.Append(ws, Log, rec)
 		ledger.Append(ws, "distill-log.jsonl", map[string]any{"time": ledger.UTC(), "source": "使用反馈 " + e.ID, "model": ws.Settings.Distill.Model,
-			"items": len(items), "cost_usd": cost})
+			"items": len(items), "cost_usd": cost, "jev": decision})
 	}
 	return sum, nil
 }
@@ -390,7 +450,7 @@ func Status(ws *core.Workspace, r Record, route *index.Route, triage map[string]
 		}
 		return "候选卡已处理", "fixed"
 	case "irrelevant":
-		return "只记录：被提示或打开了但用不上", "logged"
+		return "同一问法在两个会话被判无关后，有其他候选时降低优先级", "logged"
 	}
 	return "", "logged"
 }

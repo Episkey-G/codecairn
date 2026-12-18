@@ -20,13 +20,13 @@ description: codecairn 自己的工程知识：hook 热路径的约束、Go 里�
 
 ## 怎么改
 
-- [加一个新的 hook 事件，或接一个新的 Agent（Codex、Cursor）](references/cc-hook-event-add.md): 加 hook、新的 hook 事件、新增 hook、接入 Codex、接入 Cursor · verified 2026-12-02
-- [调不调模型的路由打分：改权重、阈值或触发词前后都跑 eval](references/cc-route-tuning.md): 路由打分、最低分阈值、调路由、调阈值、权重 · verified 2026-12-02
+- [新增 hook 事件](references/cc-hook-event-add.md) · 加 hook、新的 hook 事件
+- [路由打分调参](references/cc-route-tuning.md) · 路由打分、最低分阈值
 
 ## 坑和不变量
 
-- [Go 里处理中文、正则和 YAML 的坑：没有前瞻后顾、按字符计数、保序解析](references/cc-go-text.md): Go 正则、不支持后顾、lookbehind、前瞻、词边界 · verified 2026-12-02
-- [hook 热路径的约束：永远放行、不跑 git、按字符预算注入](references/cc-hook-hot-path.md): hook、render、注入的提示、提示文本上限、hook 报错 · verified 2026-12-02
-- [stamp 只改 frontmatter 里的指定行，从不重新序列化 YAML](references/cc-stamp-frontmatter.md): stamp、说法指纹、指纹不唯一、刷新核实提交、注释弄丢 · verified 2026-12-02
+- [Go 文本处理的坑](references/cc-go-text.md) · Go 正则、不支持后顾
+- [hook 热路径约束](references/cc-hook-hot-path.md) · hook、render
+- [stamp 只改指定行](references/cc-stamp-frontmatter.md) · stamp、说法指纹
 
 <!-- codecairn:index:end -->
