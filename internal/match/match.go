@@ -172,8 +172,12 @@ func IsCJK(r rune) bool { return r >= 0x4E00 && r <= 0x9FFF }
 // Norm 小写化，并把常见全角标点换成半角。
 func Norm(text string) string {
 	text = strings.ToLower(text)
-	return strings.NewReplacer("（", "(", "）", ")", "：", ":", "，", ",").Replace(text)
+	return normReplacer.Replace(text)
 }
+
+// normReplacer 只建一次：NewReplacer 每次都要重新建查找表，而 Norm 在打分时对每个触发词、现象都要调一次，
+// 每次新建会占掉 hook 热路径一小半的 CPU。Replacer 可以并发使用。
+var normReplacer = strings.NewReplacer("（", "(", "）", ")", "：", ":", "，", ",")
 
 // Bigrams 中文按字二元组，英文和数字按词；去掉高频虚词。
 func Bigrams(text string) map[string]bool {

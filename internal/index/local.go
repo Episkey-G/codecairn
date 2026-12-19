@@ -156,11 +156,20 @@ func expression(q string) string {
 
 // SearchFacts 在仓库作用域内按行查证据。两字词走字面包含查询。
 func SearchFacts(ws *core.Workspace, q string, allowed map[string]bool, limit int) ([]Fact, error) {
+	return SearchFactsIn(ws, nil, q, allowed, limit)
+}
+
+// SearchFactsIn 和 SearchFacts 一样，但用调用方已经读过的路由表判断 SQLite 索引要不要重建，
+// 不为一个字段把整个 route.json 再解析一遍。route 为 nil 时自己读。
+func SearchFactsIn(ws *core.Workspace, route *Route, q string, allowed map[string]bool, limit int) ([]Fact, error) {
 	q = strings.TrimSpace(q)
 	if q == "" || len(allowed) == 0 {
 		return nil, nil
 	}
-	if readRoute(ws).SQLiteError != "" || !core.IsFile(ws.State(localFile)) {
+	if route == nil {
+		route = readRoute(ws)
+	}
+	if route.SQLiteError != "" || !core.IsFile(ws.State(localFile)) {
 		if err := syncFacts(&core.Store{WS: ws}); err != nil {
 			return nil, err
 		}
