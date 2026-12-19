@@ -61,8 +61,9 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 	if ev.Text == "" {
 		return ""
 	}
-	out := prompt(ws, ev, false, &Retrieval{})
-	if c := changedNote(ws, ev.SessionID); c != "" {
+	snap := newSnapshot(ws)
+	out := promptWith(snap, ev, false, &Retrieval{})
+	if c := changedNote(snap, ev.SessionID); c != "" {
 		if out == "" {
 			out = c
 		} else {
@@ -105,11 +106,12 @@ func markChanged(ws *core.Workspace, sessionID string, items []render.Item, stat
 
 // changedNote 是长会话里的补救：条目只在第一次命中时提示一次，之后会话巡检（或每日巡检）发现
 // 它依据的代码有了新提交，Agent 却还在照旧说法干活。这里对本会话提示过的条目，状态新变成 CHANGED 时说一次。
-func changedNote(ws *core.Workspace, sessionID string) string {
+func changedNote(snap *snapshot, sessionID string) string {
 	if sessionID == "" {
 		return ""
 	}
-	statuses := fresh.LoadStatus(ws).Entries
+	ws := snap.ws
+	statuses := snap.statuses()
 	ids := map[string]bool{}
 	for k := range ledger.Seen(ws, sessionID) {
 		id := strings.TrimSuffix(k, "@edit")
@@ -212,28 +214,33 @@ func Prepare(ws *core.Workspace, text, cwd string) (string, Retrieval) {
 }
 
 func prompt(ws *core.Workspace, ev *agent.Event, dry bool, u *Retrieval) string {
+	return promptWith(newSnapshot(ws), ev, dry, u)
+}
+
+func promptWith(snap *snapshot, ev *agent.Event, dry bool, u *Retrieval) string {
 	if len([]rune(strings.TrimSpace(ev.Text))) < 4 {
 		return ""
 	}
+	ws := snap.ws
 	cfg := ws.Settings.Route
-	route := index.LoadRoute(ws)
+	route := snap.routes()
 	inScope, outScope := match.SplitByScope(route.Entries, realOrEmpty(ev.Cwd), realRepos(ws.Repos))
 	hits := match.FindText(inScope, ev.Text, cfg.TopK, cfg.MinScore, cfg.RelToTop)
 	q := promptText(ws, ev.Text)
 	via := ""
-	statuses := fresh.LoadStatus(ws).Entries
+	statuses := snap.statuses()
 	recent := recentSetting(ws, realOrEmpty(ev.Cwd), ev.Text, inScope, statuses)
 	if recent != nil && (len(hits) == 0 || len(hits) == 1 && hits[0].Entry.ID == recent.Entry.ID) {
 		hits = []match.Hit{*recent}
 	} else if len(hits) == 0 {
 		// 字面没命中：按关键词相近程度再找一次，只给本会话还没提示过的条目
-		hits, via = fallback(ws, ev, inScope, u)
+		hits, via = fallback(snap, ev, inScope, u)
 	} else if cfg.BM25 != "off" {
 		allowed := map[string]bool{}
 		for _, h := range hits {
 			allowed[h.Entry.ID] = true
 		}
-		for _, part := range index.LoadBM25(ws).Evidence(ev.Text, allowed) {
+		for _, part := range snap.keywords().Evidence(ev.Text, allowed) {
 			for i := range hits {
 				if hits[i].Entry.ID == part.ID {
 					hits[i].Section = part.Section
@@ -328,7 +335,7 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool, u *Retrieval) string 
 		}
 		out := ""
 		if skipped == 0 && (u == nil || !u.Rejected) && ws.Settings.Route.CatalogOnMiss != "off" && ev.Cwd != "" {
-			if packs, ids, cat := catalog(ws, ev.SessionID, inScope, realOrEmpty(ev.Cwd), ev.Text, dry); cat != "" {
+			if packs, ids, cat := catalog(snap, ev.SessionID, inScope, realOrEmpty(ev.Cwd), ev.Text, dry); cat != "" {
 				extra["catalog_ids"] = ids
 				extra["catalog"], out = packs, cat
 				extra["chars"] = utf8.RuneCountInString(out)
@@ -495,7 +502,8 @@ func looseOverlap(e *match.Entry, textBi map[string]bool) int {
 
 // catalog 是提问没命中时给 Agent 的条目目录：只列“当前目录落在它锚定的仓库里”的包，
 // 每个会话每个包只给一次。相关且可复核的候选可带一条短证据，未命中仍按目录记录。
-func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd, text string, dry bool) ([]string, []string, string) {
+func catalog(snap *snapshot, sessionID string, entries []*match.Entry, cwd, text string, dry bool) ([]string, []string, string) {
+	ws := snap.ws
 	repos := realRepos(ws.Repos)
 	// 当前目录在包锚定的某个仓库里，或者是装着这些仓库的项目根目录
 	anchored := map[string]bool{}
@@ -524,11 +532,11 @@ func catalog(ws *core.Workspace, sessionID string, entries []*match.Entry, cwd, 
 	}
 	sections := map[string]match.Section{}
 	if len(allowed) > 0 && ws.Settings.Route.BM25 != "off" {
-		for _, part := range index.LoadBM25(ws).Evidence(terms, allowed) {
+		for _, part := range snap.keywords().Evidence(terms, allowed) {
 			sections[part.ID] = part.Section
 		}
 	}
-	statuses := fresh.LoadStatus(ws).Entries
+	statuses := snap.statuses()
 	type cand struct {
 		e *match.Entry
 		n int
