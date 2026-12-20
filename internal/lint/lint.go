@@ -108,8 +108,6 @@ func Run(ws *core.Workspace, store *core.Store) ([]Finding, error) {
 		out = append(out, links(e.Path, where)...)
 	}
 	out = append(out, overlaps(entries)...)
-	out = append(out, valueConflicts(entries)...)
-	out = append(out, bigEntries(entries)...)
 	for _, p := range packs {
 		skill := filepath.Join(ws.PacksDir(), p, "SKILL.md")
 		if !core.IsFile(skill) {

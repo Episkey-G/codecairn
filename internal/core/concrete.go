@@ -21,7 +21,10 @@ func Concrete(text string) []string {
 	var hits []hit
 	add := func(re *regexp.Regexp, group int) {
 		for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
-			s := strings.TrimRight(text[m[2*group]:m[2*group+1]], ".,;:!?")
+			s := text[m[2*group]:m[2*group+1]]
+			if group == 0 { // URL、IP 后面紧跟的标点不算值；反引号里的原样保留（`2002:` 就是 2002:）
+				s = strings.TrimRight(s, ".,;:!?")
+			}
 			if s != "" && !strings.Contains(s, "已打码") {
 				hits = append(hits, hit{m[0], s})
 			}
@@ -57,6 +60,17 @@ func Concrete(text string) []string {
 	return out
 }
 
+// Addresses 只取 URL 和 IP：证据栏里常是整段代码，反引号配对靠不住，里面的标识符多半也不是要记的值。
+func Addresses(text string) []string {
+	var out []string
+	for _, v := range Concrete(text) {
+		if urlRe.MatchString(v) || ipRe.FindString(v) == v {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // MissingConcrete 是 sources 里出现、却没有原样出现在 sentence 里的具体值。
 func MissingConcrete(sentence string, sources ...string) []string {
 	var out []string
@@ -73,9 +87,15 @@ func MissingConcrete(sentence string, sources ...string) []string {
 	return out
 }
 
-// KeepConcrete 把转述时丢掉的具体值原样补回句末：“……（原文：`a`、`b`）”。值先打码，不把密钥带进条目。
-func KeepConcrete(sentence string, sources ...string) string {
-	miss := MissingConcrete(sentence, sources...)
+// KeepConcrete 把转述时丢掉的具体值原样补回句末：“……（原文：`a`、`b`）”。claim 里的所有具体值都算，
+// evidence 里只算 URL 和 IP（实测证据栏补回的反引号片段大多没用）。值先打码，不把密钥带进条目。
+func KeepConcrete(sentence, claim, evidence string) string {
+	miss := MissingConcrete(sentence, claim)
+	for _, v := range Addresses(evidence) {
+		if !strings.Contains(sentence, v) && !contains(miss, v) {
+			miss = append(miss, v)
+		}
+	}
 	if len(miss) == 0 {
 		return sentence
 	}

@@ -19,15 +19,27 @@ func TestConcrete(t *testing.T) {
 
 func TestKeepConcrete(t *testing.T) {
 	claim := "派蒙测试环境地址是 https://pm-test.example.com/mcp"
-	if got := KeepConcrete("派蒙有测试环境，可以接入 MCP。", claim); got != "派蒙有测试环境，可以接入 MCP（原文：`https://pm-test.example.com/mcp`）" {
+	if got := KeepConcrete("派蒙有测试环境，可以接入 MCP。", claim, ""); got != "派蒙有测试环境，可以接入 MCP（原文：`https://pm-test.example.com/mcp`）" {
 		t.Fatalf("got %q", got)
 	}
-	if got := KeepConcrete("地址是 https://pm-test.example.com/mcp", claim); got != "地址是 https://pm-test.example.com/mcp" {
+	if got := KeepConcrete("地址是 https://pm-test.example.com/mcp", claim, ""); got != "地址是 https://pm-test.example.com/mcp" {
 		t.Fatalf("kept value should not be repeated: %q", got)
 	}
 	// 密钥不补回去
-	if got := KeepConcrete("调用要带 token", "token 是 `AbCdEfGhIjKlMnOpQrStUvWx1234`"); got != "调用要带 token" {
+	if got := KeepConcrete("调用要带 token", "token 是 `AbCdEfGhIjKlMnOpQrStUvWx1234`", ""); got != "调用要带 token" {
 		t.Fatalf("secret leaked: %q", got)
+	}
+}
+
+func TestKeepConcreteEvidenceAddressesOnly(t *testing.T) {
+	ev := "logs.go: `ip := r.Header.Get(\"X-Real-IP\")` 默认 10.10.10.10，见 `parseIP`"
+	got := KeepConcrete("用户网来源地址取请求头。", "用户网来源地址取请求头", ev)
+	if got != "用户网来源地址取请求头（原文：`10.10.10.10`）" {
+		t.Fatalf("got %q", got)
+	}
+	// 反引号里的值原样保留，不去掉结尾的冒号
+	if got := Concrete("错误码 `2002:` 表示超时"); len(got) != 1 || got[0] != "2002:" {
+		t.Fatalf("got %q", got)
 	}
 }
 

@@ -495,7 +495,7 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 // lintState 是不看具体内容就能定下的处理状态：路由漏了由每日巡检补触发词（auto），
 // 缺互链、命名、从没用过这类是可选的整理建议（tip）。其余的要人看。
 var lintState = map[string]string{"missed": "auto",
-	"unlinked": "tip", "overlap": "tip", "naming": "tip", "structure": "tip", "no-triggers": "tip", "unused": "tip", "big-entry": "tip"}
+	"unlinked": "tip", "overlap": "tip", "naming": "tip", "structure": "tip", "no-triggers": "tip", "unused": "tip"}
 
 // stamp 是知识库里会变的东西的最新修改时间：条目、候选卡、提议、state 下的文件。
 func stamp(ws *core.Workspace) int64 {

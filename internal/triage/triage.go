@@ -45,10 +45,11 @@ type Item struct {
 	ID, File, Claim, Target, Evidence, Confidence, Note string
 	Conflict                                            bool
 	Created                                             time.Time
-	Sightings                                           int    // 同一目标下被几次会话提到（去重后合并计数）
-	SourceKey                                           string // 候选卡的来源：会话 id 或记忆文件
-	DraftLine                                           string // 草稿条目“待核实”里的原句（草稿转正时核实的就是它）
-	Retried                                             bool   // 已经带上模型点名的仓库重查过一次
+	Sightings                                           int      // 同一目标下被几次会话提到（去重后合并计数）
+	SourceKey                                           string   // 候选卡的来源：会话 id 或记忆文件
+	DraftLine                                           string   // 草稿条目“待核实”里的原句（草稿转正时核实的就是它）
+	Retried                                             bool     // 已经带上模型点名的仓库重查过一次
+	ExtraRepos                                          []string // 重查时加上的、模型点了名的仓库（不受 6 个上限）
 }
 
 var (
@@ -575,6 +576,11 @@ func (t *Triager) repoDirs(e *core.Entry, it Item) map[string]string {
 			out[n] = p
 		}
 	}
+	for _, n := range it.ExtraRepos {
+		if p, ok := t.WS.Repos[n]; ok && gitx.IsRepo(p) {
+			out[n] = p
+		}
+	}
 	return out
 }
 
@@ -712,6 +718,7 @@ func (t *Triager) verifyEntry(it Item, e *core.Entry) (Action, float64) {
 		if more := t.namedRepos(v.Reason+" "+v.Need, repos); len(more) > 0 {
 			again := it
 			again.Retried = true
+			again.ExtraRepos = more
 			again.Evidence = strings.TrimSpace(it.Evidence + " 可能在：" + strings.Join(more, "、"))
 			a, c := t.verifyEntry(again, e)
 			a.Item = it
@@ -748,7 +755,7 @@ func (t *Triager) verifyEntry(it Item, e *core.Entry) (Action, float64) {
 		if s == "" {
 			s = it.Claim
 		}
-		v.Sentence = core.KeepConcrete(s, it.Claim, it.Evidence, it.DraftLine)
+		v.Sentence = core.KeepConcrete(s, it.Claim+" "+it.DraftLine, it.Evidence)
 		a := Action{Item: it, Action: "merge", Reason: v.Reason, V: v}
 		return t.apply(a, e), cost
 	}
