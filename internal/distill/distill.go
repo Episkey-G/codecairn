@@ -49,6 +49,7 @@ func Redact(text string) string { return core.Redact(text) }
 const extractRules = `只抽“以后排障、开发或操作还会用到、能被代码/配置/命令验证”的事实：机制、配置位置、字段含义、命令用法、坑和不变量、改动步骤、现状数据。
 不要抽：一次性的任务进度、个人偏好、对话礼节、人名和联系方式、任何口令/密钥/token、纯猜测。
 每条事实一句话（≤120 字），写清主体；URL、IP、端口、命令、字段名、表名、配置键这类具体值从原文逐字照抄，不改写、不省略，长度不够就少写解释；
+环境地址（测试、预发、生产的入口 URL）、接入方式和账号从哪申请这类以后要直接拿来用的值，原文里有就优先抽，每个环境单独一条；
 不写全局否定（“X 不存在”“没有 Y”），只写在哪里没找到（“在 <仓库/文件> 里没找到 Y”）；只是助手推断、没有命令输出或用户原话支持的，confidence 填 low；evidence 填能核实它的依据（仓库:路径、commit、命令、表名、页面），原文没有就留空；target 从给定条目清单里选最相关的 id，都不合适就填 new。最多 5 条，没有就返回空数组。只输出 JSON。`
 
 const judgeSys = `你在比对几条候选事实和知识库里的一篇条目。对每条候选（按编号 i）判断：
@@ -266,9 +267,20 @@ func paraHash(heading, text string) string {
 }
 
 // splitMemory 按空行把记忆文件切成段落，记下每段所在的小节标题；frontmatter 单独算一段。
-func splitMemory(text string) []memoryParagraph {
+// 超过 limit 字的段落按行再切（单行也超长就按字切），每块单独记，保证每块都能整块送出去。
+func splitMemory(text string, limit int) []memoryParagraph {
+	if limit <= 0 {
+		limit = 9000
+	}
+	room := limit - 200 // 给小节标题留位置
+	if room < 100 {
+		room = limit
+	}
 	var out []memoryParagraph
 	heading := ""
+	add := func(b string) {
+		out = append(out, memoryParagraph{heading: heading, text: b, hash: paraHash(heading, b)})
+	}
 	for _, block := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n\n") {
 		b := strings.TrimSpace(block)
 		if b == "" {
@@ -277,7 +289,33 @@ func splitMemory(text string) []memoryParagraph {
 		if first := strings.SplitN(b, "\n", 2)[0]; strings.HasPrefix(first, "#") {
 			heading = first
 		}
-		out = append(out, memoryParagraph{heading: heading, text: b, hash: paraHash(heading, b)})
+		if len([]rune(b)) <= room {
+			add(b)
+			continue
+		}
+		var cur []rune
+		for _, line := range strings.Split(b, "\n") {
+			r := []rune(line)
+			for len(r) > room {
+				if len(cur) > 0 {
+					add(string(cur))
+					cur = nil
+				}
+				add(string(r[:room]))
+				r = r[room:]
+			}
+			if len(cur) > 0 && len(cur)+1+len(r) > room {
+				add(string(cur))
+				cur = nil
+			}
+			if len(cur) > 0 {
+				cur = append(cur, '\n')
+			}
+			cur = append(cur, r...)
+		}
+		if len(cur) > 0 {
+			add(string(cur))
+		}
 	}
 	return out
 }
@@ -290,16 +328,16 @@ func memoryChunks(f, rel string, mt float64, text string, sent []string, limit i
 		done[h] = true
 	}
 	var fresh []memoryParagraph
-	for _, p := range splitMemory(text) {
+	if limit <= 0 {
+		limit = 9000
+	}
+	for _, p := range splitMemory(text, limit) {
 		if !done[p.hash] {
 			fresh = append(fresh, p)
 		}
 	}
 	if len(fresh) == 0 {
 		return []Source{{Kind: "memory", Key: f, MTime: mt, Label: "记忆 " + rel, Last: true}}
-	}
-	if limit <= 0 {
-		limit = 9000
 	}
 	var out []Source
 	var b strings.Builder
@@ -783,7 +821,11 @@ func (d *Distiller) WriteCard(src Source, items []Item) (string, error) {
 	if src.Part > 0 {
 		slug += fmt.Sprintf("-p%d", src.Part)
 	}
-	p := filepath.Join(dir, fmt.Sprintf("%s-%s-%s.md", time.Now().Format("2006-01-02"), src.Kind, slug))
+	base := fmt.Sprintf("%s-%s-%s", time.Now().Format("2006-01-02"), src.Kind, slug)
+	p := filepath.Join(dir, base+".md")
+	for n := 2; core.IsFile(p); n++ { // 同一天同一来源再抽一次（文件又改了、分段续送）：另起一张，不覆盖没处理的卡
+		p = filepath.Join(dir, fmt.Sprintf("%s-%d.md", base, n))
+	}
 	tset := map[string]bool{}
 	for _, i := range items {
 		tset[i.Target] = true
@@ -935,7 +977,7 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 			st.MemoryParas[s.Key] = append(st.MemoryParas[s.Key], s.Paras...)
 			if s.Last {
 				st.Memory[s.Key] = s.MTime
-				st.MemoryParas[s.Key] = keepCurrent(s.Key, st.MemoryParas[s.Key])
+				st.MemoryParas[s.Key] = keepCurrent(s.Key, st.MemoryParas[s.Key], cfg.MaxSourceChars)
 			}
 		} else {
 			st.Sessions[s.Key] = s.MTime
@@ -965,13 +1007,13 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 }
 
 // keepCurrent 只留文件里现在还在的段落摘要，状态文件不随改动无限变长。
-func keepCurrent(f string, hashes []string) []string {
+func keepCurrent(f string, hashes []string, limit int) []string {
 	data, err := os.ReadFile(f)
 	if err != nil {
 		return hashes
 	}
 	now := map[string]bool{}
-	for _, p := range splitMemory(string(data)) {
+	for _, p := range splitMemory(string(data), limit) {
 		now[p.hash] = true
 	}
 	var out []string

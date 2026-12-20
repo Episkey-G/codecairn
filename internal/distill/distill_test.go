@@ -340,3 +340,47 @@ func TestMemoryChunksResumeAfterLimit(t *testing.T) {
 		}
 	}
 }
+
+// 单段超过上限时按行切开分几次送，不能只送开头又记成送过。
+func TestMemoryOversizedParagraphSentWhole(t *testing.T) {
+	ws := kb(t, "repos: {}\n", 0)
+	f := filepath.Join(ws.InboxDir(), "memory", "proj", "big.md")
+	var lines []string
+	for i := 0; i < 400; i++ {
+		lines = append(lines, fmt.Sprintf("第%03d行 ", i)+strings.Repeat("说明", 30))
+	}
+	lines = append(lines, "末尾的测试地址 https://end.example.com/x", strings.Repeat("长", 20000))
+	_ = os.WriteFile(f, []byte("## 指南\n"+strings.Join(lines, "\n")), 0o644)
+	var prompts []string
+	ask := func(_, p string, _ map[string]any) (map[string]any, Usage) {
+		prompts = append(prompts, p)
+		return map[string]any{"items": []any{}}, Usage{}
+	}
+	if _, err := New(ws, &core.Store{WS: ws}, ask).Run("2000-01-01", 0, false, false, func(string) {}, "codecairn"); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(prompts, "\n")
+	if !strings.Contains(all, "end.example.com") || !strings.Contains(all, "第399行") || strings.Count(all, "长") < 20000 {
+		t.Fatalf("超长段落没送全：%d 次", len(prompts))
+	}
+	for _, p := range prompts {
+		if n := len([]rune(p)); n > 9300 {
+			t.Fatalf("一段太长：%d 字", n)
+		}
+	}
+}
+
+// 同一天同一来源再写卡，另起一张，不覆盖。
+func TestWriteCardDoesNotOverwrite(t *testing.T) {
+	ws := kb(t, "repos: {}\n", 0)
+	d := New(ws, &core.Store{WS: ws}, fakeAsk(new(int)))
+	src := Source{Kind: "memory", Key: "/x/guide.md", Label: "记忆 guide.md（第 1/2 段）", Part: 1}
+	p1, err := d.WriteCard(src, []Item{{Claim: "甲", Target: "new", Confidence: "high", Verdict: "new"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, _ := d.WriteCard(src, []Item{{Claim: "乙", Target: "new", Confidence: "high", Verdict: "new"}})
+	if p1 == p2 || !core.IsFile(p1) || !core.IsFile(p2) {
+		t.Fatalf("%s %s", p1, p2)
+	}
+}
