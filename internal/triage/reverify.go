@@ -303,7 +303,7 @@ func (t *Triager) writeReverify(e *core.Entry, rec ReverifyRecord, orig string) 
 		fm := len(orig) - len(core.BodyOf(orig))
 		body := orig[fm:]
 		for _, ed := range rec.Edits {
-			body = strings.Replace(body, ed.Old, ed.New, 1)
+			body = strings.Replace(body, ed.Old, core.WithHistory(ed.Old, ed.New, t.Now().Format("2006-01-02")), 1)
 		}
 		if err := os.WriteFile(e.Path, []byte(orig[:fm]+body), 0o644); err != nil {
 			rec.Action, rec.Reason = "human", "写入失败："+err.Error()

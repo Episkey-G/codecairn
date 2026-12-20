@@ -160,6 +160,9 @@ func (t *Triager) notInCode(it Item, e *core.Entry, v *Verdict) (Action, float64
 		kind = "code"
 	}
 	human := func(reason string) Action {
+		if need := strings.TrimSpace(v.Need); need != "" && !strings.Contains(reason, need) {
+			reason = strings.TrimRight(reason, "。 ") + "。需要：" + need
+		}
 		return Action{Item: it, Action: "human", Reason: kindLabel[kind] + "：" + reason, V: v}
 	}
 	switch kind {
@@ -171,7 +174,7 @@ func (t *Triager) notInCode(it Item, e *core.Entry, v *Verdict) (Action, float64
 		if sentence == "" {
 			sentence = it.Claim
 		}
-		v.Sentence, v.Basis = sentence, basis
+		v.Sentence, v.Basis = core.KeepConcrete(sentence, it.Claim, it.Evidence, it.DraftLine), basis
 		return t.apply(Action{Item: it, Action: "merge", Reason: "实操验证：" + why, V: v}, e), cost
 	case "runtime":
 		// 运行时现状也要有出处：来源会话里实际观测到（命令输出里有），才按“截至某日”并入
@@ -185,7 +188,7 @@ func (t *Triager) notInCode(it Item, e *core.Entry, v *Verdict) (Action, float64
 		if sentence == "" {
 			sentence = it.Claim
 		}
-		v.Sentence = sentence
+		v.Sentence = core.KeepConcrete(sentence, it.Claim, it.Evidence, it.DraftLine)
 		v.Basis = strings.Replace(basis, "实操验证，", "运行时现状，以当日实测为准；", 1)
 		return t.apply(Action{Item: it, Action: "merge", Reason: "运行时现状，会话中实际观测到：" + why, V: v}, e), cost
 	}
