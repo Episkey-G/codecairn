@@ -266,3 +266,77 @@ func TestDailyCorrectionsSurviveNearDuplicates(t *testing.T) {
 		t.Fatal(calls, got)
 	}
 }
+
+// 长记忆文件分段全送一遍（以前只送开头 9000 字）；之后改了文件只送改过、新加的段落。
+func TestMemorySendsWholeFileThenOnlyChangedParagraphs(t *testing.T) {
+	ws := kb(t, "repos: {}\n", 0)
+	f := filepath.Join(ws.InboxDir(), "memory", "proj", "guide.md")
+	var paras []string
+	for i := 0; i < 40; i++ {
+		paras = append(paras, fmt.Sprintf("## 第%02d节\n\n", i)+strings.Repeat("接入说明", 100))
+	}
+	paras = append(paras, "## 测试环境\n\n测试环境地址 https://pm-test.example.com/mcp")
+	write := func(ps []string) { _ = os.WriteFile(f, []byte(strings.Join(ps, "\n\n")), 0o644) }
+	write(paras)
+
+	var prompts []string
+	ask := func(_, p string, _ map[string]any) (map[string]any, Usage) {
+		prompts = append(prompts, p)
+		return map[string]any{"items": []any{}}, Usage{}
+	}
+	run := func() {
+		if _, err := New(ws, &core.Store{WS: ws}, ask).Run("2000-01-01", 0, false, false, func(string) {}, "codecairn"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	all := strings.Join(prompts, "\n")
+	if len(prompts) < 2 || !strings.Contains(all, "pm-test.example.com") || !strings.Contains(all, "第00节") {
+		t.Fatalf("应分段送完整个文件：%d 次", len(prompts))
+	}
+	for _, p := range prompts {
+		if n := len([]rune(p)); n > 9300 {
+			t.Fatalf("一段太长：%d 字", n)
+		}
+	}
+	n := len(prompts)
+	run()
+	if len(prompts) != n {
+		t.Fatal("没改过不该再送")
+	}
+	paras[3] = "## 第03节\n\n改过的说明，端口 8443"
+	write(paras)
+	time.Sleep(10 * time.Millisecond)
+	_ = os.Chtimes(f, time.Now().Add(time.Minute), time.Now().Add(time.Minute))
+	run()
+	if len(prompts) != n+1 || !strings.Contains(prompts[n], "端口 8443") || strings.Contains(prompts[n], "第10节") || !strings.Contains(prompts[n], "## 第03节") {
+		t.Fatalf("改了之后应只送改过的段落：%s", core.Head(prompts[len(prompts)-1], 300))
+	}
+}
+
+// 来源条数到上限时，剩下的段落下次接着送，不会因为记过修改时间而漏掉。
+func TestMemoryChunksResumeAfterLimit(t *testing.T) {
+	ws := kb(t, "repos: {}\ndistill:\n  limit: 1\n", 0)
+	f := filepath.Join(ws.InboxDir(), "memory", "proj", "guide.md")
+	var paras []string
+	for i := 0; i < 30; i++ {
+		paras = append(paras, fmt.Sprintf("段落%02d ", i)+strings.Repeat("内容", 300))
+	}
+	_ = os.WriteFile(f, []byte(strings.Join(paras, "\n\n")), 0o644)
+	var prompts []string
+	ask := func(_, p string, _ map[string]any) (map[string]any, Usage) {
+		prompts = append(prompts, p)
+		return map[string]any{"items": []any{}}, Usage{}
+	}
+	for i := 0; i < 10; i++ {
+		if _, err := New(ws, &core.Store{WS: ws}, ask).Run("2000-01-01", 0, false, false, func(string) {}, "codecairn"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := strings.Join(prompts, "\n")
+	for i := 0; i < 30; i++ {
+		if strings.Count(all, fmt.Sprintf("段落%02d ", i)) != 1 {
+			t.Fatalf("段落%02d 送了 %d 次", i, strings.Count(all, fmt.Sprintf("段落%02d ", i)))
+		}
+	}
+}

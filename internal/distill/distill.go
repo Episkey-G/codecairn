@@ -15,6 +15,8 @@ package distill
 import (
 	"bufio"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -166,6 +168,8 @@ type state struct {
 	Sessions map[string]float64 `json:"sessions"`
 	// SessionChars 是每个会话上次沉淀时文字部分有多长（字符）：会话接着聊之后只送新增的部分
 	SessionChars map[string]int `json:"session_chars,omitempty"`
+	// MemoryParas 是每个记忆文件已经送给模型的段落（摘要）：文件改了之后只送没送过的段落
+	MemoryParas map[string][]string `json:"memory_paras,omitempty"`
 }
 
 func (d *Distiller) loadState() *state {
@@ -182,6 +186,9 @@ func (d *Distiller) loadState() *state {
 	if s.SessionChars == nil {
 		s.SessionChars = map[string]int{}
 	}
+	if s.MemoryParas == nil {
+		s.MemoryParas = map[string][]string{}
+	}
 	return s
 }
 
@@ -193,10 +200,14 @@ func (d *Distiller) saveState(s *state) {
 }
 
 // Source 是一个待处理的来源。Chars 是会话文字部分的总长度（处理完记进状态）。
+// 记忆文件按段落送：Paras 是这一段送的段落摘要，Last 表示这是这个文件这次的最后一段（处理完才记下修改时间）。
 type Source struct {
 	Kind, Key, Label, Text string
 	MTime                  float64
 	Chars                  int
+	Paras                  []string
+	Last                   bool
+	Part                   int // 记忆文件分段送时的段号（从 1 起；不分段时为 0）
 }
 
 // minNewChars 是会话新增内容少于这么多字符时先不处理，等攒多了再一起送（同样的规则也用在新会话上）。
@@ -241,8 +252,91 @@ func (d *Distiller) memorySources(s *state, since string) []Source {
 			continue
 		}
 		rel, _ := filepath.Rel(d.memoryDir, f)
-		out = append(out, Source{Kind: "memory", Key: f, MTime: mt, Label: "记忆 " + rel, Text: core.Head(text, limit)})
+		out = append(out, memoryChunks(f, rel, mt, text, s.MemoryParas[f], limit)...)
 	}
+	return out
+}
+
+// memoryParagraph 是记忆文件里的一段：所在小节的标题和正文。
+type memoryParagraph struct{ heading, text, hash string }
+
+func paraHash(heading, text string) string {
+	h := sha1.Sum([]byte(heading + "\n" + strings.Join(strings.Fields(text), " ")))
+	return hex.EncodeToString(h[:6])
+}
+
+// splitMemory 按空行把记忆文件切成段落，记下每段所在的小节标题；frontmatter 单独算一段。
+func splitMemory(text string) []memoryParagraph {
+	var out []memoryParagraph
+	heading := ""
+	for _, block := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n\n") {
+		b := strings.TrimSpace(block)
+		if b == "" {
+			continue
+		}
+		if first := strings.SplitN(b, "\n", 2)[0]; strings.HasPrefix(first, "#") {
+			heading = first
+		}
+		out = append(out, memoryParagraph{heading: heading, text: b, hash: paraHash(heading, b)})
+	}
+	return out
+}
+
+// memoryChunks 把记忆文件里还没送过的段落切成不超过 limit 字的几段来源。
+// 以前只送文件开头 limit 字：长文件后面的内容（例如接入指南末尾的测试环境地址）从来没送过。
+func memoryChunks(f, rel string, mt float64, text string, sent []string, limit int) []Source {
+	done := map[string]bool{}
+	for _, h := range sent {
+		done[h] = true
+	}
+	var fresh []memoryParagraph
+	for _, p := range splitMemory(text) {
+		if !done[p.hash] {
+			fresh = append(fresh, p)
+		}
+	}
+	if len(fresh) == 0 {
+		return []Source{{Kind: "memory", Key: f, MTime: mt, Label: "记忆 " + rel, Last: true}}
+	}
+	if limit <= 0 {
+		limit = 9000
+	}
+	var out []Source
+	var b strings.Builder
+	var hashes []string
+	cur := ""
+	flush := func() {
+		if b.Len() > 0 {
+			out = append(out, Source{Kind: "memory", Key: f, MTime: mt, Text: b.String(), Paras: hashes})
+		}
+		b.Reset()
+		hashes, cur = nil, ""
+	}
+	for _, p := range fresh {
+		piece := p.text
+		if p.heading != "" && p.heading != cur && !strings.HasPrefix(p.text, p.heading) {
+			piece = p.heading + "\n" + piece // 带上小节标题，模型知道这段在讲什么
+		}
+		n := len([]rune(piece))
+		if b.Len() > 0 && len([]rune(b.String()))+n+2 > limit {
+			flush()
+		}
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(core.Head(piece, limit))
+		hashes = append(hashes, p.hash)
+		cur = p.heading
+	}
+	flush()
+	for i := range out {
+		out[i].Label = "记忆 " + rel
+		if len(out) > 1 {
+			out[i].Label += fmt.Sprintf("（第 %d/%d 段）", i+1, len(out))
+			out[i].Part = i + 1
+		}
+	}
+	out[len(out)-1].Last = true
 	return out
 }
 
@@ -686,6 +780,9 @@ func (d *Distiller) WriteCard(src Source, items []Item) (string, error) {
 		return "", err
 	}
 	slug := strings.Trim(core.Head(slugRe.ReplaceAllString(strings.TrimSuffix(filepath.Base(src.Key), ".md"), "-"), 40), "-")
+	if src.Part > 0 {
+		slug += fmt.Sprintf("-p%d", src.Part)
+	}
 	p := filepath.Join(dir, fmt.Sprintf("%s-%s-%s.md", time.Now().Format("2006-01-02"), src.Kind, slug))
 	tset := map[string]bool{}
 	for _, i := range items {
@@ -773,6 +870,9 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 		est := EstimateTokens(d.extractSys + Catalog(route))
 		total := 0
 		for _, s := range sources {
+			if strings.TrimSpace(s.Text) == "" {
+				continue
+			}
 			t := EstimateTokens(s.Text)
 			total += t
 			out(fmt.Sprintf("%s %d 字符，约 %d tokens", s.Label, len([]rune(s.Text)), t))
@@ -799,6 +899,11 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 			}
 			out(msg + "，按 on_budget_exceeded: warn 继续")
 			cfg.MonthlyBudgetUSD = 0
+		}
+		if s.Kind == "memory" && strings.TrimSpace(s.Text) == "" { // 只是改了没送过的段落以外的地方：记下修改时间，不调模型
+			st.Memory[s.Key] = s.MTime
+			d.saveState(st)
+			continue
 		}
 		items, cost := d.Process(s, route, existing)
 		total.Add(cost)
@@ -827,7 +932,11 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 			out(fmt.Sprintf("%s → %d 条 → %s", s.Label, len(items), rel))
 		}
 		if s.Kind == "memory" {
-			st.Memory[s.Key] = s.MTime
+			st.MemoryParas[s.Key] = append(st.MemoryParas[s.Key], s.Paras...)
+			if s.Last {
+				st.Memory[s.Key] = s.MTime
+				st.MemoryParas[s.Key] = keepCurrent(s.Key, st.MemoryParas[s.Key])
+			}
 		} else {
 			st.Sessions[s.Key] = s.MTime
 			st.SessionChars[s.Key] = s.Chars
@@ -853,6 +962,27 @@ func (d *Distiller) Run(since string, limit int, dryRun, doNotify bool, out func
 		fresh.Notify(prog+" 沉淀", fmt.Sprintf("新增 %d 张候选卡，点开逐条核实", cards), d.WS, "inbox")
 	}
 	return cards, nil
+}
+
+// keepCurrent 只留文件里现在还在的段落摘要，状态文件不随改动无限变长。
+func keepCurrent(f string, hashes []string) []string {
+	data, err := os.ReadFile(f)
+	if err != nil {
+		return hashes
+	}
+	now := map[string]bool{}
+	for _, p := range splitMemory(string(data)) {
+		now[p.hash] = true
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, h := range hashes {
+		if now[h] && !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // MonthSpent 是 now 所在自然月（本地时间）里 distill-log 记下的沉淀花费。
