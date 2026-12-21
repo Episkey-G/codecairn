@@ -314,3 +314,12 @@ h4 .cnt{margin-left:0}
 .ftr .seg{max-width:100%;overflow-x:auto}.seg button{white-space:nowrap}
 table.log th.num,table.log.wide th.num{text-align:right}
 .job .cnt-x{font-size:12px;color:var(--ink2);background:var(--hover);border-radius:5px;padding:0 6px;margin-left:6px;font-variant-numeric:tabular-nums}
+/* 分类卡片里的“从哪看起”（整理写的 OVERVIEW.md） */
+.pk-w{display:flex;flex-direction:column;gap:6px}
+.pk-wt{font-size:11px;color:var(--mute);letter-spacing:.04em}
+.pk-a{display:grid;grid-template-columns:84px minmax(0,1fr);gap:10px;font-size:13px;line-height:1.6}
+.pk-an{color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pk-ais{display:flex;flex-wrap:wrap;gap:2px 10px}
+.pk-ai{color:var(--ink);text-decoration:none;border-bottom:1px dashed var(--line2);cursor:pointer}
+.pk-ai:hover{color:var(--acc);border-bottom-color:var(--acc)}
+.card.need{margin:20px 0 0}.need+.pks{margin-top:20px}.card.need .ac{cursor:pointer}

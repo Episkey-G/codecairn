@@ -107,6 +107,17 @@ type PairState struct {
 
 const stateFile = "organize.json"
 
+// LogFile 是 state 下整理做过的事，一件一行（网页“AI 最近做了什么”读它）。
+const LogFile = "organize-log.jsonl"
+
+func (o *Organizer) record(action, target, text, commit string) {
+	if o.Observe {
+		return
+	}
+	ledger.Append(o.WS, LogFile, map[string]any{"time": o.Now().UTC().Format(time.RFC3339), "action": action,
+		"target": target, "claim": text, "commit": commit})
+}
+
 // LoadState 读整理状态。
 func LoadState(ws *core.Workspace) *State {
 	s := &State{}
@@ -295,6 +306,7 @@ func (o *Organizer) overviews(st *State, sum *Summary, out func(string)) {
 		sum.Overviews++
 		c := o.commit("codecairn organize: 更新 "+pack+" 首页", false, path)
 		out(fmt.Sprintf("organize：%s 首页 %s", pack, c))
+		o.record("overview", pack, "按业务领域重写了“从哪看起”", c)
 	}
 }
 
@@ -439,6 +451,7 @@ func (o *Organizer) summaries(entries []*core.Entry, st *State, sum *Summary, ou
 		ledger.Journal(o.WS, "", "organize-summary", e.ID, "agent", fmt.Sprintf("按正文写当前结论（%d 行）", len(lines)))
 		c := o.commit("codecairn organize: "+e.ID+" 当前结论", withLog, e.Path)
 		out(fmt.Sprintf("organize：%s 当前结论 %s", e.ID, c))
+		o.record("summary", e.ID, fmt.Sprintf("正文 %d 字，在开头写了 %d 行当前结论", utf8.RuneCountInString(bare), len(lines)), c)
 	}
 }
 
@@ -582,6 +595,7 @@ func (o *Organizer) dedupe(st *State, sum *Summary, out func(string)) error {
 		if verdict == "contradictory" {
 			sum.Contradictions++
 			out(fmt.Sprintf("organize：%s 和 %s 说法矛盾：%s", p.A.ID, p.B.ID, core.Head(note, 160)))
+			o.record("contradiction", p.A.ID, "和 "+p.B.ID+" 说法矛盾："+core.Head(note, 160), "")
 		}
 		if verdict == "duplicate" || verdict == "subset" {
 			keep, drop := p.A, p.B
@@ -617,6 +631,7 @@ func (o *Organizer) dedupe(st *State, sum *Summary, out func(string)) error {
 				gone[drop.ID] = true
 				ps.Merged = res.Commit
 				out(fmt.Sprintf("organize：%s 并进 %s %s", drop.ID, keep.ID, res.Commit))
+				o.record("merge-entry", keep.ID, drop.ID+" 和它重复，并了进来（旧 id 留作别名）", res.Commit)
 			}
 		}
 		st.Pairs[key] = ps

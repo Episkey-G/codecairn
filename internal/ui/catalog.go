@@ -51,6 +51,8 @@ type activityView struct {
 var activityLabel = map[string]string{
 	"create": "新建条目", "draft": "新建草稿", "promote": "草稿转正", "merge": "补充", "supersede": "改正",
 	"dispute": "标注有出入", "archive": "归档候选", "stamp": "复核仍成立", "update": "按代码更新",
+	// 整理（organize-log.jsonl）
+	"overview": "整理首页", "summary": "写当前结论", "merge-entry": "合并重复", "contradiction": "发现矛盾",
 }
 
 func packViews(ws *core.Workspace, store *core.Store, es []entryView, now time.Time) []packView {
@@ -179,12 +181,16 @@ func activity(ws *core.Workspace, n int) []activityView {
 			}
 			if v.Commit != "" {
 				v.Undo = "codecairn " + src + " undo " + v.Commit
+				if src == "organize" { // 整理的每一步是单独的提交：在知识库目录里 git revert
+					v.Undo = "git -C " + ws.Root + " revert " + v.Commit
+				}
 			}
 			out = append(out, v)
 		})
 	}
 	add("triage", inbox.TriageLog)
 	add("reverify", "reverify-log.jsonl")
+	add("organize", organize.LogFile)
 	for i := range out {
 		out[i].Undone = out[i].Commit != "" && undone[out[i].Source+"|"+out[i].Commit]
 	}
