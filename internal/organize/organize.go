@@ -12,6 +12,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -208,13 +209,22 @@ func (o *Organizer) clean(paths ...string) bool {
 	return strings.TrimSpace(gitx.Run(root, args...).Stdout) == ""
 }
 
-func (o *Organizer) commit(msg string, paths ...string) string {
+// logPath 是 log.md；没开时为空。
+func (o *Organizer) logPath() string {
+	if lf := o.WS.Settings.LogFile; lf != "" && lf != "-" {
+		return o.WS.Path(lf)
+	}
+	return ""
+}
+
+// commit 只提交给出的文件；withLog 时带上 log.md（调用方在写之前确认过 log.md 没有别人没提交的改动）。
+func (o *Organizer) commit(msg string, withLog bool, paths ...string) string {
 	root := o.WS.Root
 	if !gitx.IsRepo(root) || gitx.TopLevel(root) == "" {
 		return ""
 	}
-	if lf := o.WS.Settings.LogFile; lf != "" && lf != "-" && core.IsFile(o.WS.Path(lf)) {
-		paths = append(paths, o.WS.Path(lf))
+	if lp := o.logPath(); withLog && lp != "" && core.IsFile(lp) {
+		paths = append(paths, lp)
 	}
 	add := append([]string{"add", "-A", "--"}, paths...)
 	commit := append([]string{"commit", "-q", "--no-verify", "-m", msg, "--"}, paths...)
@@ -226,8 +236,9 @@ func (o *Organizer) commit(msg string, paths ...string) string {
 
 // ---------- 包首页 ----------
 
-const overviewSys = `你在给一个知识包写“从哪看起”的首页，给人浏览用。按业务领域把条目分成 3–8 组（组名用业务说法，不用“坑”“改法”这类类别），
-每组列 1–3 个最该先看的条目（用给定的 id，不要编），每个写一句它回答什么问题（≤40 字）。不是每个条目都要列出。只输出 JSON。`
+const overviewSys = `你在给一个知识包写“从哪看起”的首页，给第一次来的人浏览用，不是目录。按业务领域分 3–6 组（组名用业务说法，不用“坑”“改法”这类类别），
+只建至少有 2 个条目真属于它的组，凑不出来就少分几组；每组列 1–3 个最该先看的条目（用给定的 id，不要编），一共不超过 %d 个，优先列被问得多、覆盖面广的基础条目。
+每个写一句它回答什么问题（≤40 字），只根据给出的标题、速览和问法写，不要猜。只输出 JSON。`
 
 var overviewSchema = map[string]any{"type": "object", "properties": map[string]any{"areas": map[string]any{"type": "array", "items": map[string]any{
 	"type": "object", "properties": map[string]any{
@@ -249,7 +260,11 @@ func (o *Organizer) overviews(st *State, sum *Summary, out func(string)) {
 		ids := map[string]*core.Entry{}
 		for _, e := range es {
 			ids[e.ID] = e
-			lines = append(lines, fmt.Sprintf("- %s｜%s｜%s｜%s", e.ID, firstNonEmpty(e.S("name"), e.Title()), e.Title(), core.Head(gist(e), 160)))
+			asks := core.AsList(e.Get("asks"))
+			if len(asks) > 3 {
+				asks = asks[:3]
+			}
+			lines = append(lines, fmt.Sprintf("- %s｜%s｜%s｜%s｜%s", e.ID, firstNonEmpty(e.S("name"), e.Title()), e.Title(), core.Head(gist(e), 160), strings.Join(asks, "；")))
 		}
 		sort.Strings(lines)
 		h := hashOf(lines...)
@@ -261,13 +276,14 @@ func (o *Organizer) overviews(st *State, sum *Summary, out func(string)) {
 			sum.Notes = append(sum.Notes, pack+" 的首页有没提交的改动，没重写")
 			continue
 		}
-		raw, cost := o.Ask(overviewSys, "知识包："+pack+"\n条目（id｜短名｜标题｜速览）：\n"+strings.Join(lines, "\n"), overviewSchema)
+		limit := max(6, len(es)/3)
+		raw, cost := o.Ask(fmt.Sprintf(overviewSys, limit), "知识包："+pack+"\n条目（id｜短名｜标题｜速览｜常见问法）：\n"+strings.Join(lines, "\n"), overviewSchema)
 		sum.Cost += cost
-		body := renderOverview(pack, raw, ids)
+		body := renderOverview(pack, raw, ids, limit)
+		st.Overviews[pack] = h // 写不出来也记下：条目没变就不再试
 		if body == "" {
 			continue
 		}
-		st.Overviews[pack] = h
 		if o.Observe {
 			sum.Overviews++
 			continue
@@ -277,7 +293,7 @@ func (o *Organizer) overviews(st *State, sum *Summary, out func(string)) {
 			continue
 		}
 		sum.Overviews++
-		c := o.commit("codecairn organize: 更新 "+pack+" 首页", path)
+		c := o.commit("codecairn organize: 更新 "+pack+" 首页", false, path)
 		out(fmt.Sprintf("organize：%s 首页 %s", pack, c))
 	}
 }
@@ -292,27 +308,28 @@ func gist(e *core.Entry) string {
 	return e.Title()
 }
 
-func renderOverview(pack string, raw map[string]any, ids map[string]*core.Entry) string {
+func renderOverview(pack string, raw map[string]any, ids map[string]*core.Entry, limit int) string {
 	areas, _ := raw["areas"].([]any)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s：从哪看起\n\n每天自动整理；改这里没用，改条目本身。\n", pack)
-	n := 0
+	n, total := 0, 0
+	seen := map[string]bool{}
 	for _, a := range areas {
 		am, _ := a.(map[string]any)
 		name := strings.TrimSpace(str(am["name"]))
 		items, _ := am["entries"].([]any)
 		var rows []string
-		seen := map[string]bool{}
 		for _, it := range items {
 			im, _ := it.(map[string]any)
 			id := strings.TrimSpace(str(im["id"]))
-			if ids[id] == nil || seen[id] || len(rows) >= 3 {
+			if ids[id] == nil || seen[id] || len(rows) >= 3 || total >= limit {
 				continue
 			}
 			seen[id] = true
+			total++
 			rows = append(rows, fmt.Sprintf("- [`%s`](references/%s.md)：%s", id, id, core.Head(strings.TrimSpace(str(im["answers"])), 60)))
 		}
-		if name == "" || len(rows) == 0 {
+		if name == "" || len(rows) == 0 { // 一组都没列上（id 编的、超了总数）就不要这组
 			continue
 		}
 		fmt.Fprintf(&b, "\n## %s\n\n%s\n", name, strings.Join(rows, "\n"))
@@ -338,24 +355,35 @@ const (
 )
 
 const summarySys = `你在给一篇很长的知识条目写“当前结论”：读的人先看这一节，大部分问题能直接答，细节再往下翻。
-要求：最多 30 行，每行一句或两句；最常用的结论和现在的值放最前面；URL、IP、端口、命令、字段名、配置键从正文逐字照抄，不改写；
+要求：最多 30 行，每行一句或两句；最常用的结论和现在的值放最前面；正文里的关键具体值（URL、IP、端口、命令、环境变量、配置键、表名、ID、流水线名）
+尽量都出现在某一行里，并逐字照抄，不改写；正文里带条件、“待复核”“未核实”“可能”的说法，保留条件和这些字样，不要写成确定结论；
 正文里标了有出入、矛盾或“某日前为”的旧值，各写一行说明；最后一行写“其余小节：”加正文里其他二级标题。只根据正文，不要补充正文没有的内容。只输出 JSON。`
 
 var summarySchema = map[string]any{"type": "object", "properties": map[string]any{
 	"lines": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, "required": []string{"lines"}}
 
-// StripSummary 去掉正文里整理自动写的当前结论一节，返回剩下的正文。
+// StripSummary 去掉正文里整理自动写的当前结论一节（标题、标记和后面的列表行），返回剩下的正文。
 func StripSummary(body string) string {
-	i := strings.Index(body, SummaryHeading+"\n\n"+summaryMark)
-	if i < 0 {
-		return body
+	lines := strings.Split(body, "\n")
+	for i := 0; i+2 < len(lines); i++ {
+		if lines[i] != SummaryHeading || lines[i+1] != "" || lines[i+2] != summaryMark {
+			continue
+		}
+		j := i + 3
+		for j < len(lines) && (strings.TrimSpace(lines[j]) == "" || strings.HasPrefix(lines[j], "- ")) {
+			j++
+		}
+		head := strings.TrimRight(strings.Join(lines[:i], "\n"), "\n")
+		tail := strings.Join(lines[j:], "\n")
+		if head == "" {
+			return tail
+		}
+		if tail == "" {
+			return head + "\n"
+		}
+		return head + "\n\n" + tail
 	}
-	rest := body[i+len(SummaryHeading):]
-	end := len(rest)
-	if j := strings.Index(rest, "\n## "); j >= 0 {
-		end = j + 1
-	}
-	return strings.TrimRight(body[:i], "\n") + "\n\n" + strings.TrimLeft(rest[end:], "\n")
+	return body
 }
 
 func (o *Organizer) summaries(entries []*core.Entry, st *State, sum *Summary, out func(string)) {
@@ -383,15 +411,16 @@ func (o *Organizer) summaries(entries []*core.Entry, st *State, sum *Summary, ou
 			continue
 		}
 		if !o.clean(e.Path) {
+			sum.Notes = append(sum.Notes, e.ID+" 有没提交的改动，这次没写当前结论")
 			continue
 		}
 		raw, cost := o.Ask(summarySys, "条目 "+e.ID+" 正文：\n"+core.Head(bare, 60000), summarySchema)
 		sum.Cost += cost
 		lines := keepGrounded(raw, bare)
+		st.Summaries[e.ID] = h // 写不出来也记下：正文没变就不再试
 		if len(lines) < 3 {
 			continue
 		}
-		st.Summaries[e.ID] = h
 		if o.Observe {
 			sum.Summaries++
 			continue
@@ -402,8 +431,9 @@ func (o *Organizer) summaries(entries []*core.Entry, st *State, sum *Summary, ou
 			continue
 		}
 		sum.Summaries++
+		withLog := o.clean(o.logPath())
 		ledger.Journal(o.WS, "", "organize-summary", e.ID, "agent", fmt.Sprintf("按正文写当前结论（%d 行）", len(lines)))
-		c := o.commit("codecairn organize: "+e.ID+" 当前结论", e.Path)
+		c := o.commit("codecairn organize: "+e.ID+" 当前结论", withLog, e.Path)
 		out(fmt.Sprintf("organize：%s 当前结论 %s", e.ID, c))
 	}
 }
@@ -428,24 +458,32 @@ func keepGrounded(raw map[string]any, body string) []string {
 	return out
 }
 
-// insertAfterGist 把一节插在速览（开头的引用块）后面；没有速览时插在正文最前面。
+// insertAfterGist 把一节插在开头的一级标题和速览（引用块）后面；都没有时插在正文最前面。
 func insertAfterGist(body, section string) string {
 	lines := strings.Split(body, "\n")
-	i := 0
-	for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
+	skipBlank := func(i int) int {
+		for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
+			i++
+		}
+		return i
+	}
+	at := 0
+	i := skipBlank(0)
+	if i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), "# ") {
 		i++
+		at = i
+		i = skipBlank(i)
 	}
 	if i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), ">") {
 		for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), ">") {
 			i++
 		}
-	} else {
-		i = 0
+		at = i
 	}
-	head := strings.TrimRight(strings.Join(lines[:i], "\n"), "\n")
-	tail := strings.TrimLeft(strings.Join(lines[i:], "\n"), "\n")
+	head := strings.TrimRight(strings.Join(lines[:at], "\n"), "\n")
+	tail := strings.TrimLeft(strings.Join(lines[at:], "\n"), "\n")
 	if head == "" {
-		return "\n" + section + "\n" + tail
+		return section + "\n" + tail
 	}
 	return head + "\n\n" + section + "\n" + tail
 }
@@ -544,6 +582,11 @@ func (o *Organizer) dedupe(st *State, sum *Summary, out func(string)) error {
 				}
 				text := MergeText(readText(keep.Path), readText(drop.Path), drop, o.Now().Format("2006-01-02"))
 				res, err := rename.Merge(o.WS, o.Store, drop, keep, text, fmt.Sprintf("模型判断为 %s", verdict))
+				var busy *rename.BusyError
+				if errors.As(err, &busy) { // 过后可能就行：只记判断，不记“没合并”，明天再试
+					sum.Notes = append(sum.Notes, fmt.Sprintf("%s 并进 %s 这次没做：%s", drop.ID, keep.ID, busy.Msg))
+					break
+				}
 				if err != nil {
 					ps.Blocked = err.Error()
 					out(fmt.Sprintf("organize：%s 并进 %s 没成：%v", drop.ID, keep.ID, err))

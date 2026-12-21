@@ -407,49 +407,52 @@ func Merge(ws *core.Workspace, store *core.Store, loser, survivor *core.Entry, m
 	res := &Result{}
 	root := ws.Root
 	isGit := gitx.IsRepo(root) && gitx.TopLevel(root) != ""
-	if isGit && strings.TrimSpace(gitx.Run(root, "status", "--porcelain", "--", ws.Settings.PacksDir).Stdout) != "" {
-		return nil, core.Errorf("packs 里有没提交的改动，这次不合并")
-	}
 	if core.IsFile(ws.State("proposals", loser.ID+".json")) || core.IsFile(ws.State("proposals", survivor.ID+".json")) {
-		return nil, core.Errorf("有等确认的核实提议，这次不合并")
+		return nil, Busy("有等确认的核实提议，这次不合并")
 	}
-	if err := os.WriteFile(survivor.Path, []byte(merged), 0o644); err != nil {
-		return nil, err
-	}
-	if err := os.Remove(loser.Path); err != nil {
-		return nil, err
-	}
+	// 先算出要改哪些文件：只要求这些文件干净，只提交这些文件（packs 里别处有人没提交的改动不碍事，也不会被带进提交）
 	p := &Plan{Moves: []Move{{Old: loser.ID, New: survivor.ID}}}
+	next := map[string]string{survivor.Path: survivorText(p, loser.ID, merged)}
 	err := filepath.WalkDir(ws.PacksDir(), func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".md") {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".md") || path == survivor.Path || path == loser.Path {
 			return err
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		text := string(data)
-		if path == survivor.Path { // aliases 里的旧 id 要留着；只改正文
-			fm := len(text) - len(core.BodyOf(text))
-			var b strings.Builder // “合并自 `旧 id`”这一行也留着
-			for _, l := range strings.SplitAfter(text[fm:], "\n") {
-				if strings.HasPrefix(l, "## 合并自 `"+loser.ID+"`") {
-					b.WriteString(l)
-				} else {
-					b.WriteString(p.rewrite(l))
-				}
-			}
-			if next := text[:fm] + b.String(); next != text {
-				return os.WriteFile(path, []byte(next), 0o644)
-			}
-			return nil
-		}
-		if next := p.rewrite(text); next != text {
-			return os.WriteFile(path, []byte(next), 0o644)
+		if n := p.rewrite(string(data)); n != string(data) {
+			next[path] = n
 		}
 		return nil
 	})
 	if err != nil {
+		return nil, err
+	}
+	touched := []string{loser.Path}
+	for path := range next {
+		touched = append(touched, path)
+	}
+	for _, pack := range []string{survivor.Pack, loser.Pack} {
+		touched = append(touched, filepath.Join(ws.PacksDir(), pack, "SKILL.md"), filepath.Join(ws.PacksDir(), pack, index.SymptomsFile))
+	}
+	logPath := ""
+	if lf := ws.Settings.LogFile; lf != "" && lf != "-" {
+		logPath = ws.Path(lf)
+	}
+	logClean := true
+	if isGit {
+		if dirty := gitx.Run(root, append([]string{"status", "--porcelain", "--"}, touched...)...).Stdout; strings.TrimSpace(dirty) != "" {
+			return nil, Busy("要改的文件有没提交的改动，这次不合并：" + strings.TrimSpace(dirty))
+		}
+		logClean = logPath == "" || strings.TrimSpace(gitx.Run(root, "status", "--porcelain", "--", logPath).Stdout) == ""
+	}
+	for path, text := range next {
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.Remove(loser.Path); err != nil {
 		return nil, err
 	}
 	dropFreshness(ws, loser.ID)
@@ -466,9 +469,14 @@ func Merge(ws *core.Workspace, store *core.Store, loser, survivor *core.Entry, m
 		}
 	}
 	if isGit {
-		paths := []string{ws.Settings.PacksDir}
-		if lf := ws.Settings.LogFile; lf != "" && lf != "-" && core.IsFile(ws.Path(lf)) {
-			paths = append(paths, lf)
+		var paths []string
+		for _, path := range touched { // 不存在的路径（比如没有 SYMPTOMS.md）会让 git add 报错
+			if path == loser.Path || core.IsFile(path) {
+				paths = append(paths, path)
+			}
+		}
+		if logClean && logPath != "" && core.IsFile(logPath) { // log.md 本来有人没提交的改动时不带进来
+			paths = append(paths, logPath)
 		}
 		msg := fmt.Sprintf("codecairn organize: 合并 %s → %s\n\n%s", loser.ID, survivor.ID, why)
 		add := append([]string{"add", "-A", "--"}, paths...)
@@ -481,6 +489,28 @@ func Merge(ws *core.Workspace, store *core.Store, loser, survivor *core.Entry, m
 	}
 	return res, nil
 }
+
+// survivorText 把正文里对旧 id 的引用改成保留的那篇；aliases 和“合并自 `旧 id`”这一行留着。
+func survivorText(p *Plan, loser, text string) string {
+	fm := len(text) - len(core.BodyOf(text))
+	var b strings.Builder
+	for _, l := range strings.SplitAfter(text[fm:], "\n") {
+		if strings.HasPrefix(l, "## 合并自 `"+loser+"`") {
+			b.WriteString(l)
+		} else {
+			b.WriteString(p.rewrite(l))
+		}
+	}
+	return text[:fm] + b.String()
+}
+
+// BusyError 是这次不能合并、过后可能就行的原因（文件有没提交的改动、有等确认的提议）：下次再试。
+type BusyError struct{ Msg string }
+
+func (e *BusyError) Error() string { return e.Msg }
+
+// Busy 建一个 BusyError。
+func Busy(msg string) error { return &BusyError{Msg: msg} }
 
 func dropFreshness(ws *core.Workspace, id string) {
 	path := ws.State("freshness.json")

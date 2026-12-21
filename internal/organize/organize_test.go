@@ -39,12 +39,12 @@ func (f *fake) ask(system, prompt string, _ map[string]any) (map[string]any, flo
 		f.calls = map[string]int{}
 	}
 	kind := "other"
-	switch system {
-	case overviewSys:
+	switch {
+	case strings.HasPrefix(system, overviewSys[:30]):
 		kind = "overview"
-	case summarySys:
+	case system == summarySys:
 		kind = "summary"
-	case judgeSys:
+	case system == judgeSys:
 		kind = "judge"
 	}
 	f.calls[kind]++
@@ -268,5 +268,86 @@ func TestObserveWritesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "packs/demo", OverviewName)); err == nil {
 		t.Fatal("观察档不写首页")
+	}
+}
+
+func TestSummaryKeepsTitleGistAndIntro(t *testing.T) {
+	long := "# 网关接入\n\n> **速览**：网关怎么接入。\n\n引言段：先看环境。\n\n## 环境\n\n入口 `https://t.example.com`。\n\n## 细节\n\n" + strings.Repeat("细节说明。", 80)
+	root, ws, store := gitKB(t, map[testkit.PackKey]string{{Pack: "demo", ID: "gw-h1"}: entry("大", "网关", "gw/**", long)})
+	f := &fake{answer: func(string, string) map[string]any {
+		return map[string]any{"lines": []any{"入口 `https://t.example.com`", "先看环境", "其余小节：环境、细节"}}
+	}}
+	p := filepath.Join(root, "packs/demo/references/gw-h1.md")
+	check := func(round string) string {
+		got := testkit.ReadFile(t, p)
+		for _, want := range []string{"# 网关接入", "> **速览**：网关怎么接入。", "引言段：先看环境。", "## 环境", "## 细节"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("%s：%q 不能丢：\n%s", round, want, got)
+			}
+		}
+		if strings.Count(got, SummaryHeading) != 1 {
+			t.Fatalf("%s：只能有一节当前结论：\n%s", round, got)
+		}
+		if h, g, c, i := strings.Index(got, "# 网关接入"), strings.Index(got, "**速览**"), strings.Index(got, SummaryHeading), strings.Index(got, "引言段"); !(h < g && g < c && c < i) {
+			t.Fatalf("%s：当前结论要在标题和速览后面：\n%s", round, got)
+		}
+		return got
+	}
+	if _, err := org(ws, store, f).Run(func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	first := check("第一次")
+	if StripSummary(core.BodyOf(first)) != long+"\n" {
+		t.Fatalf("去掉当前结论要还原原文：\n%q\n%q", StripSummary(core.BodyOf(first)), long+"\n")
+	}
+	if _, err := org(ws, store, f).Run(func(string) {}); err != nil || f.calls["summary"] != 1 {
+		t.Fatalf("没变不重写：%v", f.calls)
+	}
+	testkit.WriteFile(t, p, strings.Replace(first, "细节说明。", "新细节。", 1))
+	testkit.Sh(t, root, "git", "commit", "-qam", "edit")
+	if _, err := org(ws, store, f).Run(func(string) {}); err != nil || f.calls["summary"] != 2 {
+		t.Fatalf("正文变了要重写：%v", f.calls)
+	}
+	check("第二次")
+}
+
+func TestMergeIgnoresUnrelatedDirtyFilesAndRetriesWhenBusy(t *testing.T) {
+	root, ws, store := gitKB(t, map[testkit.PackKey]string{
+		{Pack: "demo", ID: "keep"}:  entry("留", "部署", "deploy/**", "正文一"),
+		{Pack: "demo", ID: "drop"}:  entry("并", "部署", "deploy/a.go", "正文二"),
+		{Pack: "demo", ID: "other"}: entry("别的", "别的", "z/**", "正文"),
+	})
+	testkit.WriteFile(t, filepath.Join(root, "log.md"), "# log\n")
+	testkit.Sh(t, root, "git", "add", "log.md")
+	testkit.Sh(t, root, "git", "commit", "-qm", "log")
+	f := &fake{answer: func(string, string) map[string]any { return map[string]any{"verdict": "duplicate", "survivor": "keep"} }}
+	keep := filepath.Join(root, "packs/demo/references/keep.md")
+	// 保留那篇有人没提交的改动：这次不合并，也不记成“没合并”
+	testkit.WriteFile(t, keep, testkit.ReadFile(t, keep)+"人改了一半\n")
+	sum, err := org(ws, store, f).Run(func(string) {})
+	if err != nil || sum.Merged != 0 {
+		t.Fatalf("要改的文件不干净时不合并：%+v %v", sum, err)
+	}
+	if st := LoadState(ws); st.Pairs["drop|keep"].Blocked != "" {
+		t.Fatalf("没提交的改动是暂时的，不能记成永久不合并：%+v", st.Pairs)
+	}
+	testkit.Sh(t, root, "git", "commit", "-qam", "人提交了")
+	// 别的条目和 log.md 有没提交的改动：照样合并，但不带进提交
+	other := filepath.Join(root, "packs/demo/references/other.md")
+	testkit.WriteFile(t, other, testkit.ReadFile(t, other)+"别人的草稿\n")
+	testkit.WriteFile(t, filepath.Join(root, "log.md"), "# log\n人写的\n")
+	sum, err = org(ws, store, f).Run(func(string) {})
+	if err != nil || sum.Merged != 1 {
+		t.Fatalf("和别的文件无关，要合并：%+v %v", sum, err)
+	}
+	if f.calls["judge"] != 1 {
+		t.Fatalf("判断过的对不用再判断：%v", f.calls)
+	}
+	files := testkit.Sh(t, root, "git", "show", "--name-only", "--format=", "HEAD")
+	if strings.Contains(files, "other.md") || strings.Contains(files, "log.md") {
+		t.Fatalf("别人没提交的文件不能带进合并提交：\n%s", files)
+	}
+	if !strings.Contains(testkit.Sh(t, root, "git", "status", "--porcelain"), "other.md") {
+		t.Fatal("别人的改动要留在工作区")
 	}
 }
