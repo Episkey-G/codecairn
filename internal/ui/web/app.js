@@ -154,7 +154,9 @@ function entries() {
   const typing = document.activeElement && document.activeElement.id === "eq";
   const L = filtered();
   top("知识", `· ${S.pack ? `<span class="fchip">${esc(S.pack)}<a data-pack-clear title="看全部分类">${ic("x")}</a></span> ` : ""}${L.length} 条`, seg("mode", [["list","列表"],["code","按代码"]], S.mode) + seg("f", [["all","全部"],["review","要处理"],["ok","正常"]], S.filter));
-  const d = L.find(e => e.id === S.sel.entries) || L[0];
+  // 分类首页：整理每天按业务领域写的“从哪看起”（packs/<包>/OVERVIEW.md）；没选条目时显示它
+  const ovw = S.pack && !S.q && S.mode !== "code" ? ((S.data.ov?.packs || []).find(p => p.name === S.pack) || {}).overview : "";
+  const d = L.find(e => e.id === S.sel.entries) || (ovw ? null : L[0]);
   const row = e => `<span class="dot ${dcls(e.fresh)}"></span><div><div class="tt">${esc(e.name || e.title)}</div><div class="mt"><span class="mono">${esc(e.id)}</span>${e.kind ? `<span>${esc(KIND[e.kind] || e.kind)}</span>` : ""}<span>${e.status === "draft" ? "草稿" : e.verified_at ? "核实于 " + esc(e.verified_at) : ""}</span></div></div>`;
   let left;
   if (S.mode === "code") {
@@ -170,10 +172,18 @@ function entries() {
     left = groups.map(g => `<div class="group"><span>${packs.size > 1 && !S.pack ? `<span style="color:var(--mute)">${esc(g.pack)} · </span>` : ""}${esc(g.label)}</span><span>${g.items.length}</span></div>${list(g.items, "entries", row)}`).join("") || `<div class="empty">没有条目</div>`;
   }
   const search = `<div class="esrch">${ic("search")}<input id="eq" type="search" placeholder="搜 id、短名、标题、旧名、触发词" value="${esc(S.q || "")}" autocomplete="off"></div>`;
-  V.innerHTML = `<div class="panes ${S.det ? "det" : ""}"><div class="lp">${search}${left}</div><div class="dp">${d ? entryDetail(d) : `<div class="empty">没有条目</div>`}</div></div>`;
+  if (ovw) left = `<div class="it ${d ? "" : "on"}" tabindex="0" data-sel="entries:"><span class="dot" style="background:var(--acc)"></span><div><div class="tt">从哪看起</div><div class="mt"><span>按业务领域分好的先看条目</span></div></div></div>` + left;
+  V.innerHTML = `<div class="panes ${S.det ? "det" : ""}"><div class="lp">${search}${left}</div><div class="dp">${d ? entryDetail(d) : ovw ? overviewDetail(ovw) : `<div class="empty">没有条目</div>`}</div></div>`;
   const eq = $("eq");
   if (typing) { eq.focus(); eq.setSelectionRange(eq.value.length, eq.value.length); }
   eq.oninput = () => { const pos = eq.selectionStart; S.q = eq.value; entries(); const n = $("eq"); n.focus(); n.setSelectionRange(pos, pos); };
+}
+function overviewDetail(src) {
+  // OVERVIEW.md 里的条目链接 [`id`](references/id.md) 换成 `id`，md() 会把认识的 id 变成可点的链接
+  const lines = String(src).replace(/\[`([^`]+)`\]\([^)]*\)/g, "`$1`").split("\n");
+  const title = (lines[0] || "").replace(/^#+\s*/, "");
+  const body = lines.slice(1).filter(l => !l.startsWith("每天自动整理")).join("\n");
+  return `<div class="dw"><button class="btn back" data-back style="margin-bottom:12px">${ic("back")}返回</button><h2>${esc(title)}</h2><p class="ro" style="margin:-6px 0 12px">每天自动整理：条目变了就重写；要改内容，改条目本身</p><article class="mdv">${md(body)}</article></div>`;
 }
 function entryDetail(d) {
   const all = S.data.es, tab = S.dtab;
@@ -278,7 +288,7 @@ function candDetail(c) {
 }
 
 // ---------- 体检 ----------
-const LK = {observe:["c-acc","等你判断"], "fb-incorrect":["c-bad","条目说错"], "fb-incomplete":["c-warn","条目不全"], "fb-wrong":["c-warn","用错条目"], "fb-missed":["c-warn","该用没用"], "fb-irrelevant":["","打开了用不上"], stale:["c-bad","需复核"], conflict:["c-bad","冲突"], "structure-error":["c-bad","结构错误"], gap:["c-warn","知识缺口"], recur:["c-warn","反复出现"], topic:["c-acc","新主题"], missed:["c-warn","路由漏了"], blocked:["c-acc","范围外命中"], overlap:["","可能重复或冲突"], unlinked:["","缺互链"], draft:["c-warn","草稿"], "no-triggers":["","缺触发词"], naming:["","命名"], structure:["","结构提醒"], unused:["","没用过"]};
+const LK = {observe:["c-acc","等你判断"], "fb-incorrect":["c-bad","条目说错"], "fb-incomplete":["c-warn","条目不全"], "fb-wrong":["c-warn","用错条目"], "fb-missed":["c-warn","该用没用"], "fb-irrelevant":["","打开了用不上"], stale:["c-bad","需复核"], conflict:["c-bad","冲突"], contradiction:["c-bad","条目矛盾"], "structure-error":["c-bad","结构错误"], gap:["c-warn","知识缺口"], recur:["c-warn","反复出现"], topic:["c-acc","新主题"], missed:["c-warn","路由漏了"], blocked:["c-acc","范围外命中"], overlap:["","可能重复或冲突"], unlinked:["","缺互链"], draft:["c-warn","草稿"], "no-triggers":["","缺触发词"], naming:["","命名"], structure:["","结构提醒"], unused:["","没用过"]};
 const LS = {done:["c-ok","AI 已处理"], auto:["c-acc","AI 处理中"], tip:["","可选建议"]};
 function lint() {
   const all = S.data.lint, open = all.filter(x => !x.state), order = Object.keys(LK);

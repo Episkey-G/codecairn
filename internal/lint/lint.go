@@ -272,14 +272,26 @@ func normSet(xs []string) map[string]bool {
 //   - 否则正文互相没提到：Agent 读到一条时找不到另一条（Kind unlinked）。
 //
 // 用 supersedes 声明过新旧关系的不算。
-func overlaps(entries []*core.Entry) []Finding {
+// Pair 是两条锚定同一处代码的条目：Shared 是重合的位置，Triggers 是两条共有的触发词（空表示只是正文互相没提到）。
+type Pair struct {
+	A, B     *core.Entry
+	Shared   string
+	Triggers []string
+}
+
+// Pairs 是体检里“可能重复或冲突”“缺互链”两类的条目对（organize 拿它们去判断是不是重复）。
+func Pairs(entries []*core.Entry) []Pair {
+	return overlapPairs(entries)
+}
+
+func overlapPairs(entries []*core.Entry) []Pair {
 	texts := make([]string, len(entries))
 	for i, e := range entries {
 		if b, err := os.ReadFile(e.Path); err == nil {
 			texts[i] = string(b)
 		}
 	}
-	var out []Finding
+	var out []Pair
 	for i, a := range entries {
 		for j := i + 1; j < len(entries); j++ {
 			b := entries[j]
@@ -299,13 +311,23 @@ func overlaps(entries []*core.Entry) []Finding {
 				}
 			}
 			sort.Strings(common)
-			pa, pb := a.Pack+"/"+a.ID, b.Pack+"/"+b.ID
-			switch {
-			case len(common) > 0:
-				out = append(out, Finding{Warn, pa, fmt.Sprintf("和 %s 锚定同一处代码（%s），触发词也重合（%s）：可能重复，或者两条说法不一致；合并，或在其中一条写明区别", pb, where, strings.Join(common, "、")), "overlap"})
-			case !mentions(texts[i], b) && !mentions(texts[j], a):
-				out = append(out, Finding{Warn, pa, fmt.Sprintf("和 %s 锚定同一处代码（%s），正文互相没提到：加一句链接，Agent 读到一条时能顺着找到另一条", pb, where), "unlinked"})
+			if len(common) == 0 && (mentions(texts[i], b) || mentions(texts[j], a)) {
+				continue
 			}
+			out = append(out, Pair{A: a, B: b, Shared: where, Triggers: common})
+		}
+	}
+	return out
+}
+
+func overlaps(entries []*core.Entry) []Finding {
+	var out []Finding
+	for _, p := range overlapPairs(entries) {
+		pa, pb := p.A.Pack+"/"+p.A.ID, p.B.Pack+"/"+p.B.ID
+		if len(p.Triggers) > 0 {
+			out = append(out, Finding{Warn, pa, fmt.Sprintf("和 %s 锚定同一处代码（%s），触发词也重合（%s）：可能重复，或者两条说法不一致；合并，或在其中一条写明区别", pb, p.Shared, strings.Join(p.Triggers, "、")), "overlap"})
+		} else {
+			out = append(out, Finding{Warn, pa, fmt.Sprintf("和 %s 锚定同一处代码（%s），正文互相没提到：加一句链接，Agent 读到一条时能顺着找到另一条", pb, p.Shared), "unlinked"})
 		}
 	}
 	return out
