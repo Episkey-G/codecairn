@@ -168,6 +168,20 @@ type Settings struct {
 		// 每次运行最多核对几条（新改的先核）
 		MaxItems int `yaml:"max_items"`
 	} `yaml:"memory"`
+	// Organize 是每天的整理（见 internal/organize）：包首页、大条目的当前结论、重复条目合并、条目间矛盾
+	Organize struct {
+		// Mode：off 不整理；observe 只判断、记结果，不写文件；auto（默认）写入并单独提交，git revert 撤回
+		Mode string `yaml:"mode"`
+		// 写首页和当前结论用的模型；空则用 distill.model
+		Model string `yaml:"model"`
+		// 判断两条是不是重复、有没有矛盾用的模型；空则用 distill.judge_model，再空用 model
+		JudgeModel string `yaml:"judge_model"`
+		// 每次最多判断几对疑似重复、最多合并几对
+		MaxPairs  int `yaml:"max_pairs"`
+		MaxMerges int `yaml:"max_merges"`
+		// 正文超过这么多字的条目在开头写当前结论；0 不写
+		SummaryChars int `yaml:"summary_chars"`
+	} `yaml:"organize"`
 	// 知识库的变更日志（进 git、只追加）：新建条目、核实结论都记一行，人能直接读、能 grep
 	LogFile string `yaml:"log_file"`
 	// Naming 是条目命名规范（见 naming.go 和 spec/ENTRY-FORMAT.md 的“命名”一节）
@@ -243,6 +257,7 @@ func DefaultSettings() Settings {
 	s.Audit.Auto, s.Audit.MaxEntries = true, 3
 	s.Memory.Mode, s.Memory.MaxItems = "observe", 10
 	s.Tune.Mode, s.Tune.MinSessions = "auto", 2
+	s.Organize.Mode, s.Organize.MaxPairs, s.Organize.MaxMerges, s.Organize.SummaryChars = "auto", 20, 3, 8000
 	s.Naming.MaxLen = 32
 	return s
 }

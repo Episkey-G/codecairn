@@ -12,6 +12,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/inbox"
+	"github.com/Episkey-G/codecairn/internal/organize"
 	"github.com/Episkey-G/codecairn/internal/triage"
 )
 
@@ -91,6 +92,9 @@ type Week struct {
 	CostUSD                        float64
 	NeedsYou, Conflicts, Proposals int
 	Unclaimed                      int
+	// Organized 是整理自动合并的重复条目；EntryConflicts 是条目之间还没解决的矛盾
+	Organized      int
+	EntryConflicts []organize.Conflict
 }
 
 // Summarize 汇总 since 以来自动做了什么（撤回过的不算），以及现在要人处理的。
@@ -155,6 +159,12 @@ func Summarize(ws *core.Workspace, since time.Time) Week {
 			w.Fixed++
 		}
 	})
+	for _, p := range organize.LoadState(ws).Pairs {
+		if t, err := time.Parse(time.RFC3339, p.Time); err == nil && !t.Before(since) && p.Merged != "" {
+			w.Organized++
+		}
+	}
+	w.EntryConflicts = organize.Conflicts(ws)
 	_, w.Conflicts, w.NeedsYou = inbox.Pending(ws)
 	if uc := core.LoadUserConfig(); !uc.AutoKB { // 自动认领开着时不再为没 remote 的本地仓库问人
 		w.Unclaimed = len(claim.Pending(uc))
@@ -181,7 +191,7 @@ func (w Week) Message() string {
 	for _, x := range []struct {
 		n int
 		s string
-	}{{w.Created, "新建条目 %d 条"}, {w.Drafted, "新建草稿 %d 条"}, {w.Promoted, "草稿转正 %d 条"}, {w.Merged, "并入 %d 条"}, {w.Corrected, "改正 %d 处"}, {w.Fixed, "按代码更新 %d 条"}, {w.Rechecked, "复核 %d 条仍成立"},
+	}{{w.Created, "新建条目 %d 条"}, {w.Drafted, "新建草稿 %d 条"}, {w.Promoted, "草稿转正 %d 条"}, {w.Merged, "并入 %d 条"}, {w.Organized, "合并重复条目 %d 对"}, {w.Corrected, "改正 %d 处"}, {w.Fixed, "按代码更新 %d 条"}, {w.Rechecked, "复核 %d 条仍成立"},
 		{w.Disputed, "标注有出入 %d 处"}, {w.Archived, "归档 %d 条"}, {w.Held, "搁置 %d 条没核实的"}} {
 		if x.n > 0 {
 			did = append(did, fmt.Sprintf(x.s, x.n))
@@ -201,6 +211,20 @@ func (w Week) Message() string {
 			s += fmt.Sprintf("（%d 条和条目矛盾）", w.Conflicts)
 		}
 		need = append(need, s)
+	}
+	if n := len(w.EntryConflicts); n > 0 {
+		s := fmt.Sprintf("%d 对条目说法矛盾（", n)
+		for i, c := range w.EntryConflicts {
+			if i == 3 {
+				s += "…"
+				break
+			}
+			if i > 0 {
+				s += "；"
+			}
+			s += c.A + " ↔ " + c.B
+		}
+		need = append(need, s+"，codecairn organize --conflicts）")
 	}
 	if w.Unclaimed > 0 {
 		need = append(need, fmt.Sprintf("%d 个仓库待认领（codecairn claim）", w.Unclaimed))

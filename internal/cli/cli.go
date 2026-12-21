@@ -56,6 +56,9 @@ const usage = `codecairn 命令行。
   check <id> [--no-fetch]            这条知识锚定的代码核实后有没有变：FRESH / TOUCHED / CHANGED / GONE / UNKNOWN
   check --all [--no-fetch] [--notify]
                                      检查全部条目（每个仓库只 fetch 一次），结果写到 state/last-check.txt 和 freshness.json
+  organize [--observe] [--conflicts]
+                                     整理（每天定时任务里也会跑，输入没变的不调模型）：包首页 OVERVIEW.md、长条目的当前结论、
+                                     锚定同一处代码的重复条目自动合并（旧 id 留作别名）、说法矛盾的记下来（--conflicts 列出）
   audit <id>… | --pack P | --all [--deep] [--all-names] [--days N]
                                      找条目写成时就漏掉的事实：核实点之前 N 天引入、关注代码里在用、条目没讲清的名字（跨仓库的排前面）；--deep 让模型读代码全文找会误导的说法
   stamp <id> --note "…"              Agent 复核完条目后核实：刷新到各仓库远端主分支的当前提交，结论记进 stamp-log
@@ -1051,6 +1054,9 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 
 	case "audit":
 		return auditCmd(rest, root, env)
+
+	case "organize":
+		return organizeCmd(rest, root, env)
 
 	case "decisions":
 		return decisionsCmd(rest, root, env)

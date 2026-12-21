@@ -1,12 +1,15 @@
 package ui
 
 import (
+	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/inbox"
+	"github.com/Episkey-G/codecairn/internal/organize"
 )
 
 // 首页是只读的分类总览：知识库里有哪些业务分类（知识包），每类有什么；以及 AI 最近自己做了什么。
@@ -29,6 +32,7 @@ type packView struct {
 	Repos    []string      `json:"repos"`
 	NewWeek  int           `json:"new_week"`  // 本周 AI 新建的条目
 	AutoMade string        `json:"auto_made"` // AI 新建这个包的时间（不是 AI 建的为空）
+	Overview string        `json:"overview"`  // 整理写的首页（OVERVIEW.md 正文，按业务领域分组的先看条目）
 }
 
 type activityView struct {
@@ -55,6 +59,9 @@ func packViews(ws *core.Workspace, store *core.Store, es []entryView, now time.T
 		pv := &packView{Name: p, Prefix: ws.PackNaming(p).Prefix, Subjects: []subjectView{}, Repos: []string{}}
 		if f, err := core.ReadFront(filepath.Join(ws.PacksDir(), p, "SKILL.md")); err == nil {
 			pv.Desc = core.PyStr(f.Meta.Get("description"))
+		}
+		if b, err := os.ReadFile(filepath.Join(ws.PacksDir(), p, organize.OverviewName)); err == nil {
+			pv.Overview = strings.TrimSpace(core.BodyOf(string(b)))
 		}
 		by[p] = pv
 	}

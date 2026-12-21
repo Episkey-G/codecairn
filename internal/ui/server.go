@@ -26,6 +26,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/lint"
+	"github.com/Episkey-G/codecairn/internal/organize"
 	"github.com/Episkey-G/codecairn/internal/report"
 )
 
@@ -483,6 +484,10 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 				out = append(out, mkFinding("conflict", it.Target, it.Claim, "候选和现有条目冲突，来自 "+c.File))
 			}
 		}
+	}
+	// 整理判断为说法矛盾、两条都还在的条目对：要人定哪个对
+	for _, c := range organize.Conflicts(ws) {
+		out = append(out, mkFinding("contradiction", c.A, title[c.A]+" ↔ "+c.B, "两条说法矛盾："+c.Note+"。改对的那条后，下次整理会重新判断"))
 	}
 	for i := range out {
 		if out[i].State == "" {
