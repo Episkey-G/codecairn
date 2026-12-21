@@ -351,3 +351,22 @@ func TestMergeIgnoresUnrelatedDirtyFilesAndRetriesWhenBusy(t *testing.T) {
 		t.Fatal("别人的改动要留在工作区")
 	}
 }
+
+func TestSummaryIgnoresDisputedSection(t *testing.T) {
+	body := "> **速览**：x。\n\n## 用法\n\n端口 `8080`。" + strings.Repeat("细节。", 120) + "\n\n## 有出入（待复核）\n\n- 另一说：端口 `9090`\n"
+	_, ws, store := gitKB(t, map[testkit.PackKey]string{{Pack: "demo", ID: "gw-d"}: entry("d", "x", "x/**", body)})
+	var seen string
+	f := &fake{answer: func(_, prompt string) map[string]any {
+		seen = prompt
+		return map[string]any{"lines": []any{"端口 `8080`", "b", "c"}}
+	}}
+	if _, err := org(ws, store, f).Run(func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(seen, "9090") {
+		t.Fatalf("有出入一节不送给模型：%s", seen)
+	}
+	if got := testkit.ReadFile(t, ws.PacksDir()+"/demo/references/gw-d.md"); !strings.Contains(got, "见“有出入”一节") || !strings.Contains(got, "另一说：端口 `9090`") {
+		t.Fatalf("要提一句有出入，原节保留：\n%s", got)
+	}
+}

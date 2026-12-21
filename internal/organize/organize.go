@@ -414,9 +414,13 @@ func (o *Organizer) summaries(entries []*core.Entry, st *State, sum *Summary, ou
 			sum.Notes = append(sum.Notes, e.ID+" 有没提交的改动，这次没写当前结论")
 			continue
 		}
-		raw, cost := o.Ask(summarySys, "条目 "+e.ID+" 正文：\n"+core.Head(bare, 60000), summarySchema)
+		settled, disputed := withoutDisputes(bare)
+		raw, cost := o.Ask(summarySys, "条目 "+e.ID+" 正文：\n"+core.Head(settled, 60000), summarySchema)
 		sum.Cost += cost
 		lines := keepGrounded(raw, bare)
+		if disputed && len(lines) > 0 {
+			lines = append(lines[:min(len(lines), 29)], "- 有些说法和别的来源有出入、还待复核，见“有出入”一节；那里的说法不算结论")
+		}
 		st.Summaries[e.ID] = h // 写不出来也记下：正文没变就不再试
 		if len(lines) < 3 {
 			continue
@@ -436,6 +440,22 @@ func (o *Organizer) summaries(entries []*core.Entry, st *State, sum *Summary, ou
 		c := o.commit("codecairn organize: "+e.ID+" 当前结论", withLog, e.Path)
 		out(fmt.Sprintf("organize：%s 当前结论 %s", e.ID, c))
 	}
+}
+
+// withoutDisputes 去掉标题带“有出入”的小节（分诊记下的、还没定的另一种说法），不让当前结论把它们写成定论。
+func withoutDisputes(body string) (string, bool) {
+	var out []string
+	skip, found := false, false
+	for _, l := range strings.Split(body, "\n") {
+		if strings.HasPrefix(l, "## ") || strings.HasPrefix(l, "# ") {
+			skip = strings.Contains(l, "有出入")
+			found = found || skip
+		}
+		if !skip {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n"), found
 }
 
 // keepGrounded 只留具体值都在正文里原样出现过的行，最多 30 行，统一成列表项。
