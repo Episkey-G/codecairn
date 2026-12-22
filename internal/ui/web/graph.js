@@ -55,7 +55,7 @@ function mount(box, data, opt) {
   function fit() {
     if (!N.length) return {k: 1, x: W / 2, y: H / 2};
     const xs = N.map(n => n.x), ys = N.map(n => n.y), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-    const px = opt.small ? 44 : 90, py = opt.small ? 26 : 60, w = W - (opt.padRight || 0), k = Math.max(.15, Math.min(opt.small ? 1.1 : 1.6, (w - px * 2) / Math.max(x1 - x0, 1), (H - py * 2) / Math.max(y1 - y0, 1)));
+    const px = opt.small ? 44 : 90, py = opt.small ? 26 : 60, w = W - (opt.padRight || 0), k = Math.max(!opt.small && W < 600 ? .5 : .15, Math.min(opt.small ? 1.1 : 1.6, (w - px * 2) / Math.max(x1 - x0, 1), (H - py * 2) / Math.max(y1 - y0, 1)));
     return {k, x: w / 2 - (x0 + x1) / 2 * k, y: H / 2 - (y0 + y1) / 2 * k};
   }
   function draw() {
@@ -79,17 +79,18 @@ function mount(box, data, opt) {
     // 名字按重要程度依次放，和已放的重叠就不画；放大后会露出更多
     cx.font = `${opt.small ? 11 : 12}px -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif`; cx.textAlign = "center"; cx.textBaseline = "top";
     // 节点本身也算占位，名字不压在别的节点上；小图里节点多时只写几个主要的
-    const used = N.map(n => [X(n) - n.r * z - 1, Y(n) - n.r * z - 1, X(n) + n.r * z + 1, Y(n) + n.r * z + 1]), few = opt.small && N.length > 16; let left = few ? 6 : 1e9;
+    const used = N.map(n => [X(n) - n.r * z - 1, Y(n) - n.r * z - 1, X(n) + n.r * z + 1, Y(n) + n.r * z + 1]), few = opt.small && N.length > 16, names = [], hits = (a, u) => a[0] < u[2] && a[2] > u[0] && a[1] < u[3] && a[3] > u[1]; let left = few ? 6 : 1e9;
     const rank = n => (n === hot ? 1e6 : 0) + (n.focus ? 1e5 : 0) + (hot && hot.near.has(n.id) ? 1e4 : 0) + n.deg;
     for (const n of [...N].sort((a, b) => rank(b) - rank(a))) {
       if (off(n) || (left <= 0 && n !== hot && !(hot && hot.near.has(n.id)))) continue;
       const s = lbl(n), w = cx.measureText(s).width, r = n.r * z, x0 = X(n), y0 = Y(n), mid = Math.max(w / 2 + 4, Math.min(W - w / 2 - 4, x0));
       if (x0 < 0 || x0 > W || y0 < 0 || y0 > H) continue;
       // 依次试节点的下、上、右、左
-      const spot = [[mid, y0 + r + 5], [mid, y0 - r - 18], [x0 + r + 7 + w / 2, y0 - 6], [x0 - r - 7 - w / 2, y0 - 6]].map(([x, y]) => [x - w / 2 - 3, y - 1, x + w / 2 + 3, y + 14]).find((b, i) => (n === hot && !i) || b[0] >= 0 && b[2] <= W && !used.some(u => b[0] < u[2] && b[2] > u[0] && b[1] < u[3] && b[3] > u[1]));
-      if (!spot) continue;
-      left--;
-      const b = spot, x = (b[0] + b[2]) / 2, y = b[1] + 1;
+      const spot = [[mid, y0 + r + 5], [mid, y0 - r - 18], [x0 + r + 7 + w / 2, y0 - 6], [x0 - r - 7 - w / 2, y0 - 6]].map(([x, y]) => [x - w / 2 - 3, y - 1, x + w / 2 + 3, y + 14]).find((b, i) => (n === hot && !i) || b[0] >= 0 && b[2] <= W && !used.some(u => hits(b, u)));
+      // 小图只写几个主要的，允许压到别的节点，不然连线最多的中心节点反而没有名字
+      const b = spot || (few && [mid - w / 2 - 3, y0 + r + 4, mid + w / 2 + 3, y0 + r + 19]); if (!b || (!spot && names.some(u => hits(b, u)))) continue;
+      left--; names.push(b);
+      const x = (b[0] + b[2]) / 2, y = b[1] + 1;
       used.push(b); cx.globalAlpha = 1; cx.fillStyle = n === hot || n.focus ? C.ink : C.ink2;
       cx.strokeStyle = C.bg; cx.lineWidth = 3; cx.lineJoin = "round"; cx.strokeText(s, x, y); cx.fillText(s, x, y);
     }
