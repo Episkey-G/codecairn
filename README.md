@@ -47,7 +47,7 @@
 An entry is a Markdown file with frontmatter. Its anchors say which repository, paths and even which single lines of code it is about, and `verified` records the `origin/main` commit it was checked against, per repository. One entry can span several repositories, which is how a request path through a set of microservices gets written down once.
 
 <p align="center">
-  <img src="docs/assets/ui-anchors.png" width="860" alt="An entry's anchors and freshness in codecairn ui">
+  <img src="docs/assets/ui-anchors.png" width="860" alt="An entry's sources in codecairn ui: anchored repo, verified commit and claims">
   <br><sub>An entry's claims, each pinned to a unique line of code, with the commit it was verified at.</sub>
 </p>
 
@@ -82,8 +82,8 @@ Every hint leaves a receipt: was the entry opened, did the problem come back. `c
 </p>
 
 <p align="center">
-  <img src="docs/assets/ui-entries.png" width="860" alt="codecairn ui: entries with freshness and gists">
-  <br><sub><code>codecairn ui</code>: a local page (no server, no database) to browse packs, freshness, history and usage.</sub>
+  <img src="docs/assets/ui-entries.png" width="860" alt="codecairn ui: file tree, note with properties, and a local graph with backlinks">
+  <br><sub><code>codecairn ui</code>: a local page (no server, no database) with a file tree, tabs, backlinks, outline and a graph of how entries relate.</sub>
 </p>
 
 ## Why codecairn?
