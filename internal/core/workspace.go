@@ -65,6 +65,9 @@ type Settings struct {
 		RerankModel    string `yaml:"rerank_model"`
 		EmbeddingModel string `yaml:"embedding_model"`
 		Jev            bool   `yaml:"jev"`
+		// LocateModel 不为空时，触发词没命中就在后台让这个模型（如 haiku）读全部条目找出相关的行，
+		// Agent 下一次调用工具时补进原文，代替关键词匹配（bm25）。条目全文和最近几轮对话会发给这个模型的服务商。默认空：不启用。
+		LocateModel string `yaml:"locate_model"`
 	} `yaml:"route"`
 	Distill struct {
 		// 只处理 cwd 含这些片段的会话；空表示全部捕获到的会话

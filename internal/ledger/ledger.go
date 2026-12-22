@@ -23,6 +23,9 @@ func UTC() string { return time.Now().UTC().Format("2006-01-02T15:04:05Z") }
 
 var unsafeID = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
+// SafeID 是能当文件名用的会话 id。
+func SafeID(sessionID string) string { return unsafeID.ReplaceAllString(sessionID, "") }
+
 // SeenFilter 返回还没提示过的 key，并把它们记为已提示。sessionID 为空时不去重。
 func SeenFilter(ws *core.Workspace, sessionID string, keys []string) []string {
 	if sessionID == "" {
