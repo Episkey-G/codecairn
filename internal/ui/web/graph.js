@@ -66,7 +66,7 @@ function mount(box, data, opt) {
     const X = n => n.x * v.k + v.x, Y = n => n.y * v.k + v.y, hot = hover && by[hover], off = n => (hot && n !== hot && !hot.near.has(n.id)) || (opt.hit && !opt.hit(n.id));
     for (const e of E) {
       const on = hot && (e.s === hot || e.t === hot);
-      cx.globalAlpha = on ? .95 : hot || (opt.hit && (off(e.s) || off(e.t))) ? .12 : e.weak ? .45 : .9; cx.strokeStyle = on ? C.acc : C.line2; cx.lineWidth = on ? 1.4 : 1;
+      cx.globalAlpha = on ? .95 : hot || (opt.hit && (off(e.s) || off(e.t))) ? .12 : e.weak ? .55 : .9; cx.strokeStyle = on ? C.acc : e.weak ? C.mute : C.line2; cx.lineWidth = on ? 1.4 : 1;
       cx.setLineDash(e.weak ? [3, 4] : []); cx.beginPath(); cx.moveTo(X(e.s), Y(e.s)); cx.lineTo(X(e.t), Y(e.t)); cx.stroke();
     }
     cx.setLineDash([]);
@@ -78,15 +78,18 @@ function mount(box, data, opt) {
     }
     // 名字按重要程度依次放，和已放的重叠就不画；放大后会露出更多
     cx.font = `${opt.small ? 11 : 12}px -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif`; cx.textAlign = "center"; cx.textBaseline = "top";
-    const used = [], rank = n => (n === hot ? 1e6 : 0) + (n.focus ? 1e5 : 0) + (hot && hot.near.has(n.id) ? 1e4 : 0) + n.deg;
+    // 节点本身也算占位，名字不压在别的节点上；小图里节点多时只写几个主要的
+    const used = N.map(n => [X(n) - n.r * z - 1, Y(n) - n.r * z - 1, X(n) + n.r * z + 1, Y(n) + n.r * z + 1]), few = opt.small && N.length > 16; let left = few ? 6 : 1e9;
+    const rank = n => (n === hot ? 1e6 : 0) + (n.focus ? 1e5 : 0) + (hot && hot.near.has(n.id) ? 1e4 : 0) + n.deg;
     for (const n of [...N].sort((a, b) => rank(b) - rank(a))) {
-      if (off(n)) continue;
-      const s = lbl(n), w = cx.measureText(s).width, x = Math.max(w / 2 + 4, Math.min(W - w / 2 - 4, X(n)));
-      if (X(n) < 0 || X(n) > W || Y(n) < 0 || Y(n) > H) continue;
-      // 先试节点下面，占了再试上面
-      const spot = [Y(n) + n.r * z + 5, Y(n) - n.r * z - 18].map(y => [x - w / 2 - 3, y - 1, x + w / 2 + 3, y + 14]).find((b, i) => (n === hot && !i) || !used.some(u => b[0] < u[2] && b[2] > u[0] && b[1] < u[3] && b[3] > u[1]));
+      if (off(n) || (left <= 0 && n !== hot && !(hot && hot.near.has(n.id)))) continue;
+      const s = lbl(n), w = cx.measureText(s).width, r = n.r * z, x0 = X(n), y0 = Y(n), mid = Math.max(w / 2 + 4, Math.min(W - w / 2 - 4, x0));
+      if (x0 < 0 || x0 > W || y0 < 0 || y0 > H) continue;
+      // 依次试节点的下、上、右、左
+      const spot = [[mid, y0 + r + 5], [mid, y0 - r - 18], [x0 + r + 7 + w / 2, y0 - 6], [x0 - r - 7 - w / 2, y0 - 6]].map(([x, y]) => [x - w / 2 - 3, y - 1, x + w / 2 + 3, y + 14]).find((b, i) => (n === hot && !i) || b[0] >= 0 && b[2] <= W && !used.some(u => b[0] < u[2] && b[2] > u[0] && b[1] < u[3] && b[3] > u[1]));
       if (!spot) continue;
-      const b = spot, y = b[1] + 1;
+      left--;
+      const b = spot, x = (b[0] + b[2]) / 2, y = b[1] + 1;
       used.push(b); cx.globalAlpha = 1; cx.fillStyle = n === hot || n.focus ? C.ink : C.ink2;
       cx.strokeStyle = C.bg; cx.lineWidth = 3; cx.lineJoin = "round"; cx.strokeText(s, x, y); cx.fillText(s, x, y);
     }
@@ -94,9 +97,9 @@ function mount(box, data, opt) {
   }
   const queue = () => { if (!raf) raf = requestAnimationFrame(draw); };
   const at = ev => { const b = cv.getBoundingClientRect(); return [ev.clientX - b.left, ev.clientY - b.top]; };
-  const pick = (x, y) => { let best = null, bd = 14; for (const n of N) { const d = Math.hypot(n.x * v.k + v.x - x, n.y * v.k + v.y - y) - n.r; if (d < bd) { bd = d; best = n; } } return best; };
+  const pick = (x, y) => { if (!v) return null; let best = null, bd = 14; for (const n of N) { const d = Math.hypot(n.x * v.k + v.x - x, n.y * v.k + v.y - y) - n.r; if (d < bd) { bd = d; best = n; } } return best; };
   const setV = nv => { v = nv; mem.view = nv; };
-  const zoom = (f, x = W / 2, y = H / 2) => { const k = Math.max(.15, Math.min(5, v.k * f)); setV({k, x: x - (x - v.x) * k / v.k, y: y - (y - v.y) * k / v.k}); queue(); };
+  const zoom = (f, x = W / 2, y = H / 2) => { if (!v) return; const k = Math.max(.15, Math.min(5, v.k * f)); setV({k, x: x - (x - v.x) * k / v.k, y: y - (y - v.y) * k / v.k}); queue(); };
   cv.addEventListener("pointerdown", ev => { const [x, y] = at(ev); cv.setPointerCapture(ev.pointerId); drag = {n: pick(x, y), x, y, vx: v.x, vy: v.y, moved: false}; if (drag.n) drag.n.fix = true; });
   cv.addEventListener("pointermove", ev => {
     const [x, y] = at(ev);
@@ -104,7 +107,7 @@ function mount(box, data, opt) {
     if (Math.hypot(x - drag.x, y - drag.y) > 4) drag.moved = true;
     if (!drag.moved) return;
     if (drag.n) { drag.n.x = (x - v.x) / v.k; drag.n.y = (y - v.y) / v.k; heat = still.matches ? 0 : .35; save(); }
-    else setV({k: v.k, x: drag.vx + x - drag.x, y: drag.vy + y - drag.y});
+    else if (v) setV({k: v.k, x: drag.vx + x - drag.x, y: drag.vy + y - drag.y});
     queue();
   });
   const up = ev => { if (!drag) return; const d = drag; drag = null; if (d.n) { d.n.fix = false; if (!d.moved && ev.type === "pointerup") opt.open(d.n.id, ev); } };

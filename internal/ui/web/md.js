@@ -7,7 +7,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 function inline(src, find) {
   const codes = [], html = [];
   const hold = h => `\u0001${html.push(h) - 1}\u0001`;
-  let s = esc(String(src).replace(/[\u0000\u0001]/g, "")).replace(/(`+)(.+?)\1/g, (_, t, c) => `\u0000${codes.push(c.trim()) - 1}\u0000`);
+  let s = esc(String(src).replace(/[\u0000\u0001]/g, "")).replace(/(`+)([\s\S]+?)\1/g, (_, t, c) => `\u0000${codes.push(c.trim().replace(/\s*\n\s*/g, " ")) - 1}\u0000`);
   const plain = t => t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
   const wl = (e, label) => hold(`<a class="wl" data-goto="${esc(e.id)}">${label}</a>`);
   s = s.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (m, id, t) => { const e = find(id.trim()); return e ? wl(e, plain(t || e.name || e.id)) : m; });
@@ -17,9 +17,18 @@ function inline(src, find) {
     return /^https?:\/\//.test(u) ? hold(`<a class="xl" href="${u}" target="_blank" rel="noreferrer noopener">${plain(t)}</a>`) : `${t}（${u}）`;
   });
   s = s.replace(/https?:\/\/[^\s<>\u0000\u0001（）()，。；、|]+/g, u => { const tail = (u.match(/(?:&(?:quot|#39|gt|lt);|[.,;:])+$/) || [""])[0]; u = u.slice(0, u.length - tail.length); return hold(`<a class="xl" href="${u}" target="_blank" rel="noreferrer noopener">${u}</a>`) + tail; });
-  s = s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/~~(.+?)~~/g, "<s>$1</s>").replace(/(^|[\s（(])\*([^*\s][^*]*)\*(?=$|[\s，。；：、）).,])/g, "$1<i>$2</i>");
-  s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => { const c = codes[+i], e = find(c); return e ? `<a class="wl" data-goto="${esc(e.id)}"><code>${c}</code></a>` : `<code>${c}</code>`; });
+  // 正文里直接写的条目 id（或 id.md）也能点
+  s = s.replace(/[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)+(?:\.md(?![A-Za-z0-9]))?/g, m => { const e = find(m.replace(/\.md$/, "")); return e ? wl(e, m) : m; });
+  s = s.replace(/\*\*([\s\S]+?)\*\*/g, "<b>$1</b>").replace(/~~(.+?)~~/g, "<s>$1</s>").replace(/(^|[\s（(])\*([^*\s][^*]*)\*(?=$|[\s，。；：、）).,])/g, "$1<i>$2</i>");
+  s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => { const c = codes[+i], e = find(c) || (c.endsWith(".md") ? find(c.split("/").pop().slice(0, -3)) : undefined); return e ? `<a class="wl" data-goto="${esc(e.id)}"><code>${c}</code></a>` : `<code>${c}</code>`; });
+  s = s.replace(/\n/g, "<br>");
   return s.replace(/\u0001(\d+)\u0001/g, (_, i) => html[+i]);
+}
+
+// 一段里的换行：写满一行才折的（按宽度折行的文本）接回去，中文之间不加空格；短行是有意分行，保留
+function joinLines(ls) {
+  const wide = s => [...s].reduce((n, c) => n + (c > "\u2e80" ? 2 : 1), 0), cjk = c => c > "\u2e80";
+  return ls.reduce((a, l) => { const last = a.slice(a.lastIndexOf("\n") + 1), open = (a.match(/`/g) || []).length % 2; return a + (open ? " " : wide(last) < 60 ? "\n" : cjk(a.slice(-1)) || cjk(l[0]) ? "" : " ") + l; });
 }
 
 // 表格一行拆成单元格：反引号里的 | 和 \| 不算分隔
@@ -42,7 +51,7 @@ function listHTML(items, find) {
     const ol = /\d/.test(items[i].mark); let h = ol ? "<ol>" : "<ul>";
     while (i < items.length && items[i].ind >= ind && (items[i].ind > ind || /\d/.test(items[i].mark) === ol)) {
       const it = items[i++], task = it.text.match(/^\[([ xX])\]\s+(.*)$/);
-      h += `<li${ol ? ` value="${parseInt(it.mark, 10)}"` : task ? ` class="task"` : ""}>${task ? `<input type="checkbox" disabled ${task[1] === " " ? "" : "checked"}>` : ""}${inline(task ? task[2] : it.text, find)}${it.more.map(m => `<p>${inline(m, find)}</p>`).join("")}`;
+      h += `<li${ol ? ` value="${parseInt(it.mark, 10)}"` : task ? ` class="task"` : ""}>${task ? `<input type="checkbox" disabled ${task[1] === " " ? "" : "checked"}>` : ""}${inline(joinLines([task ? task[2] : it.text, ...it.more]), find)}`;
       if (i < items.length && items[i].ind > it.ind) h += walk(items[i].ind);
       h += "</li>";
     }
@@ -97,7 +106,7 @@ function render(src, find = () => undefined, heads = []) {
     }
     const buf = [t]; i++;
     while (i < L.length && L[i].trim() && !LI.test(L[i]) && !/^\s*(#{1,6}\s|>|```|~~~|\|)/.test(L[i])) buf.push(L[i++].trim());
-    out.push(`<p>${buf.map(x => inline(x, find)).join("<br>")}</p>`);
+    out.push(`<p>${inline(joinLines(buf), find)}</p>`);
   }
   return {html: out.join(""), heads};
 }

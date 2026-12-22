@@ -16,13 +16,18 @@ const nameOf = e => e.name || e.title;
 // 旧 id（改名前、日志里记的）解析到现在的条目
 const findEntry = id => (S.data.es || []).find(e => e.id === id) || (S.data.es || []).find(e => (e.aliases || []).includes(id));
 const HIST = {}; // 条目 id（或 "*" 全库）→ 修改记录
-async function loadHist(key) {
-  if (HIST[key]?.loading) return;
-  HIST[key] = {loading: true};
-  try { const r = await api("history" + (key === "*" ? "?n=300" : "?id=" + encodeURIComponent(key))); HIST[key] = r; }
-  catch (e) { HIST[key] = {error: e.message, commits: []}; }
-  render();
+const loadHist = key => refetch(HIST, key, "history" + (key === "*" ? "?n=300" : "?id=" + encodeURIComponent(key)), {commits: []});
+// 单独拉的数据：文件变了先标 stale，旧的照常显示，等新的到了再换，页面不会清空、不跳回顶部
+async function refetch(box, key, path, empty = {}) {
+  const old = box[key]; if (old && (old.loading || !old.stale || old.busy)) return;
+  const cur = box[key] = old ? Object.assign(old, {busy: true, stale: false}) : {loading: true};
+  let r; try { r = await api(path); } catch (e) { r = {...empty, error: e.message}; }
+  if (box[key] !== cur) return; // 中途换了知识库
+  if (cur.stale) r.stale = true; // 拉的时候文件又变了
+  box[key] = r; render();
 }
+const staleAll = box => { for (const k in box) box[k].stale = true; };
+const clearAll = (...boxes) => boxes.forEach(b => { for (const k in b) delete b[k]; });
 const S = {view:"overview", arg:"", ws:"", data:{}, sel:{entries:"", inbox:""}, det:false, filter:"all", pack:"", mode:"subject", dtab:"body", rpt:"link", sort:"", gweak:"1", tabs:[{h:"overview"}], cur:0, obs:"eff", rf:"all", ri:-1, ud:"30", uf:"used", pf:"all", pe:"", lf:"open", ef:"all", sx:""};
 const store = {get(k, d) { try { return JSON.parse(localStorage.getItem("cc." + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem("cc." + k, JSON.stringify(v)); } catch { /* 隐私模式 */ } }};
 try { S.ws = localStorage.getItem("cc.ws") || ""; } catch (e) {}
@@ -48,7 +53,7 @@ async function api(path) {
 async function load() {
   const [wsl, ov, es, ib, obs, lint, ses, models] = await Promise.all([api("workspaces"), api("overview"), api("entries"), api("inbox"), api("obs"), api("lint"), api("session"), api("models")]);
   Object.assign(S.data, {wsl, ov, es, ib, obs, lint, models});
-  for (const k in USE) delete USE[k];
+  staleAll(USE);
   S.rw = ses.writable && !!TOKEN;
   S.data.items = ib.cards.flatMap(c => c.items.map((it, i) => ({...it, id: `${c.file}#${i}`, file: c.file, source: c.source, created: c.created})));
   if (!S.data.items.find(i => i.id === S.sel.inbox)) S.sel.inbox = S.data.items[0]?.id || "";
@@ -93,7 +98,7 @@ function buildLinks() {
   });
   Object.values(dirs).forEach(s => s.forEach(a => s.forEach(b => { if (a !== b && !LINK.out[a].has(b) && !LINK.in[a].has(b)) LINK.code[a].add(b); })));
 }
-const stripMd = s => s.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[`*]|^\s*(#+|>|[-+]|\d+\.)\s+/g, "").trim();
+const stripMd = s => s.replace(/^\s*\|\s*|\s*\|\s*$/g, "").replace(/\s*\|\s*/g, "，").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[`*]|^\s*(#+|>|[-+]|\d+\.)\s+/g, "").trim();
 // 正文里提到 words 之一的那一行，截到附近
 function snippet(e, words) {
   const low = words.filter(Boolean).map(w => w.toLowerCase());
@@ -199,6 +204,9 @@ function tree() {
       box.innerHTML = packs.map(p => {
         const pe = L.filter(e => e.pack === p), subs = []; if (reveal && active.pack === p) open["p:" + p] = true;
         pe.forEach(e => { const k = e.subject_key || ""; let g = subs.find(x => x.k === k); if (!g) subs.push(g = {k, label: e.subject || k, items: []}); g.items.push(e); });
+        // 只有一条的主题不单独套一层
+        const lone = subs.filter(g => g.k && g.items.length === 1).flatMap(g => g.items); subs.splice(0, subs.length, ...subs.filter(g => !g.k || g.items.length > 1));
+        if (lone.length) { const g = subs.find(x => !x.k); g ? g.items.push(...lone) : subs.push({k: "", label: "", items: lone}); }
         return fold("p:" + p, esc(p), pe.length, () => `${all ? "" : `<a class="tn idx" href="#pack/${encodeURIComponent(p)}" data-pack="${esc(p)}">${ic("list")}分类首页</a>`}` + subs.sort((a, b) => !a.k - !b.k || b.items.length - a.items.length).map(g => {
           if (!g.k) return g.items.map(tnode).join("");
           const k = `s:${p}:${g.k}`; if (reveal && g.items.includes(active)) open[k] = true;
@@ -249,7 +257,7 @@ function activityList(acts, max) {
   return G.map(g => {
     const a0 = g.xs[0], w = when(a0.time), d = w.replace(/ ?\d\d:\d\d$/, ""), e = findEntry(g.t), pack = a0.source === "organize" && a0.action === "overview";
     const head = d !== day ? `<div class="aday">${esc(day = d)}</div>` : "";
-    return `${head}<div class="ag"><div class="agh"><a ${pack ? `data-pack="${esc(g.t)}"` : `data-acto="${esc(g.t)}|${esc(a0.commit || "")}"`} tabindex="0">${esc(e ? nameOf(e) : g.t)}</a><time>${esc(w.slice(d.length).trim())}</time></div>${g.xs.map(a => `<div class="ai ${a.undone ? "undone" : ""}" ${pack ? "" : `data-acto="${esc(a.target)}|${esc(a.commit || "")}"`}><span class="al ${a.action === "dispute" || a.action === "contradiction" ? "w" : ""}">${esc(a.label)}</span>${esc(a.text || a.reason)}${a.undone ? "（已撤回）" : a.undo ? `<button data-copy="${esc(a.undo)}" title="复制撤回命令：${esc(a.undo)}" aria-label="复制撤回命令">${ic("undo")}</button>` : ""}</div>`).join("")}</div>`;
+    return `${head}<div class="ag"><div class="agh"><a ${pack ? `data-pack="${esc(g.t)}"` : `data-acto="${esc(g.t)}|${esc(a0.commit || "")}"`} tabindex="0">${esc(e ? nameOf(e) : g.t)}</a><time>${esc(w.slice(d.length).trim())}</time></div>${g.xs.map(a => `<div class="ai ${a.undone ? "undone" : ""}" ${pack ? "" : `data-acto="${esc(a.target)}|${esc(a.commit || "")}"`}><span class="al ${a.action === "dispute" || a.action === "contradiction" ? "w" : ""}">${esc(a.label)}</span>${esc((a.text || a.reason).replace(/`/g, ""))}${a.undone ? "（已撤回）" : a.undo ? `<button data-copy="${esc(a.undo)}" title="复制撤回命令：${esc(a.undo)}" aria-label="复制撤回命令">${ic("undo")}</button>` : ""}</div>`).join("")}</div>`;
   }).join("") || `<div class="tempty">还没有自动动作</div>`;
 }
 function overview() {
@@ -394,7 +402,8 @@ function commitCard(c, ctx) {
 }
 function histView(id) {
   const h = HIST[id];
-  if (!h) { loadHist(id); return `<div class="empty" style="height:auto;padding:28px">读修改记录…</div>`; }
+  if (!h || h.stale) loadHist(id);
+  if (!h) { return `<div class="empty" style="height:auto;padding:28px">读修改记录…</div>`; }
   if (h.loading) return `<div class="empty" style="height:auto;padding:28px">读修改记录…</div>`;
   if (h.git === false) return `<p class="ro">知识库不是 git 仓库，没有修改记录。建议 git init，codecairn 的每次自动写入都会单独提交。</p>`;
   if (!h.commits.length) return `<p class="ro">${h.error ? esc(h.error) : "这条还没有提交过的修改。"}</p>`;
@@ -406,12 +415,15 @@ function changes() {
   const h = HIST["*"];
   const fw = S.cw || "all";
   top("修改记录", "知识库里每一次改动", seg("cw", [["all","全部"],["ai","AI"],["human","人工"]], fw));
-  if (!h || h.loading) { if (!h) loadHist("*"); V.innerHTML = `<div class="empty">读修改记录…</div>`; return; }
+  if (!h || h.stale) loadHist("*");
+  if (!h || h.loading) { V.innerHTML = `<div class="empty">读修改记录…</div>`; return; }
   if (h.git === false) { V.innerHTML = `<div class="empty">知识库不是 git 仓库，没有修改记录</div>`; return; }
-  const L = h.commits.map(c => ({...c, files: c.files.filter(f => !S.pack || f.pack === S.pack)}))
+  const all = h.commits.map(c => ({...c, files: c.files.filter(f => !S.pack || f.pack === S.pack)}))
     .filter(c => c.files.length && (fw === "all" || (fw === "human" ? c.kind === "human" : c.kind !== "human")));
+  // 一次只画一部分；从别处跳到某次改动时至少画到那一条
+  const at = S.hl ? all.findIndex(c => c.sha.startsWith(S.hl) || S.hl.startsWith(c.short)) : -1, max = Math.max(+S.cn || 40, at + 1), L = all.slice(0, max);
   const days = []; L.forEach(c => { const d = when(c.time).replace(/ \d\d:\d\d$/, ""); let g = days.find(x => x.d === d); if (!g) days.push(g = {d, cs: []}); g.cs.push(c); });
-  V.innerHTML = `<div class="ov nar"><div class="ftr">${packSeg()}</div>${days.map(g => `<div class="day"><h4>${esc(g.d)}<span class="cnt">${g.cs.length}</span></h4><div class="cms">${g.cs.map(c => commitCard(c, "*")).join("")}</div></div>`).join("") || `<div class="empty" style="height:auto;padding:40px">没有修改记录</div>`}</div>`;
+  V.innerHTML = `<div class="ov nar"><div class="ftr">${packSeg()}</div>${days.map(g => `<div class="day"><h4>${esc(g.d)}<span class="cnt">${g.cs.length}</span></h4><div class="cms">${g.cs.map(c => commitCard(c, "*")).join("")}</div></div>`).join("") || `<div class="empty" style="height:auto;padding:40px">没有修改记录</div>`}${all.length > max ? `<button class="btn more" data-cn="${max + 40}">再显示 ${Math.min(40, all.length - max)} 次（还有 ${all.length - max} 次）</button>` : ""}</div>`;
   if (S.hl) V.querySelector(".cm.hl")?.scrollIntoView({block: "center"});
 }
 
@@ -458,15 +470,10 @@ function obs() {
 }
 // 知识使用、问题：按时间窗口（7 / 30 / 90 天）单独拉，切过去才拉
 const USE = {};
-async function loadUse(d) {
-  if (USE[d]) return;
-  USE[d] = {loading: true};
-  try { USE[d] = await api("usage?days=" + d); } catch (e) { USE[d] = {error: e.message}; }
-  if (S.view === "obs") render();
-}
+const loadUse = d => refetch(USE, d, "usage?days=" + d);
 function useData() {
   const u = USE[S.ud];
-  if (!u) loadUse(S.ud);
+  if (!u || u.stale) loadUse(S.ud);
   if (!u || u.loading) { V.innerHTML = `<div class="empty">正在统计…</div>`; return null; }
   if (u.error) { V.innerHTML = `<div class="empty">统计失败：${esc(u.error)}</div>`; return null; }
   return u;
@@ -604,7 +611,7 @@ function obsEff() {
     return `<tr><td>${esc(q.id)}</td><td style="max-width:420px">${esc(q.q.length > 60 ? q.q.slice(0, 60) + "…" : q.q)} ${q.hint_kind === "hit" ? `<span class="chip c-acc">命中条目</span>` : q.hint_kind === "catalog" ? `<span class="chip">只给目录</span>` : `<span class="chip">没提示</span>`}</td><td class="num">${q.nokb.n ? Math.round(q.nokb.tools) : "—"} → ${q.kb.n ? Math.round(q.kb.tools) : "—"}</td><td class="num">${q.nokb.n ? fS(q.nokb.secs) : "—"} → ${q.kb.n ? fS(q.kb.secs) : "—"}</td><td class="num">${q.nokb.n ? fK(q.nokb[metric]) : "—"} → ${q.kb.n ? fK(q.kb[metric]) : "—"}</td>${sc ? `<td class="num">${q.nokb.n ? Math.round(q.nokb.score * 100) + "%" : "—"} → ${q.kb.n ? Math.round(q.kb.score * 100) + "%" : "—"}${dd != null && Math.abs(dd) >= 0.5 ? ` <span style="color:var(${dd > 0 ? "--ok" : "--warn"})">${dd > 0 ? "+" : "−"}${Math.abs(Math.round(dd * 100))}</span>` : ""}</td>` : ""}</tr>`; }).join("");
   const errs = (u.runs || []).filter(r => r.error).length;
   V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${esc(h1)}</h1><p>${u.questions} 道题 × 每组 ${u.reps} 次 · ${esc(u.model)} · ${esc(when(u.time))} · ${u.shared_steer ? "两组相同引导" : "未记录共用引导"}${u.embedding_model ? " · "+esc(u.embedding_model) : ""}${u.jev_enabled ? " · Jev 已启用" : ""}</p><p>${paired.length} 道可配对 · ${more} 道增加 token · ${regressions} 道得分下降${p95}${errs ? " · "+errs+" 次失败" : ""}</p><p>${total ? "总 token 含缓存读取。下方各项按题配对取平均。" : "此结果未记录缓存读取，只能比较非缓存读 token。"}</p></div></div>
-  <div class="kpis">${["tools", "code", "secs", "tokens", "total_tokens", "cost", "score"].map(card).join("")}</div>
+  <div class="kpis tagged">${["tools", "code", "secs", "tokens", "total_tokens", "cost", "score"].map(card).join("")}</div>
   <div class="card" style="margin-top:20px;overflow-x:auto"><h3>两组中位数</h3><table class="log wide"><thead><tr><th></th><th class="num">工具调用</th><th class="num">读代码</th><th class="num">耗时</th><th class="num">${tokenLabel}</th><th class="num">费用</th>${sc ? `<th class="num">答对要点（平均）</th><th class="num">要点全中</th><th class="num">和要点矛盾</th>` : ""}<th class="num">总费用</th></tr></thead><tbody>${[["无知识库", N], ["<b>有知识库</b>", K]].map(([n, a]) => `<tr><td>${n}</td><td class="num">${Math.round(a.tools)}</td><td class="num">${Math.round(a.code)}</td><td class="num">${fS(a.secs)}</td><td class="num">${fK(a[metric])}</td><td class="num">$${a.cost.toFixed(4)}</td>${sc ? `<td class="num">${Math.round(a.score * 100)}%</td><td class="num">${a.full}</td><td class="num">${a.contra}</td>` : ""}<td class="num">$${a.total_cost.toFixed(2)}</td></tr>`).join("")}</tbody></table></div>
   <div class="card" style="margin-top:20px;overflow-x:auto"><h3>逐题</h3><table class="log wide"><thead><tr><th></th><th>提问</th><th class="num">工具调用</th><th class="num">耗时</th><th class="num">${tokenLabel}</th>${sc ? `<th class="num">答对要点</th>` : ""}</tr></thead><tbody>${pq}</tbody></table></div>
   </div>`;
@@ -801,7 +808,7 @@ document.addEventListener("click", ev => {
   const t = ev.target, fresh = ev.metaKey || ev.ctrlKey;
   const cp = t.closest("[data-copy]"); if (cp) { ev.preventDefault(); navigator.clipboard?.writeText(cp.dataset.copy).then(() => toast("已复制：" + cp.dataset.copy), () => toast(cp.dataset.copy)); return; }
   if (t.closest("#wsBtn")) { $("wsMenu").hidden = !$("wsMenu").hidden; return; }
-  const w = t.closest("[data-ws]"); if (w) { S.ws = w.dataset.ws; try { localStorage.setItem("cc.ws", S.ws); } catch (e) {} $("wsMenu").hidden = true; S.sel = {entries: "", inbox: ""}; S.pack = ""; S.q = $("tq").value = ""; for (const k in HIST) delete HIST[k]; restoreTabs(); S.open = store.get("open." + S.ws, {}); history.replaceState(null, "", "#" + S.tabs[S.cur].h); reconnect(); load().catch(showErr); return; }
+  const w = t.closest("[data-ws]"); if (w) { S.ws = w.dataset.ws; try { localStorage.setItem("cc.ws", S.ws); } catch (e) {} $("wsMenu").hidden = true; S.sel = {entries: "", inbox: ""}; S.pack = ""; S.q = $("tq").value = ""; clearAll(HIST, USE, EFF, AB); restoreTabs(); S.open = store.get("open." + S.ws, {}); history.replaceState(null, "", "#" + S.tabs[S.cur].h); reconnect(); load().catch(showErr); return; }
   if (!$("wsMenu").hidden) $("wsMenu").hidden = true;
   const tx = t.closest("[data-tabx]"); if (tx) { closeTab(+tx.dataset.tabx); return; }
   const tb = t.closest("[data-tab]"); if (tb) { go(S.tabs[+tb.dataset.tab].h); return; }
@@ -828,7 +835,7 @@ document.addEventListener("click", ev => {
   const up = t.closest("[data-uprob]"); if (up) { S.pe = up.dataset.uprob; S.pf = "all"; S.obs = "prob"; go("obs"); render(); V.querySelector(".ftr")?.scrollIntoView({block: "start"}); return; }
   const pf2 = t.closest("[data-pf2]"); if (pf2) { S.pack = pf2.dataset.pf2; render(); return; }
   const rt2 = t.closest("[data-rpt]"); if (rt2) { S.rpt = rt2.dataset.rpt; store.set("rpt", S.rpt); render(); RP.scrollTop = 0; return; }
-  for (const k of ["dtab", "sort", "tf", "obs", "rf", "cw", "ud", "uf", "pf", "pe", "lf", "ef", "sx"]) { const b = t.closest(`[data-${k}]`); if (b) { S[k] = b.dataset[k]; if (k === "rf") S.ri = -1; render(); return; } }
+  for (const k of ["dtab", "sort", "tf", "obs", "rf", "cw", "ud", "uf", "pf", "pe", "lf", "ef", "sx", "cn"]) { const b = t.closest(`[data-${k}]`); if (b) { S[k] = b.dataset[k]; if (k === "rf") S.ri = -1; render(); return; } }
   const sr = t.closest("[data-srow]"); if (sr && !t.closest("a")) { S.sx = S.sx === sr.dataset.srow ? "" : sr.dataset.srow; render(); return; }
   const ri = t.closest("[data-ri]"); if (ri) { S.ri = S.ri === +ri.dataset.ri ? -1 : +ri.dataset.ri; render(); return; }
   const pv = t.closest("[data-prov]"); if (pv) { S.prov = pv.dataset.prov; render(); return; }
@@ -938,7 +945,7 @@ function reconnect() {
   es?.close();
   es = new EventSource("/api/events" + (S.ws ? "?ws=" + encodeURIComponent(S.ws) : ""));
   es.addEventListener("ready", () => { $("syncText").textContent = "已同步"; $("pulse").style.background = ""; });
-  es.addEventListener("change", () => { for (const k in HIST) delete HIST[k]; load().catch(showErr); $("syncText").textContent = new Date().toTimeString().slice(0, 5) + " 更新"; });
+  es.addEventListener("change", () => { staleAll(HIST); load().catch(showErr); $("syncText").textContent = new Date().toTimeString().slice(0, 5) + " 更新"; });
   es.onerror = () => { $("syncText").textContent = "连接断了：codecairn ui 还在运行吗？"; $("pulse").style.background = "var(--warn)"; };
 }
 function showErr(e) { V.innerHTML = `<div class="empty">读不了知识库：${esc(e.message)}</div>`; }
