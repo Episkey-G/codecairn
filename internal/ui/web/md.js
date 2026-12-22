@@ -25,10 +25,10 @@ function inline(src, find) {
   return s.replace(/\u0001(\d+)\u0001/g, (_, i) => html[+i]);
 }
 
-// 一段里的换行：写满一行才折的（按宽度折行的文本）接回去，中文之间不加空格；短行是有意分行，保留
+// 一段里的换行：写满一行、又没说完一句的（按宽度折行的文本）接回去，中文之间不加空格；短行和句末的换行是有意分行，保留
 function joinLines(ls) {
   const wide = s => [...s].reduce((n, c) => n + (c > "\u2e80" ? 2 : 1), 0), cjk = c => c > "\u2e80";
-  return ls.reduce((a, l) => { const last = a.slice(a.lastIndexOf("\n") + 1), open = (a.match(/`/g) || []).length % 2; return a + (open ? " " : wide(last) < 60 ? "\n" : cjk(a.slice(-1)) || cjk(l[0]) ? "" : " ") + l; });
+  return ls.reduce((a, l) => { const last = a.slice(a.lastIndexOf("\n") + 1), open = (a.match(/`/g) || []).length % 2; return a + (open ? " " : wide(last) < 60 || /[。！？；：.!?;:][”’」』）)*`]*$/.test(last) ? "\n" : cjk(a.slice(-1)) || cjk(l[0]) ? "" : " ") + l; });
 }
 
 // 表格一行拆成单元格：反引号里的 | 和 \| 不算分隔
@@ -99,7 +99,8 @@ function render(src, find = () => undefined, heads = []) {
           if (j < L.length && LI.test(L[j])) { i = j; continue; }
           break;
         }
-        if (/^\s{2,}\S/.test(L[i]) && !/^\s*(```|~~~|\||>)/.test(L[i])) { items[items.length - 1].more.push(L[i++].trim()); continue; }
+        // 紧跟着的普通行算这一项的续行，没缩进也算（和标准 Markdown 一致）
+        if (!/^\s*(```|~~~|\||>|#{1,6}\s|([-*_])(\s*\2){2,}\s*$)/.test(L[i])) { items[items.length - 1].more.push(L[i++].trim()); continue; }
         break;
       }
       out.push(listHTML(items, find)); continue;

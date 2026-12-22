@@ -94,7 +94,7 @@ h4 .cnt{margin-left:0}
 .ub i{position:absolute;inset:0 auto 0 0;border-radius:4px;background:color-mix(in srgb,var(--acc) 30%,transparent)}
 .ub i+i{background:var(--acc)}
 .urow em{font-style:normal;text-align:right;color:var(--ink2);font-variant-numeric:tabular-nums;font-size:13px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:22px}.kpis.tagged{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:22px}.kpis.tagged{grid-template-columns:repeat(auto-fit,minmax(165px,1fr))}.kpis.tagged .kpi{padding:14px 13px}.kpis.tagged .chip{padding:1px 5px}.job .m,.job b,.log td,.hello h1,.hello p,.ro,.ro code{overflow-wrap:anywhere}.ro code{white-space:normal}
 .kpi{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:14px 16px}
 .kpi .lb{color:var(--ink2);font-size:12.5px;display:flex;justify-content:space-between;align-items:center;gap:6px;white-space:nowrap}
 .kpi .v{font-size:24px;font-weight:600;letter-spacing:-.02em;margin:6px 0 2px;font-variant-numeric:tabular-nums;white-space:nowrap}
