@@ -1027,12 +1027,12 @@ func keepCurrent(f string, hashes []string, limit int) []string {
 	return out
 }
 
-// MonthSpent 是 now 所在自然月（本地时间）里 distill-log 记下的沉淀花费。
+// MonthSpent 是 now 所在自然月（本地时间）里 distill-log 等日志里记下的花费。
 func MonthSpent(ws *core.Workspace, now time.Time) float64 {
 	month := now.Local().Format("2006-01")
 	sum := 0.0
-	// 沉淀和自动分诊（triage-log.jsonl）共用每月额度
-	for _, name := range []string{"distill-log.jsonl", "triage-log.jsonl"} {
+	// 沉淀、自动分诊（triage-log.jsonl）和自动复核（reverify-log.jsonl）共用每月额度
+	for _, name := range []string{"distill-log.jsonl", "triage-log.jsonl", "reverify-log.jsonl"} {
 		f, err := os.Open(ws.State(name))
 		if err != nil {
 			continue

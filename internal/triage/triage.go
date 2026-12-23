@@ -190,6 +190,7 @@ type Triager struct {
 	WS     *core.Workspace
 	Store  *core.Store
 	Ask    Asker
+	Ask2   Asker // 复核第二遍用的更强的模型；nil 不看第二遍
 	Now    func() time.Time
 	DryRun bool
 	// Observe 是观察档（见 internal/decide）：照常判断但不写知识库（隐含 DryRun），
@@ -203,19 +204,28 @@ type Triager struct {
 func New(ws *core.Workspace, store *core.Store, ask Asker) *Triager {
 	t := &Triager{WS: ws, Store: store, Ask: ask, Now: time.Now, snaps: map[string]string{}}
 	if t.Ask == nil {
-		t.Ask = t.askClaude
+		t.Ask = t.askClaude(ws.Settings.Triage.Model, ws.Settings.Triage.BudgetPerCall)
+		if m := ws.Settings.Reverify.SecondModel; m != "" {
+			t.Ask2 = t.askClaude(m, secondBudget)
+		}
 	}
 	return t
 }
 
-func (t *Triager) askClaude(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
-	cfg := t.WS.Settings.Triage
+// askClaude 返回用指定模型调 claude -p 的 Asker，budget 是单次调用上限（美元）。
+func (t *Triager) askClaude(model, budget string) Asker {
+	return func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
+		return runClaude(t.WS.Root, model, budget, system, prompt, schema, repos)
+	}
+}
+
+func runClaude(root, model, budget, system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
 	sch, _ := json.Marshal(schema)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
-	args := []string{"-p", "--model", cfg.Model, "--system-prompt", system, "--no-session-persistence", "--setting-sources", "",
-		"--json-schema", string(sch), "--output-format", "json", "--max-budget-usd", cfg.BudgetPerCall}
-	dir := t.WS.Root
+	args := []string{"-p", "--model", model, "--system-prompt", system, "--no-session-persistence", "--setting-sources", "",
+		"--json-schema", string(sch), "--output-format", "json", "--max-budget-usd", budget}
+	dir := root
 	if len(repos) > 0 {
 		args = append(args, "--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob")
 		for _, r := range repos {
@@ -380,13 +390,14 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 	return sum, nil
 }
 
-// overBudget 是否到了 distill.monthly_budget_usd（沉淀和分诊共用；on_budget_exceeded: warn 时不拦）。
+// overBudget 是否到了 distill.monthly_budget_usd（沉淀、分诊和复核共用；on_budget_exceeded: warn 时不拦）。
 func (t *Triager) overBudget(now time.Time, thisRun float64) bool {
+	return t.overMonth(distill.MonthSpent(t.WS, now) + thisRun)
+}
+
+func (t *Triager) overMonth(spent float64) bool {
 	d := t.WS.Settings.Distill
-	if d.MonthlyBudgetUSD <= 0 || d.OnBudgetExceeded == "warn" {
-		return false
-	}
-	return distill.MonthSpent(t.WS, now)+thisRun >= d.MonthlyBudgetUSD
+	return d.MonthlyBudgetUSD > 0 && d.OnBudgetExceeded != "warn" && spent >= d.MonthlyBudgetUSD
 }
 
 var label = map[string]string{"create": "新建条目", "draft": "新建草稿条目", "dispute": "标注有出入", "promote": "草稿转正", "merge": "并入条目", "supersede": "改掉旧说法", "archive": "归档", "expire": "过期归档",
