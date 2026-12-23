@@ -61,6 +61,9 @@ func onPrompt(ws *core.Workspace, ev *agent.Event) string {
 	if ev.Text == "" {
 		return ""
 	}
+	if ws.Settings.Route.LocateModel != "" && ev.SessionID != "" {
+		dropLocate(ws, ev.SessionID)
+	}
 	out := prompt(ws, ev, false, &Retrieval{})
 	if c := changedNote(ws, ev.SessionID); c != "" {
 		if out == "" {
@@ -225,6 +228,13 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool, u *Retrieval) string 
 	recent := recentSetting(ws, realOrEmpty(ev.Cwd), ev.Text, inScope, statuses)
 	if recent != nil && (len(hits) == 0 || len(hits) == 1 && hits[0].Entry.ID == recent.Entry.ID) {
 		hits = []match.Hit{*recent}
+	} else if len(hits) == 0 && cfg.LocateModel != "" {
+		// 字面没命中：交给后台的模型去找，代替关键词匹配
+		if !dry && ev.SessionID != "" && len(inScope) > 0 && !distilling() && !strings.HasPrefix(ev.Text, "/") && !strings.HasPrefix(ev.Text, "<") {
+			if err := startLocate(ws, ev); err != nil {
+				ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": "locate", "error": err.Error()})
+			}
+		}
 	} else if len(hits) == 0 {
 		// 字面没命中：按关键词相近程度再找一次，只给本会话还没提示过的条目
 		hits, via = fallback(ws, ev, inScope, u)
@@ -693,6 +703,14 @@ func entryPathRe(ws *core.Workspace) *regexp.Regexp {
 }
 
 func onTool(ws *core.Workspace, ev *agent.Event) string {
+	located, hint := takeLocate(ws, ev), toolHint(ws, ev)
+	if located != "" && hint != "" {
+		return located + "\n\n" + hint
+	}
+	return located + hint
+}
+
+func toolHint(ws *core.Workspace, ev *agent.Event) string {
 	if ev.Text == "" && len(ev.Files) == 0 {
 		return ""
 	}
@@ -874,7 +892,7 @@ func withBlocked(extra map[string]any, blocked map[string]float64) map[string]an
 }
 
 var handlers = map[string]func(*core.Workspace, *agent.Event) string{
-	"prompt": onPrompt, "tool": onTool, "stop": onStop, "instructions": onInstructions, "session": onSession, "compact": onCompact,
+	"prompt": onPrompt, "tool": onTool, "stop": onStop, "instructions": onInstructions, "session": onSession, "compact": onCompact, "locate": onLocate,
 }
 
 // Run 是 hook 入口：读 stdin、处理、写 stdout。任何错误都静默（记进账本），调用方以退出码 0 结束。

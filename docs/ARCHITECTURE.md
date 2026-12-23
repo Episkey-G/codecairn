@@ -92,6 +92,7 @@ sources: []                       # 可选：{type: commit|transcript|incident, 
 | 会话开始时 | SessionStart hook（异步，不拖慢会话） | 只复查当前项目仓库锚定的条目，每个仓库 30 分钟内最多 fetch 一次 |
 | 会话压缩后 | SessionStart hook，matcher `compact`（同步，只删一个文件） | 清掉这个会话的已提示记录：压缩摘要不保留条目正文，同一条目能再提示一次 |
 | 提问时 | UserPromptSubmit hook | 过滤完整的系统提醒，先按触发词和现象召回。BM25 定位小节。触发词未命中时合并 BM25、小节事实 FTS5 和可选向量的排名。证据足够时停止扩搜。多候选可选本机 Ollama 或 Jev 重排。展示后再去重，未命中时最多给三个标题。 |
+| 提问后（可选） | 后台进程 + PostToolUse hook | 设了 `route.locate_model` 且触发词没命中时，后台让便宜模型读带行号的全部条目，返回条目和行号；Agent 下一次调用工具时补进原文，代替关键词匹配。提问本身不等模型 |
 | 读、改、grep 到相关文件时 | PostToolUse hook（Read、Edit、Write、MultiEdit、Grep、Glob、Bash） | 命中该路径的条目，附锚点状态；同一会话同一条目只出现一次 |
 | 会话结束时 | Stop hook | 记下会话位置，供 `distill` 抽取候选 |
 | 没有 hook 的环境 | 生成 `.claude/rules/*.md`（真实文件，不用软链），以及 Agent Skill | 同上，按路径加载 |
@@ -174,7 +175,7 @@ internal/
 - 本地状态：知识库下不进 git 的 `.state/`，里面放路由表、新鲜度、账本、捕获日志、候选卡。不放进插件目录（插件更新会换目录，卸载会删数据）。
 - 配置：知识库根目录的 `codecairn.yml`，分层为“用户 → 知识库 → 环境变量”。仓库登记支持 `repos.conf`（`名字 = 路径`，`@名字` 表示项目根目录）。
 - 多个知识库：用户配置 `~/.config/codecairn/config.yml` 的 `workspaces` 登记；会话按所在 git 仓库的归属（登记过的仓库、远端的组织）选库，工作和个人的知识不会混。
-- 默认不上报任何数据。巡检只对登记的仓库做 git fetch；联网模型功能包括沉淀、复核、答题评测及显式启用的 Jev。提问日志留在本机 `.state/`，`route.log_prompts: off` 关闭原文记录，不能用来禁用远程判断。
+- 默认不上报任何数据。巡检只对登记的仓库做 git fetch；联网模型功能包括沉淀、复核、答题评测，以及显式启用的 Jev 和模型定位（`route.locate_model`）。提问日志留在本机 `.state/`，`route.log_prompts: off` 关闭原文记录，不能用来禁用远程判断。
 
 ## 7. 证明有用
 
