@@ -15,12 +15,13 @@ import (
 
 // A translation alone is not a hit. Require agreement between a section and
 // independently indexed entry metadata or a claim, then check local evidence.
-func verifiedHits(ws *core.Workspace, text string, idx *match.BM25, entries []*match.Entry) []match.Hit {
+func verifiedHits(snap *snapshot, text string, idx *match.BM25, entries []*match.Entry) []match.Hit {
+	ws := snap.ws
 	cfg := ws.Settings.Route
 	if idx == nil || cfg.BM25 == "off" {
 		return nil
 	}
-	statuses := fresh.LoadStatus(ws).Entries
+	statuses := snap.statuses()
 	if h, ok := definitionHit(ws, text, idx, entries, statuses); ok {
 		return []match.Hit{h}
 	}

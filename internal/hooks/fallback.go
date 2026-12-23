@@ -36,12 +36,13 @@ type Retrieval struct {
 	Sufficient   bool      `json:"sufficient,omitempty"`
 }
 
-func fallback(ws *core.Workspace, ev *agent.Event, inScope []*match.Entry, usage *Retrieval) ([]match.Hit, string) {
+func fallback(snap *snapshot, ev *agent.Event, inScope []*match.Entry, usage *Retrieval) ([]match.Hit, string) {
+	ws := snap.ws
 	cfg := ws.Settings.Route
 	if cfg.BM25 == "off" && (usage == nil || cfg.EmbeddingModel == "") {
 		return nil, ""
 	}
-	idx := index.LoadBM25(ws)
+	idx := snap.keywords()
 	byID := map[string]*match.Entry{}
 	allowed := map[string]bool{}
 	for _, e := range inScope {
@@ -63,7 +64,7 @@ func fallback(ws *core.Workspace, ev *agent.Event, inScope []*match.Entry, usage
 	}
 	var literal []match.Hit
 	if cfg.BM25 != "off" {
-		rows, err := index.SearchFacts(ws, ev.Text, allowed, cfg.TopK)
+		rows, err := index.SearchFactsIn(ws, snap.routes(), ev.Text, allowed, cfg.TopK)
 		if err != nil && usage != nil {
 			usage.IndexError = true
 		}
@@ -98,7 +99,7 @@ func fallback(ws *core.Workspace, ev *agent.Event, inScope []*match.Entry, usage
 		}
 	}
 	if len(hits) == 0 && len(literal) == 0 {
-		hits = verifiedHits(ws, ev.Text, idx, inScope)
+		hits = verifiedHits(snap, ev.Text, idx, inScope)
 		if len(hits) > 0 {
 			via = "verified"
 		}
