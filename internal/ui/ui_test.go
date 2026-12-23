@@ -141,6 +141,14 @@ func TestAPIOnExampleKB(t *testing.T) {
 	if w := get(t, h, "/", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "app.js") {
 		t.Fatalf("index: %d", w.Code)
 	}
+	for _, f := range []string{"app.css", "md.js", "graph.js", "app.js"} {
+		if w := get(t, h, "/", nil); !strings.Contains(w.Body.String(), `"`+f+`"`) {
+			t.Fatalf("首页没有引用 %s", f)
+		}
+		if w := get(t, h, "/"+f, nil); w.Code != 200 {
+			t.Fatalf("%s: %d", f, w.Code)
+		}
+	}
 }
 
 func TestLocalOnly(t *testing.T) {

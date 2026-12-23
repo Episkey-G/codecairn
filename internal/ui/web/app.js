@@ -1,26 +1,35 @@
 // codecairn ui：页面只读本机 /api/*，文件变了由 /api/events 通知重新拉。没有构建步骤，没有依赖。
+// 布局：左边图标栏和文件树，中间是标签页里的笔记，右边是当前笔记的关联、大纲、来源。
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const V = $("view"), T = $("top");
-const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const V = $("view"), T = $("top"), RP = $("rp"), APP = $("app");
+const {esc} = CCMd;
 const ic = (n, c = "i") => `<svg class="${c}"><use href="#i-${n}"/></svg>`;
 const FL = {FRESH:"一致", TOUCHED:"有改动", CHANGED:"需复核", GONE:"文件没了", UNKNOWN:"未知"};
 const KIND = {op:"操作", troubleshoot:"排障", change:"改动配方", pitfall:"坑", flow:"链路", service:"服务", data:"数据", fact:"现状"};
 const FCHIP = {FRESH:"c-ok", TOUCHED:"c-acc", CHANGED:"c-bad", GONE:"c-bad", UNKNOWN:"c-warn"};
 const dcls = f => "d-" + (f === "GONE" ? "CHANGED" : f || "UNKNOWN");
+const isStale = e => e.fresh === "CHANGED" || e.fresh === "GONE";
+const nameOf = e => e.name || e.title;
 
 // 旧 id（改名前、日志里记的）解析到现在的条目
 const findEntry = id => (S.data.es || []).find(e => e.id === id) || (S.data.es || []).find(e => (e.aliases || []).includes(id));
 const HIST = {}; // 条目 id（或 "*" 全库）→ 修改记录
-async function loadHist(key) {
-  if (HIST[key]?.loading) return;
-  HIST[key] = {loading: true};
-  try { const r = await api("history" + (key === "*" ? "?n=300" : "?id=" + encodeURIComponent(key))); HIST[key] = r; }
-  catch (e) { HIST[key] = {error: e.message, commits: []}; }
-  render();
+const loadHist = key => refetch(HIST, key, "history" + (key === "*" ? "?n=300" : "?id=" + encodeURIComponent(key)), {commits: []});
+// 单独拉的数据：文件变了先标 stale，旧的照常显示，等新的到了再换，页面不会清空、不跳回顶部
+async function refetch(box, key, path, empty = {}) {
+  const old = box[key]; if (old && (old.loading || !old.stale || old.busy)) return;
+  const cur = box[key] = old ? Object.assign(old, {busy: true, stale: false}) : {loading: true};
+  let r; try { r = await api(path); } catch (e) { r = {...empty, error: e.message}; }
+  if (box[key] !== cur) return; // 中途换了知识库
+  if (cur.stale) r.stale = true; // 拉的时候文件又变了
+  box[key] = r; render();
 }
-const S = {view:"overview", ws:"", data:{}, sel:{entries:"", inbox:""}, det:false, filter:"all", pack:"", mode:"list", dtab:"body", obs:"eff", rf:"all", ri:-1, ud:"30", uf:"used", pf:"all", pe:"", lf:"open", ef:"all", sx:""};
+const staleAll = box => { for (const k in box) box[k].stale = true; };
+const clearAll = (...boxes) => boxes.forEach(b => { for (const k in b) delete b[k]; });
+const S = {view:"overview", arg:"", ws:"", data:{}, sel:{entries:"", inbox:""}, det:false, filter:"all", pack:"", mode:"subject", dtab:"body", rpt:"link", sort:"", gweak:"1", tabs:[{h:"overview"}], cur:0, obs:"eff", rf:"all", ri:-1, ud:"30", uf:"used", pf:"all", pe:"", lf:"open", ef:"all", sx:""};
+const store = {get(k, d) { try { return JSON.parse(localStorage.getItem("cc." + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem("cc." + k, JSON.stringify(v)); } catch { /* 隐私模式 */ } }};
 try { S.ws = localStorage.getItem("cc.ws") || ""; } catch (e) {}
 // 写操作的令牌只在终端打开的那个地址里（?t=…）。拿到后存进本标签页，并从地址栏去掉。
 let TOKEN = "";
@@ -44,11 +53,11 @@ async function api(path) {
 async function load() {
   const [wsl, ov, es, ib, obs, lint, ses, models] = await Promise.all([api("workspaces"), api("overview"), api("entries"), api("inbox"), api("obs"), api("lint"), api("session"), api("models")]);
   Object.assign(S.data, {wsl, ov, es, ib, obs, lint, models});
-  for (const k in USE) delete USE[k];
+  staleAll(USE);
   S.rw = ses.writable && !!TOKEN;
   S.data.items = ib.cards.flatMap(c => c.items.map((it, i) => ({...it, id: `${c.file}#${i}`, file: c.file, source: c.source, created: c.created})));
-  if (!S.sel.entries && es.length) S.sel.entries = (es.find(e => e.fresh === "CHANGED") || es[0]).id;
   if (!S.data.items.find(i => i.id === S.sel.inbox)) S.sel.inbox = S.data.items[0]?.id || "";
+  buildLinks();
   render();
 }
 
@@ -73,41 +82,195 @@ function abtn(label, icon, name, body, cls = "", confirm = "", key = "") {
 }
 function cmd(c) { return `<div class="cmdline"><code>${esc(c)}</code><button data-copy="${esc(c)}" title="复制">${ic("copy")}</button></div>`; }
 
-// ---------- 侧栏 ----------
-function side() {
-  const {wsl = [], ov = {}, es = [], items = [], lint = []} = S.data;
-  const cur = wsl.find(w => S.ws ? w.name === S.ws : w.current) || wsl[0] || {};
-  $("wsName").textContent = cur.name || "codecairn";
-  $("wsRoot").textContent = "\u200e" + (ov.root || "") + "\u200e"; $("wsRoot").title = ov.root || "";
-  $("wsMenu").innerHTML = wsl.map(w => `<a data-ws="${esc(w.name)}" class="${w === cur ? "on" : ""}">${esc(w.name)}<small>${esc(w.root)}${wsScope(w)}</small></a>`).join("") || "<a>只有一个知识库</a>";
-  const need = es.filter(e => e.fresh === "CHANGED" || e.fresh === "GONE").length;
-  // 待核实只在还有要人看的候选时出现（triage.conflicts: human 之类关掉了自动处理时）
-  const items2 = [["overview","home","分类",0], ...(items.length ? [["inbox","inbox","待核实",items.length]] : []),["entries","book","知识",need],["changes","git","修改记录",0],["lint","alert","体检",lint.filter(x => !x.state).length],["obs","pulse","可观测性",0],["models","cpu","模型",missingUsed().length]];
-  $("nav").innerHTML = items2.map(x => `<a href="#${x[0]}" class="${S.view === x[0] ? "on" : ""}">${ic(x[1])}${x[2]}<span class="cnt ${x[3] ? "hot" : ""}">${x[3] || ""}</span></a>`).join("");
-  const packs = {}; es.forEach(e => packs[e.pack] = (packs[e.pack] || 0) + 1);
-  $("packs").innerHTML = Object.keys(packs).sort().map(p => `<div class="pack ${S.view === "entries" && S.pack === p ? "on" : ""}" data-pack="${esc(p)}"><span class="sq" style="background:${pcol(p)}"></span>${esc(p)}<span class="cnt">${packs[p]}</span></div>`).join("") + `<div class="pack" data-pack=""><span class="sq" style="background:var(--line2)"></span>全部<span class="cnt">${es.length}</span></div>`;
+// ---------- 条目之间的链接 ----------
+// 正文提到另一条的 id（或旧名）就算一条链接；锚定了同一个目录的算“同一段代码”
+const LINK = {out: {}, in: {}, code: {}};
+const dirOf = p => p.replace(/\*\*.*$/, "").replace(/[^/]*$/, "") || p;
+function buildLinks() {
+  const es = S.data.es, ids = {}, dirs = {};
+  es.forEach(e => { (e.aliases || []).forEach(a => ids[a] = e.id); LINK.out[e.id] = new Set(); LINK.in[e.id] = new Set(); LINK.code[e.id] = new Set(); });
+  es.forEach(e => ids[e.id] = e.id);
+  es.forEach(e => {
+    // 带连字符的 id 出现在哪都认；不带的只认反引号、双链和链接地址里的，免得普通单词被当成链接
+    const b = e.body || "", toks = [...(b.match(/[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)+/g) || []), ...[...b.matchAll(/`([\w.-]+)`|\[\[([^\]|]+)|([\w.-]+)\.md\)/g)].map(m => m[1] || m[2] || m[3])];
+    toks.forEach(t => { const to = Object.hasOwn(ids, t) && ids[t]; if (to && to !== e.id) { LINK.out[e.id].add(to); LINK.in[to].add(e.id); } });
+    e.anchors.forEach(a => a.paths.forEach(p => { const k = a.repo + ":" + dirOf(p); (dirs[k] = dirs[k] || new Set()).add(e.id); }));
+  });
+  Object.values(dirs).forEach(s => s.forEach(a => s.forEach(b => { if (a !== b && !LINK.out[a].has(b) && !LINK.in[a].has(b)) LINK.code[a].add(b); })));
 }
-function top(title, sub, extra = "") { T.innerHTML = `<div class="crumb">${title} <span>${sub}</span></div><div class="sp"></div>${extra}`; }
-const seg = (key, opts, cur) => `<div class="seg">${opts.map(o => `<button data-${key}="${o[0]}" class="${cur === o[0] ? "on" : ""}">${o[1]}</button>`).join("")}</div>`;
+const stripMd = s => s.replace(/^\s*\|\s*|\s*\|\s*$/g, "").replace(/\s*\|\s*/g, "，").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[`*]|^\s*(#+|>|[-+]|\d+\.)\s+/g, "").trim();
+// 正文里提到 words 之一的那一行，截到附近
+function snippet(e, words) {
+  const low = words.filter(Boolean).map(w => w.toLowerCase());
+  for (const raw of (e.body || "").split("\n")) {
+    const l = stripMd(raw), at = low.map(w => l.toLowerCase().indexOf(w)).find(i => i >= 0);
+    if (at === undefined) continue;
+    const from = Math.max(0, at - 24); return (from ? "…" : "") + l.slice(from, from + 96) + (l.length > from + 96 ? "…" : "");
+  }
+  return "";
+}
+const mark = (s, words) => { let h = esc(s); const w = words.filter(Boolean).map(x => esc(x).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")); return w.length ? h.replace(new RegExp(`(${w.join("|")})`, "gi"), "<mark>$1</mark>") : h; };
+const gistOf = e => { const l = (e.body || "").split("\n").find(x => x.startsWith("> ")); return l ? l.slice(2).replace(/^\*\*速览\*\*[：:]\s*/, "") : ""; };
 
-// ---------- 分类总览（只读）----------
-// 原来要人确认的事都由 AI 处理了：首页只看知识库有哪些业务分类、每类有什么，以及 AI 最近做了什么（可撤回）。
+// ---------- 地址和标签页 ----------
+// 地址栏的 # 就是当前标签页的位置。笔记（条目、分类首页）在当前笔记标签里换；页面（图谱、体检…）各占一个标签。
+// ⌘/Ctrl 点击或中键在新标签里打开。
+const PAGE = {overview:["首页","home"], entries:["全部条目","table"], graph:["关系图谱","graph"], changes:["修改记录","git"], lint:["体检","alert"], obs:["可观测性","pulse"], models:["模型","cpu"], inbox:["待核实","inbox"]};
+const parse = h => { const [v, ...r] = String(h || "").split("/"); let arg = ""; try { arg = decodeURIComponent(r.join("/")); } catch { /* 地址写坏了，当没有 */ } return v === "pack" && arg ? {v, arg} : PAGE[v] ? {v, arg: v === "entries" ? arg : ""} : {v: "overview", arg: ""}; };
+const hashOf = p => p.arg ? p.v + "/" + encodeURIComponent(p.arg) : p.v;
+const isNote = h => /^(entries|pack)\/./.test(h);
+const eHash = id => "entries/" + encodeURIComponent(id);
+let wantNew = false;
+function syncTab() {
+  const p = parse(location.hash.slice(1));
+  if (p.v === "entries" && p.arg && S.data.es) { const e = findEntry(p.arg); if (e) p.arg = e.id; }
+  S.view = p.v; S.arg = p.arg;
+  const h = hashOf(p), i = S.tabs.findIndex(t => t.h === h);
+  if (S.tabs[S.cur]?.h !== h) {
+    if (S.tabs[S.cur]) S.tabs[S.cur].y = S.y || 0;
+    if (i >= 0) S.cur = i;
+    else {
+      let at = -1;
+      if (!wantNew && isNote(h)) at = isNote(S.tabs[S.cur]?.h || "") ? S.cur : S.tabs.map(t => isNote(t.h)).lastIndexOf(true);
+      if (at >= 0) { S.tabs[at] = {h}; S.cur = at; } else { S.tabs.splice(S.cur + 1, 0, {h}); S.cur = Math.min(S.cur + 1, S.tabs.length - 1); }
+    }
+    S.goY = S.tabs[S.cur].y || 0;
+  }
+  wantNew = false;
+  store.set("tabs." + S.ws, {tabs: S.tabs.map(t => ({h: t.h})), cur: S.cur});
+}
+function restoreTabs() {
+  const s = store.get("tabs." + S.ws, null);
+  S.tabs = Array.isArray(s?.tabs) ? s.tabs.filter(t => typeof t?.h === "string").slice(0, 30).map(t => ({h: hashOf(parse(t.h))})) : [];
+  if (!S.tabs.length) S.tabs = [{h: "overview"}];
+  S.cur = Math.min(Math.max(s?.cur | 0, 0), S.tabs.length - 1);
+}
+function go(h, fresh) {
+  if (fresh && !S.tabs.some(t => t.h === h)) wantNew = true;
+  if (location.hash === "#" + h) { wantNew = false; render(); } else location.hash = h;
+}
+function closeTab(i) {
+  const cur = i === S.cur; S.tabs.splice(i, 1);
+  if (!S.tabs.length) S.tabs = [{h: "overview"}];
+  if (i < S.cur || S.cur >= S.tabs.length) S.cur = Math.max(0, S.cur - 1);
+  if (cur) { S.goY = S.tabs[S.cur].y || 0; history.replaceState(null, "", "#" + S.tabs[S.cur].h); }
+  render();
+}
+function tabInfo(h) {
+  const p = parse(h);
+  if (p.v === "pack") return [p.arg, "pack", pcol(p.arg)];
+  if (p.v === "entries" && p.arg) { const e = findEntry(p.arg); return [e ? nameOf(e) : p.arg, "note", ""]; }
+  return [PAGE[p.v][0], PAGE[p.v][1], ""];
+}
+function tabs() {
+  $("tabs").innerHTML = S.tabs.map((t, i) => { const [n, icon, col] = tabInfo(t.h); return `<div class="tab ${i === S.cur ? "on" : ""}" data-tab="${i}" role="tab" aria-selected="${i === S.cur}" tabindex="0" title="${esc(n)}">${col ? `<span class="sq" style="background:${col}"></span>` : ic(icon)}<span>${esc(n)}</span><button data-tabx="${i}" aria-label="关闭 ${esc(n)}">${ic("x")}</button></div>`; }).join("");
+  $("tabs").querySelector(".on")?.scrollIntoView({block: "nearest", inline: "nearest"});
+}
+
+// ---------- 左边：图标栏和文件树 ----------
+const needYou = () => (S.data.lint || []).filter(x => !x.state && (x.kind === "contradiction" || x.kind === "stale"));
+function ribbon() {
+  const {items = [], lint = []} = S.data;
+  const R = [["overview",0],["entries",0],["graph",0],["changes",0],["lint",lint.filter(x => !x.state).length], ...(items.length ? [["inbox",items.length]] : []),["obs",0],["models",missingUsed().length]];
+  const on = v => S.view === v && !S.arg;
+  $("nav").innerHTML = R.map(([v, n]) => `<a href="#${v}" class="${on(v) ? "on" : ""}" data-tip="${PAGE[v][0]}${n ? `（${n}）` : ""}" aria-label="${PAGE[v][0]}${n ? `，${n} 项` : ""}">${ic(PAGE[v][1])}<em>${PAGE[v][0]}</em>${n ? `<b>${n > 99 ? "99+" : n}</b>` : ""}</a>`).join("");
+}
+const hay = e => [e.id, e.name, e.title, e.pack, e.subject, ...(e.aliases || []), ...(e.triggers || [])].join(" ").toLowerCase();
+const attention = e => isStale(e) || e.status === "draft";
+const tnode = e => `<a class="tn" href="#${eHash(e.id)}" data-goto="${esc(e.id)}" data-nopv title="${esc(e.title)}&#10;${esc(e.id)}">${esc(nameOf(e))}${isStale(e) ? `<span class="dot d-CHANGED" title="${FL[e.fresh]}"></span>` : e.status === "draft" ? `<span class="tdraft">草稿</span>` : ""}</a>`;
+let revealed = "";
+function tree() {
+  const {es = [], wsl = [], ov = {}} = S.data, open = S.open;
+  const cur = wsl.find(w => S.ws ? w.name === S.ws : w.current) || wsl[0] || {};
+  $("wsName").textContent = cur.name || "codecairn"; $("wsBtn").title = ov.root || "";
+  $("wsMenu").innerHTML = wsl.map(w => `<a data-ws="${esc(w.name)}" class="${w === cur ? "on" : ""}">${esc(w.name)}<small>${esc(w.root)}${wsScope(w)}</small></a>`).join("") || "<a>只有一个知识库</a>";
+  $("tMode").classList.toggle("on", S.mode === "code"); $("tNeed").classList.toggle("on", S.filter === "review");
+  const q = (S.q || "").trim().toLowerCase(), box = $("tree");
+  if (q) { // 搜索：先按名字、触发词，再按正文；正文命中的带上那一行
+    const ws = q.split(/\s+/), full = es.map(e => ({e, h: hay(e), b: (e.body || "").toLowerCase()})).filter(x => ws.every(w => x.h.includes(w) || x.b.includes(w)));
+    const rank = x => ws.every(w => nameOf(x.e).toLowerCase().includes(w) || x.e.id.includes(w)) ? 0 : ws.every(w => x.h.includes(w)) ? 1 : 2;
+    full.sort((a, b) => rank(a) - rank(b));
+    box.innerHTML = `<div class="tsec">${full.length} 条结果</div>` + full.map(({e}) => { const sn = snippet(e, ws); return `<a class="hit" href="#${eHash(e.id)}" data-goto="${esc(e.id)}" data-nopv><b>${mark(nameOf(e), ws)}</b>${sn ? `<span>${mark(sn, ws)}</span>` : ""}</a>`; }).join("");
+  } else {
+    const L = S.filter === "review" ? es.filter(attention) : es, all = S.filter === "review";
+    const fold = (k, label, n, inner, d, lead = "", link = "") => { const o = all || (open[k] ?? d); return `<div class="tf ${o ? "open" : ""}"><div class="tfh" data-fold="${esc(k)}" data-dflt="${d ? 1 : ""}" tabindex="0" role="button" aria-expanded="${o}">${ic("chev")}${lead}<span>${label}</span><em>${n}</em>${link}</div>${o ? `<div class="tfb">${inner()}</div>` : ""}</div>`; };
+    const active = S.view === "entries" && S.arg ? findEntry(S.arg) : null, reveal = active && revealed !== active.id;
+    if (reveal) revealed = active.id;
+    if (S.mode === "code") {
+      const T2 = {}; L.forEach(e => e.anchors.forEach(a => a.paths.forEach(p => { const r = T2[a.repo] = T2[a.repo] || {}; (r[dirOf(p)] = r[dirOf(p)] || new Set()).add(e); })));
+      box.innerHTML = Object.keys(T2).sort().map(r => fold("r:" + r, esc(r), new Set(Object.values(T2[r]).flatMap(s => [...s])).size, () => Object.keys(T2[r]).sort().map(d => fold(`d:${r}:${d}`, `<code>${esc(d)}</code>`, T2[r][d].size, () => [...T2[r][d]].map(tnode).join(""), false)).join(""), true, ic("git"))).join("") || `<div class="tempty">没有锚定代码的条目</div>`;
+    } else {
+      const packs = [...new Set([...(all ? [] : (ov.packs || []).map(p => p.name)), ...L.map(e => e.pack)])].sort();
+      box.innerHTML = packs.map(p => {
+        const pe = L.filter(e => e.pack === p), subs = []; if (reveal && active.pack === p) open["p:" + p] = true;
+        pe.forEach(e => { const k = e.subject_key || ""; let g = subs.find(x => x.k === k); if (!g) subs.push(g = {k, label: e.subject || k, items: []}); g.items.push(e); });
+        // 只有一条的主题不单独套一层
+        const lone = subs.filter(g => g.k && g.items.length === 1).flatMap(g => g.items); subs.splice(0, subs.length, ...subs.filter(g => !g.k || g.items.length > 1));
+        if (lone.length) { const g = subs.find(x => !x.k); g ? g.items.push(...lone) : subs.push({k: "", label: "", items: lone}); }
+        return fold("p:" + p, esc(p), pe.length, () => `${all ? "" : `<a class="tn idx" href="#pack/${encodeURIComponent(p)}" data-pack="${esc(p)}">${ic("list")}分类首页</a>`}` + subs.sort((a, b) => !a.k - !b.k || b.items.length - a.items.length).map(g => {
+          if (!g.k) return g.items.map(tnode).join("");
+          const k = `s:${p}:${g.k}`; if (reveal && g.items.includes(active)) open[k] = true;
+          return fold(k, esc(g.label), g.items.length, () => g.items.map(tnode).join(""), es.length <= 12);
+        }).join(""), packs.length <= 4, `<span class="sq" style="background:${pcol(p)}"></span>`);
+      }).join("") || `<div class="tempty">${all ? "没有要处理的条目" : "还没有条目"}</div>`;
+    }
+    if (reveal) requestAnimationFrame(() => box.querySelector(".tn.on")?.scrollIntoView({block: "nearest"}));
+  }
+  const h = "#" + S.tabs[S.cur].h; box.querySelectorAll("a").forEach(a => a.classList.toggle("on", a.getAttribute("href") === h));
+}
+// 中间顶栏：后退、前进、标题或面包屑，右边放这个页面的开关和操作
+function top(title, sub = "", extra = "") { T.innerHTML = `<button class="ib" data-nav="-1" aria-label="后退" title="后退">${ic("back")}</button><button class="ib" data-nav="1" aria-label="前进" title="前进">${ic("arrow")}</button><div class="crumb">${title} <span>${sub}</span></div><div class="sp"></div>${extra}`; }
+const seg = (key, opts, cur) => `<div class="seg">${opts.map(o => `<button data-${key}="${o[0]}" class="${cur === o[0] ? "on" : ""}">${o[1]}</button>`).join("")}</div>`;
+function status(e) {
+  const {es = []} = S.data;
+  $("sbInfo").innerHTML = e ? `<span>${LINK.in[e.id].size} 条反向链接</span><span>${(e.body || "").replace(/\s/g, "").length} 字</span>` : `<span>${es.length} 条知识</span>`;
+}
+
+// ---------- 首页 ----------
+// 结构照知识库的 _index：每个分类先看哪些条目；要人处理的排在最前面；AI 最近改了什么放右边。
 const PCOL = ["#7b8cff", "#4fb6a5", "#d9a84e", "#c77dba", "#6aa8e8", "#e07a6a", "#8fbf5a", "#b39ddb"];
 const pcol = name => { const ps = (S.data.ov?.packs || []).map(p => p.name).sort(); const i = ps.indexOf(name); return PCOL[(i < 0 ? 0 : i) % PCOL.length]; };
+const packDesc = p => p.desc.replace(/（codecairn 按项目自动建的分类）/, "");
+// 整理写的“从哪看起”（OVERVIEW.md）：按业务领域分组的先看条目
+function areas(p) {
+  const out = [];
+  String(p.overview || "").split("\n").forEach(l => {
+    const h = l.match(/^## (.+)/); if (h) { out.push({name: h[1], items: []}); return; }
+    const m = l.match(/^- \[`([^`]+)`\]\([^)]*\)[：:]\s*(.*)/); if (m && out.length) out[out.length - 1].items.push({id: m[1], q: m[2]});
+  });
+  return out.filter(a => a.items.length);
+}
+// 没有“从哪看起”时按对象列
+function packIndex(p, max) {
+  const as = areas(p), es = S.data.es.filter(e => e.pack === p.name);
+  const by = {}; if (!as.length) es.forEach(e => { const k = e.subject || e.subject_key || "其他"; (by[k] = by[k] || []).push({id: e.id, q: ""}); });
+  const G = as.length ? as : Object.keys(by).sort((a, b) => by[b].length - by[a].length).map(k => ({name: k, items: by[k]}));
+  return `<div class="idx-g">${G.map(a => `<section><h4>${esc(a.name)}</h4><ul>${a.items.slice(0, max).map(it => { const e = findEntry(it.id); return e ? `<li><a class="wl" href="#${eHash(e.id)}" data-goto="${esc(e.id)}">${esc(nameOf(e))}</a>${isStale(e) ? `<span class="dot d-CHANGED" title="需复核"></span>` : ""}${it.q && max > 9 ? `<small>${esc(it.q)}</small>` : ""}</li>` : ""; }).join("")}${a.items.length > max ? `<li class="more"><a data-pack="${esc(p.name)}">还有 ${a.items.length - max} 条</a></li>` : ""}</ul></section>`).join("")}</div>`;
+}
+// 体检项的标题：条目用短名，矛盾的两条都用短名
+const findingName = x => { const n = id => { const e = findEntry(id); return e ? nameOf(e) : id; }; return x.kind === "contradiction" ? x.title.split(" ↔ ").map((t, i) => n(i ? t : x.id)).join(" ↔ ") : x.kind === "stale" || x.kind === "draft" ? n(x.id) : x.title; };
+const needRow = x => `<a class="nr" ${findEntry(x.id) ? `data-goto="${esc(x.id)}" href="#${eHash(findEntry(x.id).id)}"` : `data-go="lint"`}><span class="chip ${(LK[x.kind] || [])[0] || ""}">${esc((LK[x.kind] || [, x.kind])[1])}</span><b>${esc(findingName(x))}</b>${x.kind === "contradiction" ? `<span>${esc(x.detail)}</span>` : ""}</a>`;
+function activityList(acts, max) {
+  // 同一条目连着的几次改动合成一组，不用一行行重复条目名
+  const G = []; acts.slice(0, max).forEach(a => { const g = G[G.length - 1]; if (g && g.t === a.target && a.source !== "organize") g.xs.push(a); else G.push({t: a.target, xs: [a]}); });
+  let day = "";
+  return G.map(g => {
+    const a0 = g.xs[0], w = when(a0.time), d = w.replace(/ ?\d\d:\d\d$/, ""), e = findEntry(g.t), pack = a0.source === "organize" && a0.action === "overview";
+    const head = d !== day ? `<div class="aday">${esc(day = d)}</div>` : "";
+    return `${head}<div class="ag"><div class="agh"><a ${pack ? `data-pack="${esc(g.t)}"` : `data-acto="${esc(g.t)}|${esc(a0.commit || "")}"`} tabindex="0">${esc(e ? nameOf(e) : g.t)}</a><time>${esc(w.slice(d.length).trim())}</time></div>${g.xs.map(a => `<div class="ai ${a.undone ? "undone" : ""}" ${pack ? "" : `data-acto="${esc(a.target)}|${esc(a.commit || "")}"`}><span class="al ${a.action === "dispute" || a.action === "contradiction" ? "w" : ""}">${esc(a.label)}</span>${esc((a.text || a.reason).replace(/`/g, ""))}${a.undone ? "（已撤回）" : a.undo ? `<button data-copy="${esc(a.undo)}" title="复制撤回命令：${esc(a.undo)}" aria-label="复制撤回命令">${ic("undo")}</button>` : ""}</div>`).join("")}</div>`;
+  }).join("") || `<div class="tempty">还没有自动动作</div>`;
+}
 function overview() {
-  const {ov} = S.data, f = ov.fresh, n = ov.entries, packs = ov.packs || [], acts = ov.activity || [];
-  const last = ov.last_distill[0];
-  top("分类", "· " + esc(ov.root));
-  const subs = p => p.subjects.filter(s => s.key !== "-" || p.subjects.length > 1).slice(0, 8);
-  const card = p => `<div class="pk" data-pack="${esc(p.name)}" tabindex="0" title="看 ${esc(p.name)} 里的条目" style="--pc:${pcol(p.name)}">
-    <div class="pk-h"><span class="sq" style="background:var(--pc)"></span><b>${esc(p.name)}</b>${p.prefix ? `<span class="chip">${esc(p.prefix)}-</span>` : ""}${p.auto_made ? `<span class="chip c-acc" title="${esc(when(p.auto_made))} 由 AI 按新项目自动建">AI 新建</span>` : ""}<span class="sp"></span><span class="pk-n">${p.entries}<small> 条</small></span></div>
-    ${p.desc ? `<p class="pk-d">${esc(p.desc.replace(/（codecairn 按项目自动建的分类）/, ""))}</p>` : ""}
-    <div class="pk-s">${subs(p).map(s => `<span class="chip">${esc(s.label)}<b>${s.count}</b></span>`).join("") || `<span class="mute">还没有条目</span>`}</div>
-    <div class="pk-f">${p.repos.length ? `${ic("git")}<span title="${esc(p.repos.join("、"))}">${esc(p.repos.slice(0, 4).join("、"))}${p.repos.length > 4 ? ` 等 ${p.repos.length} 个仓库` : ""}</span>` : `<span></span>`}<span class="sp"></span>${p.new_week ? `<span class="ok">本周 +${p.new_week}</span>` : ""}${p.drafts ? `<span class="warn">${p.drafts} 草稿</span>` : ""}${p.stale ? `<span class="bad">${p.stale} 待复核</span>` : ""}</div></div>`;
-  const act = a => `<div class="ac ${a.undone ? "undone" : ""}" data-acto="${esc(a.target)}|${esc(a.commit || "")}" tabindex="0"><span class="ac-t">${esc(when(a.time))}</span><span class="chip ${a.action === "dispute" ? "c-warn" : a.action === "archive" ? "" : "c-ok"}">${esc(a.label)}</span><span class="ac-x"><code class="tg">${esc(findEntry(a.target)?.id || a.target)}</code> ${esc(a.text || a.reason)}${a.undone ? " <span class=\"mute\">（已撤回）</span>" : ""}</span>${a.undo && !a.undone ? `<button class="ac-u" data-copy="${esc(a.undo)}" title="复制撤回命令：${esc(a.undo)}">${ic("back")}撤回</button>` : ""}</div>`;
-  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${packs.length} 个业务分类 · ${n} 条知识</h1><p>新项目的第一条知识进来时会自动建新分类 · ${f.FRESH + f.TOUCHED} 条和代码一致${last ? ` · 上次沉淀 ${esc(when(last.time))}` : ""}${ov.checked_at ? ` · 上次巡检 ${esc(when(ov.checked_at))}` : ""}</p></div></div>
-  <div class="pks">${packs.map(card).join("") || `<div class="empty" style="height:auto;padding:28px">还没有知识包</div>`}</div>
-  <div class="card" style="margin-top:20px"><h3>AI 最近做了什么<a data-go="changes">全部修改记录 ${ic("arrow")}</a></h3>${acts.map(act).join("") || `<div class="empty" style="height:auto;padding:28px">${ic("check")}还没有自动动作</div>`}</div></div>`;
+  const {ov, wsl = []} = S.data, f = ov.fresh, packs = ov.packs || [], last = ov.last_distill[0], need = needYou();
+  const cur = wsl.find(w => S.ws ? w.name === S.ws : w.current) || wsl[0] || {};
+  top("首页", "", `<button class="btn sm" id="openPal2">${ic("search")}搜索或跳转<kbd>⌘K</kbd></button>`);
+  $("openPal2").onclick = openPal;
+  V.innerHTML = `<div class="nt"><h1>${esc(cur.name || "知识库")}</h1>
+  <p class="nsub">${packs.length} 个分类、${ov.entries} 条知识，${f.FRESH + f.TOUCHED} 条和代码一致${last ? `。上次沉淀 ${esc(when(last.time))}` : ""}${ov.checked_at ? `，上次巡检 ${esc(when(ov.checked_at))}` : ""}</p>
+  ${need.length ? `<div class="co bad"><div class="coh">${ic("alert")}<b>${need.length} 条要你看</b><span class="sp"></span><a data-go="lint">去体检</a></div>${need.slice(0, 5).map(needRow).join("")}${need.length > 5 ? `<details><summary>还有 ${need.length - 5} 条</summary>${need.slice(5).map(needRow).join("")}</details>` : ""}</div>` : ""}
+  ${packs.map(p => `<section class="pks" style="--pc:${pcol(p.name)}"><h2><a href="#pack/${encodeURIComponent(p.name)}" data-pack="${esc(p.name)}">${esc(p.name)}</a><span class="cnt">${p.entries} 条</span>${p.auto_made ? `<span class="chip c-acc" title="${esc(when(p.auto_made))} 由 AI 按新项目自动建">AI 新建</span>` : ""}<span class="sp"></span>${p.new_week ? `<span class="ps ok">本周 +${p.new_week}</span>` : ""}${p.drafts ? `<span class="ps">${p.drafts} 草稿</span>` : ""}${p.stale ? `<span class="ps bad">${p.stale} 待复核</span>` : ""}</h2>
+    ${p.desc ? `<p class="pd">${esc(packDesc(p))}</p>` : ""}${p.entries ? packIndex(p, 6) : `<p class="ro">还没有条目</p>`}</section>`).join("") || `<p class="ro">还没有分类。新项目的第一条知识进来时会自动建。</p>`}</div>`;
+  RP.innerHTML = `<div class="rph"><b>AI 最近做了什么</b><span class="sp"></span><a data-go="changes">全部</a></div><div class="rpb">${activityList(ov.activity || [], 30)}</div>`;
 }
 function when(s) {
   const d = new Date(s.endsWith("Z") ? s : s.replace(" ", "T"));
@@ -118,80 +281,99 @@ function when(s) {
   return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
 }
 
-// ---------- 知识 ----------
-function mdInline(s) {
-  const codes = []; const ids = new Set(S.data.es.map(e => e.id));
-  s = esc(s).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
-  s = s.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => { const c = codes[+i]; return ids.has(c) ? `<a class="wl" data-goto="${c}"><code>${c}</code></a>` : `<code>${c}</code>`; });
-}
-function md(src) {
-  const out = []; let list = null, fence = null;
-  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
-  for (const l of String(src || "").split("\n")) {
-    if (fence !== null) { if (l.trim().startsWith("```")) { out.push(`<pre><code>${esc(fence)}</code></pre>`); fence = null; } else fence += l + "\n"; continue; }
-    const t = l.trim();
-    if (t.startsWith("```")) { close(); fence = ""; continue; }
-    if (!t) { close(); continue; }
-    if (t.startsWith("> ")) { close(); out.push(`<blockquote>${mdInline(t.slice(2))}</blockquote>`); }
-    else if (/^#{1,4} /.test(t)) { close(); out.push(`<h3>${mdInline(t.replace(/^#+ /, ""))}</h3>`); }
-    else if (/^[-*] /.test(t)) { if (list !== "ul") { close(); out.push("<ul>"); list = "ul"; } out.push(`<li>${mdInline(t.slice(2))}</li>`); }
-    else if (/^\d+\. /.test(t)) { if (list !== "ol") { close(); out.push("<ol>"); list = "ol"; } out.push(`<li>${mdInline(t.replace(/^\d+\. /, ""))}</li>`); }
-    else if (/^\|/.test(t)) { close(); out.push(`<p class="mono" style="white-space:pre-wrap">${esc(t)}</p>`); }
-    else { close(); out.push(`<p>${mdInline(t)}</p>`); }
-  }
-  if (fence !== null) out.push(`<pre><code>${esc(fence)}</code></pre>`);
-  close(); return out.join("");
-}
-const dirOf = p => p.replace(/\*\*.*$/, "").replace(/[^/]*$/, "") || p;
+// ---------- 条目表、分类首页 ----------
 function list(items, key, row) { return items.map(x => `<div class="it ${S.sel[key] === x.id ? "on" : ""}" tabindex="0" data-sel="${key}:${esc(x.id)}">${row(x)}</div>`).join(""); }
-const hay = e => [e.id, e.name, e.title, e.pack, e.subject, ...(e.aliases || []), ...(e.triggers || [])].join(" ").toLowerCase();
-function filtered() {
-  const q = (S.q || "").trim().toLowerCase();
-  return S.data.es.filter(e => (!S.pack || e.pack === S.pack) && (!q || q.split(/\s+/).every(w => hay(e).includes(w))) && (S.filter === "all" || (S.filter === "review" ? ["CHANGED","GONE"].includes(e.fresh) || e.status === "draft" : ["FRESH","TOUCHED"].includes(e.fresh))));
+const FRANK = {GONE: 0, CHANGED: 1, UNKNOWN: 2, TOUCHED: 3, FRESH: 4};
+const COLS = {name: ["条目", e => nameOf(e)], pack: ["分类", e => e.pack], subject: ["主题", e => e.subject || e.subject_key], fresh: ["状态", e => (e.status === "draft" ? 1.5 : FRANK[e.fresh])], verified: ["核实于", e => e.verified_at], used: ["提示 / 打开", e => e.hinted]};
+function table(es, noPack) {
+  const [k, desc] = (S.sort || "").split(":"), cols = Object.keys(COLS).filter(c => !(noPack && c === "pack"));
+  const L = COLS[k] ? es.slice().sort((a, b) => { const x = COLS[k][1](a), y = COLS[k][1](b); return (typeof x === "number" ? x - y : String(x || "").localeCompare(String(y || ""), "zh")) * (desc ? -1 : 1); }) : es;
+  const next = c => k !== c ? c + (c === "used" || c === "verified" ? ":d" : "") : c === "used" || c === "verified" ? (desc ? c : "") : desc ? "" : c + ":d";
+  return `<div class="tw"><table class="bt"><thead><tr>${cols.map(c => `<th class="c-${c}" aria-sort="${k === c ? (desc ? "descending" : "ascending") : "none"}"><button data-sort="${next(c)}">${COLS[c][0]}${k === c ? (desc ? " ↓" : " ↑") : ""}</button></th>`).join("")}</tr></thead><tbody>${L.map(e => `<tr data-goto="${esc(e.id)}" data-nopv><td class="c-name"><a href="#${eHash(e.id)}" data-goto="${esc(e.id)}">${esc(nameOf(e))}</a><small>${esc(e.name ? e.title : e.id)}</small></td>${noPack ? "" : `<td class="c-pack"><span class="sq" style="background:${pcol(e.pack)}"></span>${esc(e.pack)}</td>`}<td class="c-subject">${esc(e.subject || e.subject_key || "")}</td><td class="c-fresh"><span class="st"><span class="dot ${dcls(e.fresh)}"></span>${FL[e.fresh] || esc(e.fresh)}${e.status === "draft" ? "，草稿" : ""}</span></td><td class="c-verified">${esc(e.verified_at || "—")}</td><td class="c-used">${e.hinted ? `${e.hinted} / ${e.followed}` : "—"}</td></tr>`).join("") || `<tr><td colspan="${cols.length}" class="ro">没有条目</td></tr>`}</tbody></table></div>`;
 }
+const byState = es => es.filter(e => S.tf === "review" ? attention(e) : S.tf === "ok" ? ["FRESH","TOUCHED"].includes(e.fresh) && e.status !== "draft" : true);
+const packSeg = () => { const ps = (S.data.ov.packs || []).map(p => p.name); return ps.length > 1 ? seg("pf2", [["", "全部分类"], ...ps.map(p => [esc(p), esc(p)])], S.pack) : ""; };
 function entries() {
-  const typing = document.activeElement && document.activeElement.id === "eq";
-  const L = filtered();
-  top("知识", `· ${S.pack ? `<span class="fchip">${esc(S.pack)}<a data-pack-clear title="看全部分类">${ic("x")}</a></span> ` : ""}${L.length} 条`, seg("mode", [["list","列表"],["code","按代码"]], S.mode) + seg("f", [["all","全部"],["review","要处理"],["ok","正常"]], S.filter));
-  const d = L.find(e => e.id === S.sel.entries) || L[0];
-  const row = e => `<span class="dot ${dcls(e.fresh)}"></span><div><div class="tt">${esc(e.name || e.title)}</div><div class="mt"><span class="mono">${esc(e.id)}</span>${e.kind ? `<span>${esc(KIND[e.kind] || e.kind)}</span>` : ""}<span>${e.status === "draft" ? "草稿" : e.verified_at ? "核实于 " + esc(e.verified_at) : ""}</span></div></div>`;
-  let left;
-  if (S.mode === "code") {
-    const tree = {};
-    L.forEach(e => e.anchors.forEach(a => a.paths.forEach(p => { const k = `${a.repo}:${dirOf(p)}`; (tree[k] = tree[k] || new Set()).add(e); })));
-    const keys = Object.keys(tree).sort();
-    left = keys.map(k => { const [repo, dir] = k.split(":"); return `<div class="tree"><div class="tp">${ic("folder")}<code>${esc(repo)}/${esc(dir)}</code><span class="cnt">${tree[k].size}</span></div>${[...tree[k]].map(e => `<div class="it sub ${S.sel.entries === e.id ? "on" : ""}" tabindex="0" data-sel="entries:${esc(e.id)}"><span class="dot ${dcls(e.fresh)}"></span><div class="tt">${esc(e.title)}</div></div>`).join("")}</div>`; }).join("") || `<div class="empty">没有锚定代码的条目</div>`;
-  } else {
-    // 按 包 → 对象 分组：对象来自 id 的第二段和 codecairn.yml 里的 naming 词表
-    const groups = [];
-    L.forEach(e => { const k = e.pack + "\u0000" + e.subject_key; let g = groups.find(x => x.k === k); if (!g) groups.push(g = {k, pack: e.pack, label: e.subject || e.subject_key, items: []}); g.items.push(e); });
-    const packs = new Set(L.map(e => e.pack));
-    left = groups.map(g => `<div class="group"><span>${packs.size > 1 && !S.pack ? `<span style="color:var(--mute)">${esc(g.pack)} · </span>` : ""}${esc(g.label)}</span><span>${g.items.length}</span></div>${list(g.items, "entries", row)}`).join("") || `<div class="empty">没有条目</div>`;
-  }
-  const search = `<div class="esrch">${ic("search")}<input id="eq" type="search" placeholder="搜 id、短名、标题、旧名、触发词" value="${esc(S.q || "")}" autocomplete="off"></div>`;
-  V.innerHTML = `<div class="panes ${S.det ? "det" : ""}"><div class="lp">${search}${left}</div><div class="dp">${d ? entryDetail(d) : `<div class="empty">没有条目</div>`}</div></div>`;
-  const eq = $("eq");
-  if (typing) { eq.focus(); eq.setSelectionRange(eq.value.length, eq.value.length); }
-  eq.oninput = () => { const pos = eq.selectionStart; S.q = eq.value; entries(); const n = $("eq"); n.focus(); n.setSelectionRange(pos, pos); };
+  if (S.arg) { const e = findEntry(S.arg); return e ? entry(e) : missing(S.arg); }
+  const es = byState(S.data.es.filter(e => !S.pack || e.pack === S.pack));
+  top("全部条目", `${es.length} 条`);
+  V.innerHTML = `<div class="nt wide"><h1>全部条目</h1><div class="ftr">${packSeg()}${seg("tf", [["","全部"],["review","要处理"],["ok","正常"]], S.tf || "")}</div>${table(es)}</div>`;
 }
-function entryDetail(d) {
-  const all = S.data.es, tab = S.dtab;
-  const back = all.filter(e => e.id !== d.id && (e.body || "").includes(d.id));
-  const dirs = new Set(d.anchors.flatMap(a => a.paths.map(p => a.repo + ":" + dirOf(p))));
-  const rel = all.filter(e => e.id !== d.id && !back.includes(e) && e.anchors.some(a => a.paths.some(p => dirs.has(a.repo + ":" + dirOf(p)))));
-  const repos = d.anchors.map(a => a.repo);
-  const scope = d.scope === "global" ? "全局" : repos.length ? "仅 " + repos.join("、") : "本库所有目录";
-  const nClaims = d.anchors.reduce((n, a) => n + Math.max(a.claims.length, 1), 0);
-  return `<div class="dw"><button class="btn back" data-back style="margin-bottom:12px">${ic("back")}返回</button><div class="meta"><span class="chip ${FCHIP[d.fresh] || "c-warn"}"><span class="sq ${dcls(d.fresh)}" style="width:6px;height:6px;border-radius:50%"></span>${FL[d.fresh] || d.fresh}</span>${d.type ? `<span class="chip">${esc(d.type.toUpperCase())} · ${esc(d.kind)}</span>` : ""}<span class="chip">${esc(d.pack)}</span><span class="chip">${esc(scope)}</span>${d.status === "draft" ? `<span class="chip c-warn">草稿</span>` : ""}</div>
-  <h2>${esc(d.name || d.title)}</h2>${d.name ? `<p class="ro" style="margin:-6px 0 12px">${esc(d.title)}</p>` : ""}${propNote(d)}
-  <div class="tabs">${[["body","正文"],["hist",`修改记录${HIST[d.id]?.commits ? ` <span class="cnt">${HIST[d.id].commits.length}</span>` : ""}`],["anchor",`锚点与新鲜度 <span class="cnt">${nClaims}</span>`],["meta","属性"]].map(t => `<button data-dtab="${t[0]}" class="${tab === t[0] ? "on" : ""}">${t[1]}</button>`).join("")}</div>
-  ${tab === "body" ? `<article class="mdv">${md(d.body)}</article>` : ""}
-  ${tab === "hist" ? histView(d.id) : ""}
-  ${tab === "anchor" ? (d.anchors.length ? d.anchors.map(a => `<h4><span class="dot ${dcls(a.status)}" style="margin:0"></span>${esc(a.repo)} <span class="cnt">${esc(FL[a.status] || "未检查")}${a.commits ? ` · 之后 ${a.commits} 个提交` : ""}</span></h4>${a.note ? `<div class="note" style="margin-bottom:10px">${ic("alert")}<span>${esc(a.note)}</span></div>` : ""}<div class="box">${a.claims.length ? a.claims.map(c => `<div class="claim"><span class="dot ${dcls(a.status)}"></span><div style="flex:1"><div>${esc(c.text)}</div><code class="f">${esc(c.file)}</code>${c.fingerprint ? `<div class="diff mono"><div>${esc(c.fingerprint)}</div></div>` : ""}</div></div>`).join("") : a.paths.map(p => `<div class="claim"><span class="dot ${dcls(a.status)}"></span><div><code>${esc(p)}</code></div></div>`).join("")}</div><p class="ro">核实提交 <code>${esc(a.verified || "无")}</code>${a.local ? ` · 本地 <code>${esc(a.local)}</code>` : " · 本机没有登记这个仓库"}</p>`).join("") : `<p class="ro">这条没有锚定代码。</p>`) : ""}
-  ${tab === "meta" ? `<dl class="props"><dt>条目 id</dt><dd class="mono">${esc(d.id)}${d.aliases.length ? `<div style="color:var(--mute)">旧名 ${d.aliases.map(esc).join("、")}</div>` : ""}${d.naming.length ? `<div style="color:var(--warn)">${d.naming.map(esc).join("；")}</div>` : ""}</dd><dt>短名</dt><dd>${esc(d.name || "没写（列表里显示 title）")}</dd><dt>文件</dt><dd class="mono">${esc(d.path)}</dd><dt>核实</dt><dd>${esc(d.verified_at || "还没有")}${d.verified_by ? " · " + esc(d.verified_by) : ""}</dd><dt>上次检查</dt><dd>${esc(d.checked_at ? when(d.checked_at) : "还没有")}</dd><dt>触发词</dt><dd>${d.triggers.map(t => `<span class="chip" style="margin:0 4px 4px 0">${esc(t)}</span>`).join("") || "无"}</dd><dt>作用域</dt><dd>${esc(scope)}</dd><dt>提示效果</dt><dd>被提示 ${d.hinted} 次会话 · 之后被打开 ${d.followed} 次</dd></dl>` : ""}
-  ${back.length || rel.length ? `<div class="links">${back.length ? `<h4>提到这条的条目 <span class="cnt">${back.length}</span></h4>${back.map(e => `<a class="lk" data-goto="${esc(e.id)}"><span class="dot ${dcls(e.fresh)}"></span>${esc(e.title)}</a>`).join("")}` : ""}${rel.length ? `<h4>同一段代码上的条目 <span class="cnt">${rel.length}</span></h4>${rel.map(e => `<a class="lk" data-goto="${esc(e.id)}"><span class="dot ${dcls(e.fresh)}"></span>${esc(e.title)}</a>`).join("")}` : ""}</div>` : ""}</div>
-  ${entryBar(d)}`;
+function missing(id) {
+  top(esc(id));
+  V.innerHTML = `<div class="empty"><div>找不到条目 <code>${esc(id)}</code>。它可能被归档、合并或改名了，<a class="wl" data-go="changes">在修改记录里找</a>。</div></div>`;
+}
+function pack() {
+  const p = (S.data.ov.packs || []).find(x => x.name === S.arg); if (!p) return missing(S.arg);
+  const es = S.data.es.filter(e => e.pack === p.name), as = areas(p);
+  top(`<span class="sq" style="background:${pcol(p.name)}"></span>${esc(p.name)}`, "", `<button class="btn sm" data-pchg="${esc(p.name)}">${ic("git")}修改记录</button>`);
+  V.innerHTML = `<div class="nt wide"><h1>${esc(p.name)}</h1>${p.desc ? `<p class="nsub">${esc(packDesc(p))}</p>` : ""}
+  ${as.length ? `<h2 class="hh" id="h-0">从哪看起</h2>${packIndex(p, 99)}` : ""}
+  <h2 class="hh" id="h-1">全部条目<span class="cnt">${es.length}</span></h2>${table(es, true)}
+  ${p.repos.length ? `<h2 class="hh" id="h-2">覆盖的仓库<span class="cnt">${p.repos.length}</span></h2><p class="repos">${p.repos.map(r => `<code>${esc(r)}</code>`).join("")}</p>` : ""}</div>`;
+  RP.innerHTML = `<div class="rph"><b>关系图</b><span class="sp"></span><a data-go="graph">看全部</a></div><div class="lg-box tall" id="lgraph"></div><div class="rph"><b>最近改动</b></div><div class="rpb">${activityList((S.data.ov.activity || []).filter(a => a.target === p.name || findEntry(a.target)?.pack === p.name), 12)}</div>`;
+  mountGraph($("lgraph"), es, "pack:" + p.name, true);
+}
+
+// ---------- 条目 ----------
+function entry(d) {
+  S.sel.entries = d.id;
+  const hist = S.dtab === "hist", prop = S.data.ib.proposals.find(p => p.id === d.id), id = {id: d.id}, warn = isStale(d) || d.status === "draft" || prop;
+  const acts = S.rw ? `<button class="ib" data-act="open" data-body="${esc(JSON.stringify(id))}" title="在编辑器打开（E）" aria-label="在编辑器打开">${ic("edit")}</button>` : "";
+  const verify = prop ? abtn("驳回提议", "x", "drop", id, "sm dang", "再点一次驳回") + abtn("确认核实", "check", "confirm", id, "sm pri", "", "Y")
+    : (warn ? abtn("重新检查", "refresh", "check", id, "sm") : `<button class="ib" data-act="check" data-body="${esc(JSON.stringify(id))}" title="重新检查引用的代码" aria-label="重新检查">${ic("refresh")}</button>`) + abtn("我已核实", "check", "stamp", id, "sm" + (warn ? " pri" : ""), "再点一次：把核实提交刷到最新");
+  top(`<a href="#pack/${encodeURIComponent(d.pack)}" data-pack="${esc(d.pack)}">${esc(d.pack)}</a>${d.subject ? `<i>/</i>${esc(d.subject)}` : ""}<i>/</i><b>${esc(nameOf(d))}</b>`, "",
+    seg("dtab", [["body","正文"],["hist","修改记录"]], hist ? "hist" : "body") + acts + (S.rw && !warn ? verify : ""));
+  const c = prop ? `codecairn confirm ${d.id}` : isStale(d) ? `codecairn check ${d.id}` : `codecairn stamp ${d.id}`;
+  const notes = d.anchors.filter(a => a.status === "CHANGED" || a.status === "GONE").map(a => `<li><code>${esc(a.repo)}</code> ${a.commits ? `之后有 ${a.commits} 个提交` : FL[a.status]}${a.note ? `：${esc(a.note)}` : ""}</li>`).join("");
+  const box = !warn ? "" : `<div class="co ${isStale(d) ? "bad" : "warn"}"><div class="coh">${ic(prop ? "check" : "alert")}<b>${prop ? "有一条核实提议等你确认" : isStale(d) ? "引用的代码变了，内容可能过期" : "草稿，还没核实"}</b><span class="sp"></span>${S.rw ? verify : ""}</div>${prop ? `<p>${esc(prop.proposer === "cli" ? "命令行" : prop.proposer)}，${esc(when(prop.created))}：${esc(prop.note || "没写复核结论")}</p>` : ""}${notes ? `<ul>${notes}</ul>` : ""}${S.rw ? "" : cmd(c)}</div>`;
+  const heads = [], body = CCMd.render(d.body, findEntry, heads);
+  // 正文自己带的一级标题和标题重复时不再显示一遍
+  const html = body.html.replace(/^<h2 id="h-0">([^<]*)<\/h2>/, (m, t) => heads[0].level === 1 ? (heads.shift(), "") : m);
+  const pr = (icon, k, v) => `<dt>${ic(icon)}${k}</dt><dd>${v}</dd>`;
+  const scope = d.scope === "global" ? "所有项目" : d.anchors.length ? "只在锚定的仓库里提示" : "本库所有目录";
+  const props = `<dl class="props">${pr("pulse", "状态", `<span class="chip ${FCHIP[d.fresh] || "c-warn"}">${FL[d.fresh] || esc(d.fresh)}</span>${d.status === "draft" ? `<span class="chip c-warn">草稿</span>` : ""}`)}${d.kind ? pr("list", "类型", esc(KIND[d.kind] || d.kind)) : ""}${pr("check", "核实", d.verified_at ? `${esc(d.verified_at)}${d.verified_by ? "，" + esc(d.verified_by) : ""}` : "还没有")}${d.anchors.length ? pr("git", "仓库", [...new Set(d.anchors.map(a => a.repo))].map(r => `<code>${esc(r)}</code>`).join("")) : ""}
+    ${S.more ? `${pr("tag", "触发词", d.triggers.map(t => `<span class="tagc">${esc(t)}</span>`).join("") || "无")}${pr("note", "id", `<code>${esc(d.id)}</code>${d.aliases.length ? `<span class="ro">旧名 ${d.aliases.map(esc).join("、")}</span>` : ""}${d.naming.length ? `<span style="color:var(--warn)">${d.naming.map(esc).join("；")}</span>` : ""}`)}${pr("folder", "文件", `<code>${esc(d.path)}</code>`)}${pr("search", "作用域", scope)}${pr("clock", "上次检查", esc(d.checked_at ? when(d.checked_at) : "还没有"))}${pr("chart", "使用", `提示 ${d.hinted} 次会话，之后打开 ${d.followed} 次`)}` : ""}</dl><button class="pmore" data-more>${S.more ? "收起属性" : `更多属性（${d.triggers.length} 个触发词、文件、使用情况）`}</button>`;
+  V.innerHTML = `<div class="nt"><h1>${esc(nameOf(d))}</h1>${d.name && d.name !== d.title ? `<p class="nsub">${esc(d.title)}</p>` : ""}${hist ? histView(d.id) : `${props}${box}<article class="mdv">${html}</article>`}</div>`;
+  entryPanel(d, hist ? [] : heads);
+  status(d);
+}
+function entryPanel(d, heads) {
+  const E = s => [...s].map(findEntry).filter(Boolean), inn = E(LINK.in[d.id]), out = E(LINK.out[d.id]), code = E(LINK.code[d.id]);
+  const nClaims = d.anchors.reduce((n, a) => n + Math.max(a.claims.length, a.paths.length ? 1 : 0), 0);
+  const item = (e, s) => `<a class="ln" href="#${eHash(e.id)}" data-goto="${esc(e.id)}"><b>${esc(nameOf(e))}${isStale(e) ? `<span class="dot d-CHANGED"></span>` : ""}</b>${s ? `<span>${s}</span>` : ""}</a>`;
+  const words = [d.id, ...d.aliases], sec = (t, L, f, empty) => `<div class="rs"><h5>${t}<em>${L.length}</em></h5>${L.map(f).join("") || (empty ? `<div class="tempty">${empty}</div>` : "")}</div>`;
+  const tab = S.rpt, n = inn.length + out.length + code.length;
+  const min = heads.length ? Math.min(...heads.map(h => h.level)) : 0;
+  RP.innerHTML = `<div class="rpt" role="tablist">${[["link","链接",n],["toc","大纲",heads.length],["src","来源",nClaims]].map(t => `<button role="tab" aria-selected="${tab === t[0]}" data-rpt="${t[0]}" class="${tab === t[0] ? "on" : ""}">${t[1]}<em>${t[2] || ""}</em></button>`).join("")}</div>
+  <div class="rpp ${tab === "link" ? "on" : ""}">${n ? `<div class="lg-box" id="lgraph"></div>` : ""}${sec("反向链接", inn, e => item(e, mark(snippet(e, words), words)), "还没有条目提到这条")}${sec("链接到", out, e => item(e, ""), "正文没有提到别的条目")}${code.length ? sec("引用同一段代码", code, e => item(e, "")) : ""}</div>
+  <div class="rpp ${tab === "toc" ? "on" : ""}">${heads.map(h => `<a class="oh" style="--d:${h.level - min}" data-head="${h.id}" tabindex="0">${esc(h.text)}</a>`).join("") || `<div class="tempty">没有小标题</div>`}</div>
+  <div class="rpp ${tab === "src" ? "on" : ""}">${d.anchors.map(a => `<div class="rs src"><h5><span class="dot ${dcls(a.status)}"></span>${esc(a.repo)}<em>${esc(FL[a.status] || "未检查")}</em></h5><p class="ro">核实到 <code>${esc((a.verified || "无").slice(0, 12))}</code>${a.commits ? `，之后 ${a.commits} 个提交` : ""}${a.local ? "" : "。本机没有登记这个仓库"}</p>${a.claims.map(c => `<div class="cl"><div>${esc(c.text)}</div><code>${esc(c.file)}</code>${c.fingerprint ? `<pre>${esc(c.fingerprint)}</pre>` : ""}</div>`).join("") || a.paths.map(p => `<div class="cl"><code>${esc(p)}</code></div>`).join("")}</div>`).join("") || `<div class="tempty">这条没有锚定代码</div>`}</div>`;
+  if (n && tab === "link") mountGraph($("lgraph"), [d, ...new Set([...inn, ...out, ...code.slice(0, 12)])], "e:" + d.id, true, d.id);
+}
+
+// ---------- 关系图谱 ----------
+let G = null;
+function mountGraph(box, es, key, small, focus) {
+  if (!box) return null;
+  const ids = new Set(es.map(e => e.id)), weak = small || S.gweak === "1", edges = [];
+  es.forEach(e => { LINK.out[e.id].forEach(t => { if (ids.has(t) && !(LINK.out[t].has(e.id) && t < e.id)) edges.push({s: e.id, t}); }); if (weak) LINK.code[e.id].forEach(t => { if (ids.has(t) && e.id < t && (!focus || e.id === focus || t === focus)) edges.push({s: e.id, t, weak: true}); }); });
+  const q = () => (S.gq || "").trim().toLowerCase();
+  return CCGraph.mount(box, {nodes: es.map(e => ({id: e.id, label: nameOf(e), color: pcol(e.pack), group: focus ? "" : e.pack, focus: e.id === focus, bad: isStale(e)})), edges},
+    {key: S.ws + "|" + key, small, padRight: small || innerWidth <= 760 ? 0 : 200, open: (id, ev) => go(eHash(id), ev.metaKey || ev.ctrlKey), hit: small ? null : id => !q() || hay(findEntry(id) || {}).includes(q())});
+}
+function graph() {
+  const es = S.data.es.filter(e => !(S.goff || {})[e.pack]), packs = S.data.ov.packs || [];
+  const links = es.reduce((n, e) => n + LINK.out[e.id].size, 0), lone = es.filter(e => !LINK.out[e.id].size && !LINK.in[e.id].size).length;
+  top("关系图谱", `${es.length} 条知识，${links} 个链接`);
+  V.innerHTML = `<div class="gv"><div class="gb" id="gbox" role="img" aria-label="条目关系图，${es.length} 条知识、${links} 个链接。同样的条目在左侧文件树里可以逐条打开"></div>
+  <div class="gc"><input id="gq" type="search" placeholder="高亮条目" value="${esc(S.gq || "")}" autocomplete="off" aria-label="在图谱里高亮条目">
+    ${packs.map(p => `<label><input type="checkbox" data-goff="${esc(p.name)}" ${(S.goff || {})[p.name] ? "" : "checked"}><span class="sq" style="background:${pcol(p.name)}"></span>${esc(p.name)}<em>${p.entries}</em></label>`).join("")}
+    <label class="sepa"><input type="checkbox" id="gweak" ${S.gweak === "1" ? "checked" : ""}><span class="dash"></span>引用同一段代码</label>
+    <p>实线是正文里互相提到。红圈是需要复核。${lone ? `${lone} 条还没有和别的条目互链。` : ""}</p></div>
+  <div class="gz"><button class="ib" data-gz="1.3" aria-label="放大" title="放大">${ic("plus")}</button><button class="ib" data-gz="0.77" aria-label="缩小" title="缩小">${ic("minus")}</button><button class="ib" data-gz="0" aria-label="适应窗口" title="适应窗口">${ic("fit")}</button></div></div>`;
+  G = mountGraph($("gbox"), es, "all");
+  $("gq").oninput = ev => { S.gq = ev.target.value; G.redraw(); };
 }
 
 // ---------- 修改记录 ----------
@@ -220,48 +402,35 @@ function commitCard(c, ctx) {
 }
 function histView(id) {
   const h = HIST[id];
-  if (!h) { loadHist(id); return `<div class="empty" style="height:auto;padding:28px">读修改记录…</div>`; }
+  if (!h || h.stale) loadHist(id);
+  if (!h) { return `<div class="empty" style="height:auto;padding:28px">读修改记录…</div>`; }
   if (h.loading) return `<div class="empty" style="height:auto;padding:28px">读修改记录…</div>`;
   if (h.git === false) return `<p class="ro">知识库不是 git 仓库，没有修改记录。建议 git init，codecairn 的每次自动写入都会单独提交。</p>`;
   if (!h.commits.length) return `<p class="ro">${h.error ? esc(h.error) : "这条还没有提交过的修改。"}</p>`;
   return `<div class="cms">${h.commits.map(c => commitCard(c, id)).join("")}</div>`;
 }
 
-function entryBar(d) {
-  const prop = S.data.ib.proposals.find(p => p.id === d.id);
-  if (!S.rw) {
-    const c = prop ? `codecairn confirm ${d.id}` : ["CHANGED","GONE"].includes(d.fresh) ? `codecairn check ${d.id}` : d.status === "draft" ? `codecairn stamp ${d.id}` : `codecairn brief ${d.id}`;
-    return `<div class="bar"><span class="ro">${ic("edit")}只读：在终端里处理</span><span class="sp" style="flex:1"></span>${cmd(c)}</div>`;
-  }
-  const id = {id: d.id};
-  const main = prop
-    ? abtn("驳回提议", "x", "drop", id, "dang", "再点一次驳回") + abtn("确认核实", "check", "confirm", id, "pri", "", "Y")
-    : abtn("重新检查", "git", "check", id) + abtn("我已核实", "check", "stamp", id, ["CHANGED","GONE"].includes(d.fresh) || d.status === "draft" ? "pri" : "", "再点一次：把核实提交刷到最新");
-  return `<div class="bar">${abtn("在编辑器打开", "edit", "open", id, "", "", "E")}<span class="sp" style="flex:1"></span>${main}</div>`;
-}
-function propNote(d) {
-  const p = S.data.ib.proposals.find(p => p.id === d.id);
-  return p ? `<div class="note" style="margin-bottom:16px">${ic("check")}<span><b>有一条核实提议等你确认</b>（${esc(p.proposer === "cli" ? "命令行" : p.proposer)}，${esc(when(p.created))}）：${esc(p.note || "没写复核结论")}</span></div>` : "";
-}
-
 // ---------- 修改记录（全库）----------
 function changes() {
   const h = HIST["*"];
   const fw = S.cw || "all";
-  top("修改记录", S.pack ? `· ${esc(S.pack)} <a class="clr" data-pack-clear>${ic("x")}</a>` : "· 知识库里每一次改动", seg("cw", [["all","全部"],["ai","AI"],["human","人工"]], fw));
-  if (!h || h.loading) { if (!h) loadHist("*"); V.innerHTML = `<div class="empty">读修改记录…</div>`; return; }
+  top("修改记录", "知识库里每一次改动", seg("cw", [["all","全部"],["ai","AI"],["human","人工"]], fw));
+  if (!h || h.stale) loadHist("*");
+  if (!h || h.loading) { V.innerHTML = `<div class="empty">读修改记录…</div>`; return; }
   if (h.git === false) { V.innerHTML = `<div class="empty">知识库不是 git 仓库，没有修改记录</div>`; return; }
-  const L = h.commits.map(c => ({...c, files: c.files.filter(f => !S.pack || f.pack === S.pack)}))
+  const all = h.commits.map(c => ({...c, files: c.files.filter(f => !S.pack || f.pack === S.pack)}))
     .filter(c => c.files.length && (fw === "all" || (fw === "human" ? c.kind === "human" : c.kind !== "human")));
+  // 一次只画一部分；从别处跳到某次改动时至少画到那一条
+  const at = S.hl ? all.findIndex(c => c.sha.startsWith(S.hl) || S.hl.startsWith(c.short)) : -1, max = Math.max(+S.cn || 40, at + 1), L = all.slice(0, max);
   const days = []; L.forEach(c => { const d = when(c.time).replace(/ \d\d:\d\d$/, ""); let g = days.find(x => x.d === d); if (!g) days.push(g = {d, cs: []}); g.cs.push(c); });
-  V.innerHTML = `<div class="ov">${days.map(g => `<div class="day"><h4>${esc(g.d)}<span class="cnt">${g.cs.length}</span></h4><div class="cms">${g.cs.map(c => commitCard(c, "*")).join("")}</div></div>`).join("") || `<div class="empty" style="height:auto;padding:40px">没有修改记录</div>`}</div>`;
+  V.innerHTML = `<div class="ov nar"><div class="ftr">${packSeg()}</div>${days.map(g => `<div class="day"><h4>${esc(g.d)}<span class="cnt">${g.cs.length}</span></h4><div class="cms">${g.cs.map(c => commitCard(c, "*")).join("")}</div></div>`).join("") || `<div class="empty" style="height:auto;padding:40px">没有修改记录</div>`}${all.length > max ? `<button class="btn more" data-cn="${max + 40}">再显示 ${Math.min(40, all.length - max)} 次（还有 ${all.length - max} 次）</button>` : ""}</div>`;
   if (S.hl) V.querySelector(".cm.hl")?.scrollIntoView({block: "center"});
 }
 
 // ---------- 待核实 ----------
 function inbox() {
   const {items, ib} = S.data;
-  top("待核实", `· ${items.length} 条候选 · ${ib.proposals.length} 条提议`);
+  top("待核实", `${items.length} 条候选 · ${ib.proposals.length} 条提议`);
   const d = items.find(i => i.id === S.sel.inbox) || items[0];
   const row = c => `<span class="dot" style="background:${c.conflict ? "var(--bad)" : c.target === "new" ? "var(--ok)" : "var(--acc)"}"></span><div><div class="tt">${esc(c.claim)}</div><div class="mt"><span>${esc(c.tag)}</span><span class="mono">→ ${esc(c.target)}</span><span>${esc(when(c.created))}</span></div></div>`;
   const props = ib.proposals.map(p => `<div class="it" tabindex="0" data-goto="${esc(p.id)}"><span class="dot" style="background:var(--warn)"></span><div><div class="tt">${esc(p.id)}：${esc(p.note || "等你确认入包")}</div><div class="mt"><span>${esc(p.proposer)}</span><span>${esc(when(p.created))}</span></div></div></div>`).join("");
@@ -272,44 +441,39 @@ function candDetail(c) {
   return `<div class="dw"><button class="btn back" data-back style="margin-bottom:12px">${ic("back")}返回</button><div class="meta"><span class="chip ${c.conflict ? "c-bad" : c.target === "new" ? "c-ok" : "c-acc"}">${esc(c.tag)}</span><span class="chip">置信度 ${esc(c.confidence)}</span></div><h2>${esc(c.claim)}</h2>
   <dl class="props"><dt>目标条目</dt><dd>${target ? `<a class="wl" data-goto="${esc(target.id)}">${esc(target.title)}</a>` : c.target === "new" ? "新建一条" : `<code>${esc(c.target)}</code>`}</dd><dt>来源</dt><dd>${esc(c.source)} · ${esc(when(c.created))}</dd><dt>证据</dt><dd>${esc(c.evidence)}</dd>${c.note ? `<dt>说明</dt><dd>${esc(c.note)}</dd>` : ""}${c.why ? `<dt>为什么要你看</dt><dd>${esc(c.why)}</dd>` : ""}<dt>候选卡</dt><dd class="mono">${esc(c.file)}</dd></dl>
   ${c.confidence === "低" ? `<div class="note">${ic("alert")}<span>置信度低，先在代码里确认再采纳。</span></div>` : ""}
-  ${target ? `<h4>目标条目的速览</h4><article class="mdv box" style="padding:4px 16px">${md((target.body.split("\n").find(l => l.startsWith("> ")) || target.body.split("\n").find(l => l.trim()) || ""))}</article>` : ""}</div>
+  ${target ? `<h4>目标条目的速览</h4><article class="mdv box" style="padding:4px 16px">${CCMd.render((target.body.split("\n").find(l => l.startsWith("> ")) || target.body.split("\n").find(l => l.trim()) || ""), findEntry).html}</article>` : ""}</div>
   ${S.rw ? (() => { const n = S.data.items.filter(i => i.file === c.file).length; return `<div class="bar">${abtn("打开候选卡", "edit", "open", {file: c.file}, "", "", "E")}${target ? `<button class="btn" data-goto="${esc(target.id)}">${ic("book")}去改目标条目</button>` : ""}<span class="sp" style="flex:1"></span>${abtn(n > 1 ? `处理完了，归档这张卡（${n} 条）` : "处理完了，归档", "check", "archive", {file: c.file}, "pri", n > 1 ? `再点一次：这张卡的 ${n} 条一起归档` : "", "A")}</div>`; })()
     : `<div class="bar"><span class="ro">${ic("edit")}只读：核实后改条目，再归档这张卡</span><span class="sp" style="flex:1"></span>${cmd(`codecairn inbox done ${c.file}`)}</div>`}`;
 }
 
 // ---------- 体检 ----------
-const LK = {observe:["c-acc","等你判断"], "fb-incorrect":["c-bad","条目说错"], "fb-incomplete":["c-warn","条目不全"], "fb-wrong":["c-warn","用错条目"], "fb-missed":["c-warn","该用没用"], "fb-irrelevant":["","打开了用不上"], stale:["c-bad","需复核"], conflict:["c-bad","冲突"], "structure-error":["c-bad","结构错误"], gap:["c-warn","知识缺口"], recur:["c-warn","反复出现"], topic:["c-acc","新主题"], missed:["c-warn","路由漏了"], blocked:["c-acc","范围外命中"], overlap:["","可能重复或冲突"], unlinked:["","缺互链"], draft:["c-warn","草稿"], "no-triggers":["","缺触发词"], naming:["","命名"], structure:["","结构提醒"], unused:["","没用过"]};
+const LK = {observe:["c-acc","等你判断"], "fb-incorrect":["c-bad","条目说错"], "fb-incomplete":["c-warn","条目不全"], "fb-wrong":["c-warn","用错条目"], "fb-missed":["c-warn","该用没用"], "fb-irrelevant":["","打开了用不上"], stale:["c-bad","需复核"], conflict:["c-bad","冲突"], contradiction:["c-bad","条目矛盾"], "structure-error":["c-bad","结构错误"], gap:["c-warn","知识缺口"], recur:["c-warn","反复出现"], topic:["c-acc","新主题"], missed:["c-warn","路由漏了"], blocked:["c-acc","范围外命中"], overlap:["","可能重复或冲突"], unlinked:["","缺互链"], draft:["c-warn","草稿"], "no-triggers":["","缺触发词"], naming:["","命名"], structure:["","结构提醒"], unused:["","没用过"]};
 const LS = {done:["c-ok","AI 已处理"], auto:["c-acc","AI 处理中"], tip:["","可选建议"]};
 function lint() {
   const all = S.data.lint, open = all.filter(x => !x.state), order = Object.keys(LK);
   const n = st => all.filter(x => x.state === st).length, nd = n("done"), na = n("auto"), nt = n("tip");
   const L = S.lf === "all" ? all : open;
-  top("体检", `· ${open.length} 项要处理`);
+  top("体检", `${open.length} 项要处理`);
   const g = order.map(k => [k, L.filter(x => x.kind === k)]).filter(x => x[1].length);
   const sw = open.length < all.length ? seg("lf", [["open", `要处理 ${open.length}`], ["all", `全部 ${all.length}`]], S.lf) : "";
   const rest = [nd && `${nd} 条 AI 已经处理完（写进条目、已修好、搁置或只记录）`, na && `${na} 条 AI 会在每日巡检里接着处理（补触发词、分诊）`, nt && `${nt} 条是可选的整理建议（缺互链、命名、从没用过等）`].filter(Boolean);
   const note = rest.length ? `另外 ${rest.join("，")}${S.lf === "all" ? "，现在一起列出，标着状态。" : "，默认不列出，右边切到“全部”能看到。"}` : "";
   const ch = x => x.state ? `<span class="chip ${LS[x.state][0]}" style="margin-right:6px">${LS[x.state][1]}</span>` : "";
   V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${open.length ? `${open.length} 个地方要你看一眼` : "没有要你处理的"}</h1><p>最近 30 天知识库没用好、AI 处理不了的地方，以及不调模型的检查里要人判断的：过期、冲突、知识缺口、反复出现的问题、被作用域拦下。${note}</p></div>${sw}</div>
-  ${g.map(([k, xs]) => `<div class="card" style="margin-top:18px"><h3><span><span class="chip ${LK[k][0]}">${LK[k][1]}</span></span><span class="cnt">${xs.length}</span></h3>${xs.map(x => `<div class="lint${x.state === "done" ? " done" : ""}" ${S.data.es.find(e => e.id === x.id) ? `data-goto="${esc(x.id)}"` : ""}><div style="flex:1"><b>${ch(x)}${esc(x.title)}</b><div class="m">${esc(x.detail)}</div></div>${x.decision ? (S.rw ? `${abtn("同意", "check", "decide-agree", {id: x.decision})}${abtn("不同意", "", "decide-disagree", {id: x.decision})}` : `<code class="ro">codecairn decisions agree ${esc(x.decision)}</code>`) : `<code class="ro">${esc(x.id)}</code>`}</div>`).join("")}</div>`).join("")}</div>`;
+  ${g.map(([k, xs]) => `<div class="card" style="margin-top:18px"><h3><span><span class="chip ${LK[k][0]}">${LK[k][1]}</span></span><span class="cnt">${xs.length}</span></h3>${xs.map(x => `<div class="lint${x.state === "done" ? " done" : ""}" ${S.data.es.find(e => e.id === x.id) ? `data-goto="${esc(x.id)}"` : ""}><div style="flex:1"><b>${ch(x)}${esc(findingName(x))}</b><div class="m">${esc(x.detail)}</div></div>${x.decision ? (S.rw ? `${abtn("同意", "check", "decide-agree", {id: x.decision})}${abtn("不同意", "", "decide-disagree", {id: x.decision})}` : `<code class="ro">codecairn decisions agree ${esc(x.decision)}</code>`) : `<code class="ro">${esc(x.id)}</code>`}</div>`).join("")}</div>`).join("")}</div>`;
 }
 
 // ---------- 可观测性 ----------
 function obs() {
-  top("可观测性", "· 只看本机记录", seg("obs", [["eff","效果"],["ses","会话"],["use","知识使用"],["prob","问题"],["sum","运行"],["route","路由日志"],["distill","沉淀与花费"]], S.obs));
+  top("可观测性", "只看本机记录", seg("obs", [["eff","效果"],["ses","会话"],["use","知识使用"],["prob","问题"],["sum","运行"],["route","路由日志"],["distill","沉淀与花费"]], S.obs));
   ({eff: obsEff, ses: obsSes, sum: obsSum, use: obsUse, prob: obsProb, route: obsRoute, distill: obsDistill})[S.obs]();
 }
 // 知识使用、问题：按时间窗口（7 / 30 / 90 天）单独拉，切过去才拉
 const USE = {};
-async function loadUse(d) {
-  if (USE[d]) return;
-  USE[d] = {loading: true};
-  try { USE[d] = await api("usage?days=" + d); } catch (e) { USE[d] = {error: e.message}; }
-  if (S.view === "obs") render();
-}
+const loadUse = d => refetch(USE, d, "usage?days=" + d);
 function useData() {
   const u = USE[S.ud];
-  if (!u) loadUse(S.ud);
+  if (!u || u.stale) loadUse(S.ud);
   if (!u || u.loading) { V.innerHTML = `<div class="empty">正在统计…</div>`; return null; }
   if (u.error) { V.innerHTML = `<div class="empty">统计失败：${esc(u.error)}</div>`; return null; }
   return u;
@@ -447,7 +611,7 @@ function obsEff() {
     return `<tr><td>${esc(q.id)}</td><td style="max-width:420px">${esc(q.q.length > 60 ? q.q.slice(0, 60) + "…" : q.q)} ${q.hint_kind === "hit" ? `<span class="chip c-acc">命中条目</span>` : q.hint_kind === "catalog" ? `<span class="chip">只给目录</span>` : `<span class="chip">没提示</span>`}</td><td class="num">${q.nokb.n ? Math.round(q.nokb.tools) : "—"} → ${q.kb.n ? Math.round(q.kb.tools) : "—"}</td><td class="num">${q.nokb.n ? fS(q.nokb.secs) : "—"} → ${q.kb.n ? fS(q.kb.secs) : "—"}</td><td class="num">${q.nokb.n ? fK(q.nokb[metric]) : "—"} → ${q.kb.n ? fK(q.kb[metric]) : "—"}</td>${sc ? `<td class="num">${q.nokb.n ? Math.round(q.nokb.score * 100) + "%" : "—"} → ${q.kb.n ? Math.round(q.kb.score * 100) + "%" : "—"}${dd != null && Math.abs(dd) >= 0.5 ? ` <span style="color:var(${dd > 0 ? "--ok" : "--warn"})">${dd > 0 ? "+" : "−"}${Math.abs(Math.round(dd * 100))}</span>` : ""}</td>` : ""}</tr>`; }).join("");
   const errs = (u.runs || []).filter(r => r.error).length;
   V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${esc(h1)}</h1><p>${u.questions} 道题 × 每组 ${u.reps} 次 · ${esc(u.model)} · ${esc(when(u.time))} · ${u.shared_steer ? "两组相同引导" : "未记录共用引导"}${u.embedding_model ? " · "+esc(u.embedding_model) : ""}${u.jev_enabled ? " · Jev 已启用" : ""}</p><p>${paired.length} 道可配对 · ${more} 道增加 token · ${regressions} 道得分下降${p95}${errs ? " · "+errs+" 次失败" : ""}</p><p>${total ? "总 token 含缓存读取。下方各项按题配对取平均。" : "此结果未记录缓存读取，只能比较非缓存读 token。"}</p></div></div>
-  <div class="kpis">${["tools", "code", "secs", "tokens", "total_tokens", "cost", "score"].map(card).join("")}</div>
+  <div class="kpis tagged">${["tools", "code", "secs", "tokens", "total_tokens", "cost", "score"].map(card).join("")}</div>
   <div class="card" style="margin-top:20px;overflow-x:auto"><h3>两组中位数</h3><table class="log wide"><thead><tr><th></th><th class="num">工具调用</th><th class="num">读代码</th><th class="num">耗时</th><th class="num">${tokenLabel}</th><th class="num">费用</th>${sc ? `<th class="num">答对要点（平均）</th><th class="num">要点全中</th><th class="num">和要点矛盾</th>` : ""}<th class="num">总费用</th></tr></thead><tbody>${[["无知识库", N], ["<b>有知识库</b>", K]].map(([n, a]) => `<tr><td>${n}</td><td class="num">${Math.round(a.tools)}</td><td class="num">${Math.round(a.code)}</td><td class="num">${fS(a.secs)}</td><td class="num">${fK(a[metric])}</td><td class="num">$${a.cost.toFixed(4)}</td>${sc ? `<td class="num">${Math.round(a.score * 100)}%</td><td class="num">${a.full}</td><td class="num">${a.contra}</td>` : ""}<td class="num">$${a.total_cost.toFixed(2)}</td></tr>`).join("")}</tbody></table></div>
   <div class="card" style="margin-top:20px;overflow-x:auto"><h3>逐题</h3><table class="log wide"><thead><tr><th></th><th>提问</th><th class="num">工具调用</th><th class="num">耗时</th><th class="num">${tokenLabel}</th>${sc ? `<th class="num">答对要点</th>` : ""}</tr></thead><tbody>${pq}</tbody></table></div>
   </div>`;
@@ -536,7 +700,7 @@ function models() {
     + (cur && !C.find(c => c.name === cur) ? `<option value="${esc(cur)}" selected>${esc(cur)}（找不到）</option>` : "");
   const d = M.distill, miss = missingUsed();
   const benchList = C.filter(c => c.ready || M.bench.includes(c.name));
-  top("模型", "· 服务商、密钥，沉淀和评测用哪个模型");
+  top("模型", "服务商、密钥，沉淀和评测用哪个模型");
   V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${miss.length ? `${miss.length} 个选中的模型还缺密钥` : "模型"}</h1><p>先在下面选一个服务商，填密钥，再从它的模型列表里挑模型。服务商和选择存在 <code>${esc(M.personal)}</code>，密钥存在${esc(M.store)}，都不在知识库里、不进 git。设了同名环境变量时环境变量优先。</p></div></div>
   ${rw ? "" : `<div class="note" style="margin-top:16px">${ic("alert")}<span>这个页面是只读的：在终端里运行 <code>codecairn ui</code> 打开的页面才能改模型和密钥。</span></div>`}
   ${M.warn ? `<div class="note" style="margin-top:16px">${ic("alert")}<span>${esc(M.warn)}</span></div>` : ""}
@@ -607,83 +771,170 @@ async function modelAct(b) {
 }
 
 // ---------- 渲染、交互 ----------
-const views = {overview, inbox, entries, changes, lint, obs, models};
+const views = {overview, inbox, entries, pack, graph, changes, lint, obs, models};
+const HASRP = () => ["overview", "pack"].includes(S.view) || (S.view === "entries" && !!S.arg && !!findEntry(S.arg));
+const wideRP = () => innerWidth > 1100; // 窄屏时右栏接在正文后面
+function layout() {
+  APP.classList.toggle("nol", !S.lo); APP.classList.toggle("nor", !(HASRP() && (S.ro || !wideRP())));
+  APP.classList.toggle("page-" + "graph", S.view === "graph");
+  APP.style.setProperty("--lw", S.lw + "px"); APP.style.setProperty("--rw", S.rw2 + "px");
+  $("rToggle").hidden = !HASRP();
+  $("rToggle").setAttribute("aria-pressed", S.ro); $("lToggle").setAttribute("aria-pressed", S.lo);
+}
 function render() {
-  const [h, ...rest] = location.hash.slice(1).split("/"); S.view = views[h] ? h : "overview";
-  if (S.view === "entries" && rest.length) { const e = findEntry(decodeURIComponent(rest.join("/"))); if (e) { S.sel.entries = e.id; S.det = true; } }
   if (!S.data.ov) return;
-  side(); views[S.view]();
+  const at = S.tabs[S.cur]?.h, y = V.scrollTop;
+  syncTab(); hidePv();
+  layout(); ribbon(); tree(); tabs(); status();
+  if (!HASRP()) RP.innerHTML = "";
+  views[S.view]();
+  // 换了位置回到那个标签上次看到的地方；同一位置重画（文件变了）时不动
+  V.scrollTop = at === S.tabs[S.cur].h && S.goY == null ? y : S.goY || 0; S.goY = null;
+  document.title = tabInfo(S.tabs[S.cur].h)[0] + " · codecairn";
   document.querySelectorAll("[data-back]").forEach(b => b.style.display = S.det && innerWidth <= 980 ? "inline-flex" : "none");
 }
+V.addEventListener("scroll", () => { S.y = V.scrollTop; }, {passive: true});
 function move(dir) {
-  const key = S.view; if (key !== "inbox" && key !== "entries") return;
-  const ids = [...V.querySelectorAll(".it[data-sel]")].map(x => x.dataset.sel.split(":").slice(1).join(":"));
-  const i = ids.indexOf(S.sel[key]) + dir; if (i < 0 || i >= ids.length) return;
-  S.sel[key] = ids[i]; render(); V.querySelector(".it.on")?.scrollIntoView({block: "nearest"});
+  if (S.view === "inbox") {
+    const ids = [...V.querySelectorAll(".it[data-sel]")].map(x => x.dataset.sel.split(":").slice(1).join(":"));
+    const i = ids.indexOf(S.sel.inbox) + dir; if (i < 0 || i >= ids.length) return;
+    S.sel.inbox = ids[i]; render(); V.querySelector(".it.on")?.scrollIntoView({block: "nearest"}); return;
+  }
+  const L = [...$("tree").querySelectorAll("a[href]")], i = L.findIndex(a => a.classList.contains("on")), n = L[i < 0 ? 0 : i + dir];
+  if (n) { go(n.getAttribute("href").slice(1)); $("tree").querySelector("a.on")?.scrollIntoView({block: "nearest"}); }
 }
+const closeDrawer = () => APP.classList.remove("drawer");
 document.addEventListener("click", ev => {
-  const t = ev.target;
-  const cp = t.closest("[data-copy]"); if (cp) { navigator.clipboard?.writeText(cp.dataset.copy).then(() => toast("已复制：" + cp.dataset.copy), () => toast(cp.dataset.copy)); return; }
+  const t = ev.target, fresh = ev.metaKey || ev.ctrlKey;
+  const cp = t.closest("[data-copy]"); if (cp) { ev.preventDefault(); navigator.clipboard?.writeText(cp.dataset.copy).then(() => toast("已复制：" + cp.dataset.copy), () => toast(cp.dataset.copy)); return; }
   if (t.closest("#wsBtn")) { $("wsMenu").hidden = !$("wsMenu").hidden; return; }
-  const w = t.closest("[data-ws]"); if (w) { S.ws = w.dataset.ws; try { localStorage.setItem("cc.ws", S.ws); } catch (e) {} $("wsMenu").hidden = true; S.sel = {entries: "", inbox: ""}; S.pack = ""; reconnect(); load(); return; }
+  const w = t.closest("[data-ws]"); if (w) { S.ws = w.dataset.ws; try { localStorage.setItem("cc.ws", S.ws); } catch (e) {} $("wsMenu").hidden = true; S.sel = {entries: "", inbox: ""}; S.pack = ""; S.q = $("tq").value = ""; clearAll(HIST, USE, EFF, AB); restoreTabs(); S.open = store.get("open." + S.ws, {}); history.replaceState(null, "", "#" + S.tabs[S.cur].h); reconnect(); load().catch(showErr); return; }
+  if (!$("wsMenu").hidden) $("wsMenu").hidden = true;
+  const tx = t.closest("[data-tabx]"); if (tx) { closeTab(+tx.dataset.tabx); return; }
+  const tb = t.closest("[data-tab]"); if (tb) { go(S.tabs[+tb.dataset.tab].h); return; }
+  const nv = t.closest("[data-nav]"); if (nv) { history.go(+nv.dataset.nav); return; }
+  const fo = t.closest("[data-fold]"); if (fo) { const k = fo.dataset.fold; S.open[k] = !(S.open[k] ?? !!fo.dataset.dflt); store.set("open." + S.ws, S.open); tree(); return; }
   const a = t.closest("[data-act]");
   if (a) {
     if (a.dataset.confirm && !a.classList.contains("arm")) { a.classList.add("arm"); a.dataset.label = a.innerHTML; a.textContent = a.dataset.confirm; setTimeout(() => { if (a.isConnected) { a.classList.remove("arm"); a.innerHTML = a.dataset.label; } }, 3000); return; }
     act(a.dataset.act, JSON.parse(a.dataset.body)); return;
   }
   const ma = t.closest("[data-mact]"); if (ma) { modelAct(ma); return; }
-  const g = t.closest("[data-go]"); if (g) { location.hash = g.dataset.go; return; }
-  const o = t.closest("[data-open]"); if (o) { const [v, ...id] = o.dataset.open.split(":"); S.sel[v] = id.join(":"); S.det = true; location.hash = v; render(); return; }
-  const gt = t.closest("[data-goto]"); if (gt) { openEntry(gt.dataset.goto, "body"); return; }
-  const ao = t.closest("[data-acto]"); if (ao && !t.closest("[data-copy]")) { const [id, sha] = ao.dataset.acto.split("|"); S.hl = sha; if (findEntry(id)) openEntry(id, "hist"); else { toast("这条已不在知识库里（归档或删掉了），在修改记录里找"); S.keepHl = true; location.hash = "changes"; } return; }
+  const g = t.closest("[data-go]"); if (g) { ev.preventDefault(); go(g.dataset.go, fresh); return; }
+  const o = t.closest("[data-open]"); if (o) { const [v, ...id] = o.dataset.open.split(":"); if (v === "entries") openEntry(id.join(":"), "body"); else { S.sel[v] = id.join(":"); S.det = true; go(v); } return; }
+  const gt = t.closest("[data-goto]"); if (gt) { ev.preventDefault(); closeDrawer(); openEntry(gt.dataset.goto, "body", fresh); return; }
+  const ao = t.closest("[data-acto]"); if (ao) { const [id, sha] = ao.dataset.acto.split("|"); S.hl = sha; if (findEntry(id)) openEntry(id, "hist", fresh); else { toast("这条已不在知识库里（归档或删掉了），在修改记录里找"); S.pack = ""; S.keepHl = true; go("changes"); } return; }
   const dop = t.closest("[data-dopen]"); if (dop) { S.dopen = dop.dataset.dopen; render(); return; }
-  if (t.closest("[data-pack-clear]")) { S.pack = ""; render(); return; }
-  const s = t.closest("[data-sel]"); if (s) { const [k, ...id] = s.dataset.sel.split(":"); S.sel[k] = id.join(":"); S.det = true; if (k === "entries") history.replaceState(null, "", "#entries/" + encodeURIComponent(S.sel[k])); render(); return; }
+  const hd = t.closest("[data-head]"); if (hd) { $(hd.dataset.head)?.scrollIntoView({block: "start", behavior: "smooth"}); return; }
+  if (t.closest("[data-more]")) { S.more = !S.more; store.set("more", S.more); render(); return; }
+  const gz = t.closest("[data-gz]"); if (gz) { +gz.dataset.gz ? G.zoom(+gz.dataset.gz) : G.fit(); return; }
+  const pc2 = t.closest("[data-pchg]"); if (pc2) { S.pack = pc2.dataset.pchg; go("changes", fresh); return; }
+  const s = t.closest("[data-sel]"); if (s) { const [k, ...id] = s.dataset.sel.split(":"); S.sel[k] = id.join(":"); S.det = true; render(); return; }
   if (t.closest("[data-back]")) { S.det = false; render(); return; }
-  const hi = t.closest("[data-hist]"); if (hi) { openEntry(hi.dataset.hist, "hist"); return; }
-  const up = t.closest("[data-uprob]"); if (up) { S.pe = up.dataset.uprob; S.pf = "all"; S.obs = "prob"; location.hash = "obs"; render(); V.querySelector(".ftr")?.scrollIntoView({block: "start"}); return; }
-  for (const k of ["mode", "f", "dtab", "obs", "rf", "cw", "ud", "uf", "pf", "pe", "lf", "ef", "sx"]) { const b = t.closest(`[data-${k}]`); if (b) { S[k === "f" ? "filter" : k] = b.dataset[k]; if (k === "rf") S.ri = -1; render(); return; } }
+  const hi = t.closest("[data-hist]"); if (hi) { openEntry(hi.dataset.hist, "hist", fresh); return; }
+  const up = t.closest("[data-uprob]"); if (up) { S.pe = up.dataset.uprob; S.pf = "all"; S.obs = "prob"; go("obs"); render(); V.querySelector(".ftr")?.scrollIntoView({block: "start"}); return; }
+  const pf2 = t.closest("[data-pf2]"); if (pf2) { S.pack = pf2.dataset.pf2; render(); return; }
+  const rt2 = t.closest("[data-rpt]"); if (rt2) { S.rpt = rt2.dataset.rpt; store.set("rpt", S.rpt); render(); RP.scrollTop = 0; return; }
+  for (const k of ["dtab", "sort", "tf", "obs", "rf", "cw", "ud", "uf", "pf", "pe", "lf", "ef", "sx", "cn"]) { const b = t.closest(`[data-${k}]`); if (b) { S[k] = b.dataset[k]; if (k === "rf") S.ri = -1; render(); return; } }
   const sr = t.closest("[data-srow]"); if (sr && !t.closest("a")) { S.sx = S.sx === sr.dataset.srow ? "" : sr.dataset.srow; render(); return; }
   const ri = t.closest("[data-ri]"); if (ri) { S.ri = S.ri === +ri.dataset.ri ? -1 : +ri.dataset.ri; render(); return; }
   const pv = t.closest("[data-prov]"); if (pv) { S.prov = pv.dataset.prov; render(); return; }
-  const p = t.closest("[data-pack]"); if (p) { S.pack = p.dataset.pack; location.hash = "entries"; render(); return; }
+  const p = t.closest("[data-pack]"); if (p) { ev.preventDefault(); closeDrawer(); go(p.dataset.pack ? "pack/" + encodeURIComponent(p.dataset.pack) : "entries", fresh); return; }
+  if (t.closest("#nav a")) { closeDrawer(); return; }
+  if (APP.classList.contains("drawer") && !t.closest("aside,.rib,#mMenu")) closeDrawer();
+});
+// 中键：标签页上是关闭，条目上是在新标签里打开
+document.addEventListener("auxclick", ev => {
+  if (ev.button !== 1) return;
+  const tb = ev.target.closest("[data-tab]"); if (tb) { ev.preventDefault(); closeTab(+tb.dataset.tab); return; }
+  const gt = ev.target.closest("[data-goto]"); if (gt) { ev.preventDefault(); openEntry(gt.dataset.goto, "body", true); }
+});
+document.addEventListener("change", ev => {
+  const g = ev.target.closest("[data-goff]"); if (g) { S.goff = {...S.goff, [g.dataset.goff]: !g.checked}; render(); return; }
+  if (ev.target.id === "gweak") { S.gweak = ev.target.checked ? "1" : ""; render(); }
+});
+$("lToggle").onclick = () => { S.lo = !S.lo; store.set("lo", S.lo); layout(); };
+$("rToggle").onclick = () => { S.ro = !S.ro; store.set("ro", S.ro); render(); };
+$("mMenu").onclick = () => APP.classList.toggle("drawer");
+$("newTab").onclick = () => openPal(true);
+$("tq").oninput = () => { S.q = $("tq").value; tree(); $("tree").scrollTop = 0; };
+$("tMode").onclick = () => { S.mode = S.mode === "code" ? "subject" : "code"; store.set("mode", S.mode); tree(); };
+$("tNeed").onclick = () => { S.filter = S.filter === "review" ? "all" : "review"; tree(); };
+$("tFold").onclick = () => { document.querySelectorAll("#tree [data-fold]").forEach(x => { S.open[x.dataset.fold] = false; }); store.set("open." + S.ws, S.open); tree(); };
+// 外观：跟随系统 → 浅色 → 深色
+const TH = {auto: ["auto", "跟随系统"], light: ["sun", "浅色"], dark: ["moon", "深色"]};
+function theme() { const r = document.documentElement; if (S.theme === "auto") delete r.dataset.theme; else r.dataset.theme = S.theme; $("thBtn").innerHTML = ic(TH[S.theme][0]); $("thBtn").dataset.tip = "外观：" + TH[S.theme][1]; $("thBtn").setAttribute("aria-label", "外观：" + TH[S.theme][1]); }
+$("thBtn").onclick = () => { S.theme = {auto: "light", light: "dark", dark: "auto"}[S.theme]; store.set("theme", S.theme); theme(); render(); };
+matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => render());
+// 拖动两边的分隔线调宽度，双击还原
+function grip(el, key, def, sign) {
+  el.addEventListener("pointerdown", ev => {
+    ev.preventDefault(); el.setPointerCapture(ev.pointerId); const x0 = ev.clientX, w0 = S[key]; el.classList.add("on");
+    const mv = e => { S[key] = Math.max(200, Math.min(520, w0 + (e.clientX - x0) * sign)); layout(); };
+    const up = () => { el.classList.remove("on"); el.removeEventListener("pointermove", mv); store.set(key, S[key]); };
+    el.addEventListener("pointermove", mv); el.addEventListener("pointerup", up, {once: true}); el.addEventListener("pointercancel", up, {once: true});
+  });
+  el.addEventListener("dblclick", () => { S[key] = def; store.set(key, def); layout(); });
+}
+grip($("gripL"), "lw", 272, 1); grip($("gripR"), "rw2", 312, -1);
+// 悬停预览：鼠标停在条目链接上，弹出它的速览
+let pvT;
+const pvBox = $("pv");
+function hidePv() { clearTimeout(pvT); pvBox.hidden = true; }
+document.addEventListener("mouseover", ev => {
+  const l = ev.target.closest?.("[data-goto]");
+  if (ev.target.closest?.("#pv")) { clearTimeout(pvT); return; }
+  if (!l || l.closest("[data-nopv]") || !matchMedia("(hover:hover)").matches) { if (!pvBox.hidden) { clearTimeout(pvT); pvT = setTimeout(hidePv, 180); } return; }
+  clearTimeout(pvT);
+  pvT = setTimeout(() => {
+    const e = findEntry(l.dataset.goto); if (!e || !l.isConnected) return;
+    pvBox.innerHTML = `<div class="pvt"><span class="sq" style="background:${pcol(e.pack)}"></span><b>${esc(nameOf(e))}</b>${attention(e) ? `<span class="chip ${isStale(e) ? "c-bad" : "c-warn"}">${isStale(e) ? FL[e.fresh] : "草稿"}</span>` : ""}</div><div class="mdv">${gistOf(e) ? `<p>${CCMd.inline(gistOf(e), findEntry)}</p>` : `<p>${esc(e.title)}</p>`}</div>`;
+    pvBox.hidden = false;
+    const r = l.getBoundingClientRect(), b = pvBox.getBoundingClientRect(), below = r.bottom + b.height + 12 < innerHeight;
+    pvBox.style.left = Math.max(8, Math.min(r.left, innerWidth - b.width - 12)) + "px"; pvBox.style.top = Math.max(8, below ? r.bottom + 6 : r.top - b.height - 6) + "px";
+  }, 380);
 });
 // ⌘K
-const sc = $("scrim"), pq = $("pq"), prs = $("prs"); let pi = 0, PR = [];
-const PAGES = [["home","去总览","overview"],["inbox","去待核实","inbox"],["book","去知识列表","entries"],["git","去修改记录","changes"],["alert","去体检","lint"],["pulse","去可观测性","obs"],["cpu","去模型和密钥","models"]];
+const sc = $("scrim"), pq = $("pq"), prs = $("prs"); let pi = 0, PR = [], palNew = false;
 function pal() {
-  const q = pq.value.trim().toLowerCase();
-  PR = [...PAGES.map(c => ({i: c[0], t: c[1], s: "页面", go: c[2]})), ...(S.data.es || []).map(e => ({i: "book", t: e.name || e.title, s: e.id, k: [e.title, e.pack, e.subject, ...(e.aliases || []), ...(e.triggers || [])].join(" "), v: "entries", id: e.id})), ...(S.data.items || []).map(c => ({i: "inbox", t: c.claim, s: "候选", v: "inbox", id: c.id}))]
-    .filter(r => !q || (r.t + " " + r.s + " " + (r.k || "")).toLowerCase().includes(q)).slice(0, 12);
+  const q = pq.value.trim().toLowerCase(), ws = q.split(/\s+/);
+  const pages = Object.keys(PAGE).filter(v => v !== "inbox" || S.data.items?.length);
+  PR = [...(S.data.es || []).map(e => ({i: "note", t: nameOf(e), s: e.pack, k: [e.id, e.title, e.subject, ...(e.aliases || []), ...(e.triggers || [])].join(" "), h: eHash(e.id)})), ...(S.data.ov?.packs || []).map(p => ({i: "list", t: p.name, s: "分类首页", h: "pack/" + encodeURIComponent(p.name)})), ...pages.map(v => ({i: PAGE[v][1], t: PAGE[v][0], s: "页面", h: v})), ...(S.data.items || []).map(c => ({i: "inbox", t: c.claim, s: "候选", h: "inbox", id: c.id}))]
+    .map(r => ({...r, n: !q ? (r.s === "页面" ? 0 : 1) : ws.every(w => r.t.toLowerCase().includes(w)) ? 0 : ws.every(w => (r.t + " " + r.s + " " + (r.k || "")).toLowerCase().includes(w)) ? 1 : 9}))
+    .filter(r => r.n < 9).sort((a, b) => a.n - b.n).slice(0, 14);
   pi = Math.min(pi, Math.max(PR.length - 1, 0));
   prs.innerHTML = PR.map((r, i) => `<div class="r ${i === pi ? "on" : ""}" data-pi="${i}">${ic(r.i)}<span>${esc(r.t)}</span><small>${esc(r.s)}</small></div>`).join("") || `<div class="r">没有结果</div>`;
+  prs.querySelector(".on")?.scrollIntoView({block: "nearest"});
 }
-function openPal() { sc.hidden = false; pq.value = ""; pi = 0; pal(); pq.focus(); }
-function runPal(r) { sc.hidden = true; if (!r) return; if (r.go) location.hash = r.go; else { S.sel[r.v] = r.id; S.det = true; S.dtab = "body"; if (location.hash === "#" + r.v) render(); else location.hash = r.v; } }
+function openPal(fresh) { palNew = fresh === true; sc.hidden = false; pq.value = ""; pi = 0; pal(); pq.focus(); }
+function runPal(r, fresh) { sc.hidden = true; if (!r) return; if (r.id) { S.sel.inbox = r.id; S.det = true; } S.dtab = "body"; go(r.h, fresh || palNew); }
 $("openPal").onclick = openPal;
 pq.addEventListener("input", () => { pi = 0; pal(); });
-prs.addEventListener("click", e => { const r = e.target.closest("[data-pi]"); if (r) runPal(PR[+r.dataset.pi]); });
+prs.addEventListener("click", e => { const r = e.target.closest("[data-pi]"); if (r) runPal(PR[+r.dataset.pi], e.metaKey || e.ctrlKey); });
 sc.addEventListener("click", e => { if (e.target === sc) sc.hidden = true; });
 document.addEventListener("keydown", e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); sc.hidden ? openPal() : sc.hidden = true; return; }
-  if (!sc.hidden) { if (e.key === "Escape") sc.hidden = true; else if (e.key === "ArrowDown") { pi = Math.min(pi + 1, PR.length - 1); pal(); e.preventDefault(); } else if (e.key === "ArrowUp") { pi = Math.max(pi - 1, 0); pal(); e.preventDefault(); } else if (e.key === "Enter") runPal(PR[pi]); return; }
-  if (e.target.closest("input,textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!sc.hidden) { if (e.key === "Escape") sc.hidden = true; else if (e.isComposing) return; else if (e.key === "ArrowDown") { pi = Math.min(pi + 1, PR.length - 1); pal(); e.preventDefault(); } else if (e.key === "ArrowUp") { pi = Math.max(pi - 1, 0); pal(); e.preventDefault(); } else if (e.key === "Enter") { e.preventDefault(); runPal(PR[pi], e.metaKey || e.ctrlKey); } return; }
+  if (e.key === "Escape") { hidePv(); closeDrawer(); $("wsMenu").hidden = true; if (e.target.id === "tq") { S.q = e.target.value = ""; tree(); e.target.blur(); } return; }
+  if (e.target.closest("input,textarea,select") || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
-  if (k === "j" || e.key === "ArrowDown") { move(1); e.preventDefault(); }
-  else if (k === "k" || e.key === "ArrowUp") { move(-1); e.preventDefault(); }
-  else if (k === "i") location.hash = "inbox";
-  else if (S.rw && (k === "a" || k === "e" || k === "y")) { const b = V.querySelector(`.bar [data-act=${{a: "archive", e: "open", y: "confirm"}[k]}]`); if (b) b.click(); }
-  else if (k === "g") location.hash = "overview";
-  else if (e.key === "/" && $("eq")) { $("eq").focus(); e.preventDefault(); }
-  else if (e.key === "Enter") document.activeElement?.closest?.(".it")?.click();
+  if (e.key === "Enter" || e.key === " ") { const x = document.activeElement; if (x && x !== document.body && !x.matches("a[href],button,summary")) { x.click(); e.preventDefault(); } return; }
+  if (k === "j") move(1);
+  else if (k === "k") move(-1);
+  else if (S.view === "inbox" && (e.key === "ArrowDown" || e.key === "ArrowUp")) { move(e.key === "ArrowDown" ? 1 : -1); e.preventDefault(); }
+  else if (k === "i" && S.data.items?.length) go("inbox");
+  else if (S.rw && (k === "a" || k === "e" || k === "y")) document.querySelector(`.main [data-act=${{a: "archive", e: "open", y: "confirm"}[k]}]`)?.click();
+  else if (k === "g") go("overview");
+  else if (e.key === "/") { S.lo = true; layout(); if (innerWidth <= 760) APP.classList.add("drawer"); $("tq").focus(); e.preventDefault(); }
 });
-addEventListener("hashchange", () => { S.det = false; if (S.keepHl) S.keepHl = false; else S.hl = ""; render(); V.querySelector(".dp")?.scrollTo(0, 0); });
+addEventListener("hashchange", () => { if (parse(location.hash.slice(1)).v !== "inbox") S.det = false; if (S.keepHl) S.keepHl = false; else S.hl = ""; if (S.keepTab) S.keepTab = false; else S.dtab = "body"; render(); RP.scrollTop = 0; });
 // 打开条目：地址栏带上 id（#entries/<id>），浏览器的后退能回到原来的页面
-function openEntry(id, tab) {
+function openEntry(id, tab, fresh) {
   const e = findEntry(id); if (!e) { toast("找不到条目 " + id); return; }
-  S.sel.entries = e.id; S.dtab = tab; S.det = true;
-  const h = "#entries/" + encodeURIComponent(e.id);
-  if (location.hash !== h) { S.keepHl = !!S.hl; location.hash = h; } else render();
+  S.dtab = tab;
+  const h = eHash(e.id);
+  if (location.hash !== "#" + h) { S.keepHl = !!S.hl; S.keepTab = true; }
+  go(h, fresh);
   if (tab === "hist") setTimeout(() => V.querySelector(".cm.hl")?.scrollIntoView({block: "center", behavior: "smooth"}), 60);
 }
 let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(render, 120); });
@@ -693,11 +944,17 @@ let es;
 function reconnect() {
   es?.close();
   es = new EventSource("/api/events" + (S.ws ? "?ws=" + encodeURIComponent(S.ws) : ""));
-  es.addEventListener("ready", () => { $("syncText").textContent = "已同步 · 文件变化时自动刷新"; $("pulse").style.background = ""; });
-  es.addEventListener("change", () => { for (const k in HIST) delete HIST[k]; load().catch(showErr); $("syncText").textContent = "已同步 · " + new Date().toTimeString().slice(0, 5) + " 刚刚更新"; });
+  es.addEventListener("ready", () => { $("syncText").textContent = "已同步"; $("pulse").style.background = ""; });
+  es.addEventListener("change", () => { staleAll(HIST); load().catch(showErr); $("syncText").textContent = new Date().toTimeString().slice(0, 5) + " 更新"; });
   es.onerror = () => { $("syncText").textContent = "连接断了：codecairn ui 还在运行吗？"; $("pulse").style.background = "var(--warn)"; };
 }
 function showErr(e) { V.innerHTML = `<div class="empty">读不了知识库：${esc(e.message)}</div>`; }
+Object.assign(S, {lo: store.get("lo", true), ro: store.get("ro", true), lw: store.get("lw", 272), rw2: store.get("rw2", 312), more: store.get("more", false), rpt: store.get("rpt", "link"), mode: store.get("mode", "subject"), open: store.get("open." + S.ws, {}), theme: store.get("theme", "auto")});
+if (!TH[S.theme]) S.theme = "auto";
+theme();
+restoreTabs();
+// 没带地址打开时回到上次的标签页；带了（通知、命令行 --view）就用它
+if (location.hash.length < 2) history.replaceState(null, "", "#" + S.tabs[S.cur].h);
 reconnect();
 load().catch(showErr);
 })();

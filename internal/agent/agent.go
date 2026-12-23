@@ -104,7 +104,7 @@ func (Claude) Parse(kind string, data map[string]any) (*Event, error) {
 				ev.Files = []string{fp}
 			}
 		}
-	case "stop", "instructions", "session", "compact":
+	case "stop", "instructions", "session", "compact", "locate":
 	default:
 		return nil, core.Errorf("unknown hook kind: %s", kind)
 	}

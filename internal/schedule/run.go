@@ -18,6 +18,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/ledger"
 	"github.com/Episkey-G/codecairn/internal/lint"
+	"github.com/Episkey-G/codecairn/internal/organize"
 	"github.com/Episkey-G/codecairn/internal/triage"
 	"github.com/Episkey-G/codecairn/internal/tune"
 )
@@ -53,6 +54,7 @@ type Last struct {
 	Feedback string `json:"feedback,omitempty"`
 	Audit    string `json:"audit,omitempty"`
 	Memory   string `json:"memory,omitempty"`
+	Organize string `json:"organize,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
 
@@ -188,6 +190,23 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 				if sum.Checked > 0 {
 					last.Memory = triage.FormatMemory(sum, t.Observe, false)
 					out(last.Memory)
+				}
+			}
+			// 整理：包首页、大条目的当前结论、重复合并、矛盾；输入没变的不调模型
+			if mode := decide.Mode(ws.Settings.Organize.Mode, false); mode != decide.Off {
+				if o, err := organize.New(ws, store); err != nil {
+					errs = append(errs, "organize："+err.Error())
+				} else {
+					o.Observe = mode == decide.Observe
+					sum, err := o.Run(out)
+					if err != nil {
+						errs = append(errs, "organize："+err.Error())
+					}
+					last.Organize = sum.String()
+					if o.Observe {
+						last.Organize = "（观察档，没写入）" + last.Organize
+					}
+					out(last.Organize)
 				}
 			}
 		}

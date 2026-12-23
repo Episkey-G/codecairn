@@ -47,7 +47,7 @@
 An entry is a Markdown file with frontmatter. Its anchors say which repository, paths and even which single lines of code it is about, and `verified` records the `origin/main` commit it was checked against, per repository. One entry can span several repositories, which is how a request path through a set of microservices gets written down once.
 
 <p align="center">
-  <img src="docs/assets/ui-anchors.png" width="860" alt="An entry's anchors and freshness in codecairn ui">
+  <img src="docs/assets/ui-anchors.png" width="860" alt="An entry's sources in codecairn ui: anchored repo, verified commit and claims">
   <br><sub>An entry's claims, each pinned to a unique line of code, with the commit it was verified at.</sub>
 </p>
 
@@ -82,8 +82,8 @@ Every hint leaves a receipt: was the entry opened, did the problem come back. `c
 </p>
 
 <p align="center">
-  <img src="docs/assets/ui-entries.png" width="860" alt="codecairn ui: entries with freshness and gists">
-  <br><sub><code>codecairn ui</code>: a local page (no server, no database) to browse packs, freshness, history and usage.</sub>
+  <img src="docs/assets/ui-entries.png" width="860" alt="codecairn ui: file tree, note with properties, and a local graph with backlinks">
+  <br><sub><code>codecairn ui</code>: a local page (no server, no database) with a file tree, tabs, backlinks, outline and a graph of how entries relate.</sub>
 </p>
 
 ## Why codecairn?
@@ -561,13 +561,15 @@ The following services are opt-in. Merge the relevant keys into the existing `ro
 route:
   # embedding_model: nomic-embed-text
   # rerank_model: qwen2.5:1.5b
+  # locate_model: haiku
   jev: false
 ```
 
 1. **Local semantic search.** Start [Ollama](https://docs.ollama.com/api/embed) on the same machine, run `ollama pull nomic-embed-text`, uncomment `embedding_model`, then run `codecairn index`. The CLI sends section text to the loopback embed endpoint and reuses unchanged vectors in `.state/vectors.json`. Re-run index after edits. Prompt queries use the same local service only when literal matching misses. A missing service or index leaves keyword search available. Use a local model and remove the setting to disable it. No separate vector database is required.
 2. **Local reranking.** With Ollama running and a local chat model installed, set `rerank_model` to its tag. When there are competing candidates, the local model selects an ID and indicates whether one entry suffices. An invalid choice or timeout preserves the local ranking. This option takes precedence over Jev for prompt ranking only.
 3. **Hosted relevance checks.** Set `jev: true` and provide `CODECAIRN_JEV_API_KEY` in the environment of the process running codecairn. Never put the key in git. Without both settings, codecairn makes no Jev requests. When enabled, [TypeSafe Jev](https://docs.typesafe.ai/models) receives the prompt and short candidates for ambiguous matches, the question and gist for feedback screening, and candidate claims and entry text for distillation. Enable only for material you can send to TypeSafe. The secret filter is best effort. `log_prompts: off` controls local logs only. The fixed endpoint is `https://api.typesafe.ai/v1/systemone`. Responses are cached by request hash in `.state/jev/`. Timeouts, invalid responses and rate limits preserve the local ranking or the normal review path. Estimates use standard input pricing.
-4. **Inspect a hint.** From a registered source directory run `codecairn --root /path/to/kb find --context "your question"`. This includes enabled integrations and reports missing configuration. Plain `find`, `eval` and `ab hints` remain offline. Check `.state/route-log.jsonl` for the candidates, displayed IDs and optional service usage. Two independent sessions marking the same question and entry irrelevant can lower its priority among alternatives. A single vote cannot suppress the only match.
+4. **Locating the original lines with a cheap model.** Set `locate_model` to a Claude alias such as `haiku` (or a configured `provider/model`). When no trigger matches, a background process sends every entry with line numbers, the last few turns and the prompt to that model, which returns entry IDs and line ranges. The original lines are read from disk and added at the agent's next tool call, so the prompt itself never waits; an answer that uses no tools gets none. It replaces the keyword fallback while enabled. Entries are split into parts of at most about 110,000 characters and queried in parallel, with the entries first so repeated prompts hit the provider's prompt cache. Entry text and recent conversation leave the machine for that model's provider. Results and cost are the `locate` events in `.state/route-log.jsonl`.
+5. **Inspect a hint.** From a registered source directory run `codecairn --root /path/to/kb find --context "your question"`. This includes enabled integrations and reports missing configuration. Plain `find`, `eval` and `ab hints` remain offline. Check `.state/route-log.jsonl` for the candidates, displayed IDs and optional service usage. Two independent sessions marking the same question and entry irrelevant can lower its priority among alternatives. A single vote cannot suppress the only match.
 
 The first prompt of each session inside a registered repository (or at the project root holding one) also gets one short step-saving instruction (search narrowly, read only the lines you need, batch independent reads, stop once the evidence answers the question). It is sent once per session, so after that it sits in the cached history. On 60 real read-only questions it cut tokens by about a quarter on top of the knowledge-base hints without changing the key-point score (`codecairn ab run --steer builtin --steer-on-kb` reproduces this on your own questions). Replace it with `route.steer_file: <file>` (UTF-8, at most 4096 bytes) or turn it off with `route.steer: off`.
 

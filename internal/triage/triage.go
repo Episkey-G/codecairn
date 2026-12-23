@@ -45,9 +45,11 @@ type Item struct {
 	ID, File, Claim, Target, Evidence, Confidence, Note string
 	Conflict                                            bool
 	Created                                             time.Time
-	Sightings                                           int    // 同一目标下被几次会话提到（去重后合并计数）
-	SourceKey                                           string // 候选卡的来源：会话 id 或记忆文件
-	DraftLine                                           string // 草稿条目“待核实”里的原句（草稿转正时核实的就是它）
+	Sightings                                           int      // 同一目标下被几次会话提到（去重后合并计数）
+	SourceKey                                           string   // 候选卡的来源：会话 id 或记忆文件
+	DraftLine                                           string   // 草稿条目“待核实”里的原句（草稿转正时核实的就是它）
+	Retried                                             bool     // 已经带上模型点名的仓库重查过一次
+	ExtraRepos                                          []string // 重查时加上的、模型点了名的仓库（不受 6 个上限）
 }
 
 var (
@@ -153,9 +155,10 @@ type Verdict struct {
 	Verdict  string  `json:"verdict"` // supported | refuted | unverifiable
 	Quotes   []Quote `json:"quotes"`
 	Reason   string  `json:"reason"`
-	Sentence string  `json:"sentence"` // 补充：要并进条目的一句话
-	Old      string  `json:"old"`      // 冲突：条目里要换掉的原句（原样）
-	New      string  `json:"new"`      // 冲突：换成的句子
+	Sentence string  `json:"sentence"`       // 补充：要并进条目的一句话
+	Old      string  `json:"old"`            // 冲突：条目里要换掉的原句（原样）
+	New      string  `json:"new"`            // 冲突：换成的句子
+	Need     string  `json:"need,omitempty"` // 核实不了时：要什么材料、找谁（交给人时直接给人看）
 	// Kind 是代码查不到时的类别：procedure（操作步骤 / SOP）、runtime（某个时间点的运行时现状）、
 	// external（代码在本机没有的仓库或工具里）、code（本该在代码里却没找到）
 	Kind  string `json:"kind"`
@@ -250,7 +253,9 @@ const verifySys = `你在核实一条候选事实是否和代码一致。用 Rea
 path 是仓库内相对路径（相对给定的快照目录），text 从文件里逐字复制 1–3 行（不要改写、不要省略号、不要加行号）。程序会逐字核对，对不上就作废。
 unverifiable 时在 kind 里说明原因类别：procedure = 操作步骤 / SOP（怎么测、怎么查、出错时找谁）；runtime = 某个时间点的运行时现状
 （证书到期日、索引保留、压测数字、IP、资源用量）；external = 依据在给定仓库以外的代码或工具里；code = 本该在给定仓库里却没找到。
-不论哪种 verdict，sentence 都写一句要并进条目的话（≤120 字，写清主体）。
+不论哪种 verdict，sentence 都写一句要并进条目的话（≤120 字，写清主体），候选里的 URL、IP、端口、命令、键名逐字保留。
+搜不到依据只说明“在给定仓库里没找到”，不能据此 refuted，也不能推翻条目里人记下的决定：这种情况答 unverifiable。
+unverifiable 时 need 写清要什么材料才能核实、该找谁或去哪看（≤60 字，例如“生产配置中心里 xxx 的值”）。
 只输出 JSON。`
 
 var verifySchema = map[string]any{"type": "object", "properties": map[string]any{
@@ -263,6 +268,7 @@ var verifySchema = map[string]any{"type": "object", "properties": map[string]any
 	"sentence": map[string]any{"type": "string"},
 	"old":      map[string]any{"type": "string"},
 	"new":      map[string]any{"type": "string"},
+	"need":     map[string]any{"type": "string"},
 }, "required": []string{"verdict", "quotes", "reason"}}
 
 const recheckSys = `你在独立复核一处知识库条目的改动。给你条目里的原句、拟替换的新句，以及从代码远端主分支上逐字取出的代码片段（已核对存在）。
@@ -570,6 +576,31 @@ func (t *Triager) repoDirs(e *core.Entry, it Item) map[string]string {
 			out[n] = p
 		}
 	}
+	for _, n := range it.ExtraRepos {
+		if p, ok := t.WS.Repos[n]; ok && gitx.IsRepo(p) {
+			out[n] = p
+		}
+	}
+	return out
+}
+
+// namedRepos 是 text 里点了名、这次还没给模型查的登记仓库（最多 3 个）。
+func (t *Triager) namedRepos(text string, have map[string]string) []string {
+	var names []string
+	for n := range t.WS.Repos {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var out []string
+	for _, n := range names {
+		if _, ok := have[n]; ok || len(n) < 3 || len(out) >= 3 {
+			continue
+		}
+		p := t.WS.Repos[n]
+		if (strings.Contains(text, n) || strings.Contains(text, filepath.Base(p))) && gitx.IsRepo(p) {
+			out = append(out, n)
+		}
+	}
 	return out
 }
 
@@ -682,6 +713,18 @@ func (t *Triager) verifyEntry(it Item, e *core.Entry) (Action, float64) {
 	if v == nil {
 		return human("模型没给出结果", nil), cost
 	}
+	if v.Verdict == "unverifiable" && !it.Retried && (v.Kind == "external" || v.Kind == "code" || v.Kind == "") {
+		// 交给人之前再查一遍：模型说依据在别的仓库、且点了名的，把那些仓库也给它
+		if more := t.namedRepos(v.Reason+" "+v.Need, repos); len(more) > 0 {
+			again := it
+			again.Retried = true
+			again.ExtraRepos = more
+			again.Evidence = strings.TrimSpace(it.Evidence + " 可能在：" + strings.Join(more, "、"))
+			a, c := t.verifyEntry(again, e)
+			a.Item = it
+			return a, cost + c
+		}
+	}
 	if v.Verdict == "unverifiable" {
 		a, c := t.notInCode(it, e, v)
 		return a, cost + c
@@ -712,7 +755,7 @@ func (t *Triager) verifyEntry(it Item, e *core.Entry) (Action, float64) {
 		if s == "" {
 			s = it.Claim
 		}
-		v.Sentence = s
+		v.Sentence = core.KeepConcrete(s, it.Claim+" "+it.DraftLine, it.Evidence)
 		a := Action{Item: it, Action: "merge", Reason: v.Reason, V: v}
 		return t.apply(a, e), cost
 	}
@@ -911,6 +954,7 @@ func (t *Triager) apply(a Action, e *core.Entry) Action {
 		}
 	case "supersede":
 		fm := len(text) - len(core.BodyOf(text))
+		a.V.New = core.WithHistory(a.V.Old, a.V.New, t.Now().Format("2006-01-02"))
 		text = text[:fm] + strings.Replace(text[fm:], a.V.Old, a.V.New, 1)
 		note = "旧说法：" + a.V.Old + "\n\n新说法：" + a.V.New + "\n\n依据：" + cite + "\n\n理由：" + a.Reason + "\n\n来源候选：" + a.Item.File
 	}

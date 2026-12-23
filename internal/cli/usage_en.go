@@ -17,6 +17,10 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
                                      FRESH / TOUCHED / CHANGED / GONE / UNKNOWN
   check --all [--no-fetch] [--notify]
                                      check every entry (one fetch per repo); results go to state/last-check.txt and freshness.json
+  organize [--observe] [--conflicts]
+                                     tidy up (also runs in the daily schedule; unchanged input costs nothing): pack overview
+                                     OVERVIEW.md, a current-picture section for long entries, auto-merge of duplicate entries
+                                     anchored to the same code (old id kept as alias), contradictions recorded (--conflicts)
   audit <id>… | --pack P | --all [--deep] [--all-names] [--days N]
                                      find facts an entry missed from the start: names introduced in the N days before its
                                      verified commit or used in its watched code that it never explains (cross-repo first);
