@@ -107,7 +107,7 @@ func TestLaunchdInstallUninstall(t *testing.T) {
 	plist := testkit.ReadFile(t, cfg.File)
 	for _, want := range []string{
 		"<string>" + Label + "</string>",
-		"<string>/home/u/.local/bin/codecairn</string>\n\t\t<string>schedule</string>\n\t\t<string>run</string>\n\t\t<string>--catch-up</string>\n\t\t<string>--distill</string>",
+		"<array>\n\t\t<string>/bin/sh</string>\n\t\t<string>-c</string>\n\t\t<string>exec &quot;$0&quot; &quot;$@&quot;</string>\n\t\t<string>/home/u/.local/bin/codecairn</string>\n\t\t<string>schedule</string>\n\t\t<string>run</string>\n\t\t<string>--catch-up</string>\n\t\t<string>--distill</string>",
 		"<key>RunAtLoad</key>\n\t<true/>",
 		"<array>\n\t\t<dict>\n\t\t\t<key>Hour</key>\n\t\t\t<integer>8</integer>\n\t\t\t<key>Minute</key>\n\t\t\t<integer>30</integer>\n\t\t</dict>",
 		"<key>Weekday</key>\n\t\t\t<integer>5</integer>\n\t\t\t<key>Hour</key>\n\t\t\t<integer>18</integer>", // 周摘要
