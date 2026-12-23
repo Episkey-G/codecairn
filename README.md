@@ -446,8 +446,12 @@ With `--distill`, the daily run also re-verifies entries whose code changed (`re
 |---|---|---|
 | the entry still holds after the change | quotes from the remote main branch are checked verbatim; if the entry's identifiers changed (CHANGED), a second prompt that sees only the diff and the quotes must agree; then the entry is re-stamped (`verified_by: agent`) | one or two calls |
 | a sentence is now wrong and the code shows the right one | only that sentence is replaced: it must appear exactly once in the entry, the quotes must check out, and an independent check must agree for each edit | two calls or more |
-| the model can't tell, the change needs a rewrite, or the evidence is elsewhere | left for you, and not asked again until the code changes again | one call |
+| the quotes don't match the code | the model is asked once more for the quotes only; the verdict is dropped if they still don't match | one more call |
+| the first pass can't settle it (can't tell, needs several edits, the independent check disagrees) | a stronger model (`reverify.second_model`, default `sonnet`, `""` to skip) looks again with the full diff and may edit several places; one independent check, which can read the code itself, must agree with every edit or nothing is written | about $0.5–0.9 per entry |
+| the second pass can't settle it either, or the evidence is elsewhere (what is actually deployed, another repository) | left for you, and not asked again until the code changes again | – |
 | stale and unused for `fresh.dormant_days` (90) | dormant: no notification, no tokens, never deleted; it wakes up the next time a hint uses it | 0 tokens |
+
+Spending stops at `triage.max_usd_per_run` (1.0) per run and `distill.monthly_budget_usd` per month (shared with distill and triage; off by default); a second pass that would start past either limit waits for the next run.
 
 Each write is its own commit (entry + `log.md`); `codecairn reverify undo <commit>` reverts it. Run `codecairn reverify --dry-run` to see what it would do, or `codecairn reverify <id>` for one entry. The notification then lists only what is left for you.
 

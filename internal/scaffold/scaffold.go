@@ -43,6 +43,7 @@ const configTmpl = `# codecairn 知识库配置。只写要改的项，其余用
 # reverify:
 #   auto: true                   # 定时任务开了 --distill 时，过期条目自动对照代码复核（还对就刷新，不对就改正，可撤回）
 #   max_items: 10                # 每次最多复核几条，常用的先；模型和花费上限沿用 triage 的配置
+#   second_model: sonnet         # 第一遍判断不了的换这个模型再看一遍，可一次改多处，一条约 0.5–0.9 美元；写 "" 就直接留给人
 # log_file: log.md               # 知识库日志（进 git，只追加）：新建条目、核实结论各记一行；写 - 关闭
 # distill:
 #   project_markers: []          # 只从 cwd 含这些片段的会话里抽候选事实；空表示全部

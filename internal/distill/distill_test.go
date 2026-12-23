@@ -72,6 +72,14 @@ func TestRunLogsTokens(t *testing.T) {
 	if got := MonthSpent(ws, time.Now()); got != 1.0 {
 		t.Fatalf("MonthSpent = %v", got)
 	}
+	// 复核的花费也算进每月额度
+	rec := fmt.Sprintf(`{"time":%q,"cost_usd":0.25}`+"\n", time.Now().UTC().Format(time.RFC3339))
+	if err := os.WriteFile(ws.State("reverify-log.jsonl"), []byte(rec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := MonthSpent(ws, time.Now()); got != 1.25 {
+		t.Fatalf("MonthSpent 没算复核 = %v", got)
+	}
 }
 
 func TestMonthlyBudgetPauses(t *testing.T) {
