@@ -3,6 +3,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -495,6 +496,28 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			p := filepath.Join(store.EntriesDir(h.Entry.Pack), h.Entry.ID+".md")
 			env.out(fmt.Sprintf("%.1f  %s/%s  %s\n     %s\n     依据：%s", h.Score, h.Entry.Pack, h.Entry.ID, h.Entry.Title, core.Display(p), strings.Join(h.Why, "；")))
 		}
+		return 0, nil
+
+	case "recall":
+		if len(rest) > 0 {
+			return 0, core.Errorf("用法：echo '{\"question\":\"…\",\"history\":[{\"role\":\"user\",\"content\":\"…\"}]}' | codecairn recall")
+		}
+		var ask hooks.Ask
+		if err := json.NewDecoder(env.Stdin).Decode(&ask); err != nil {
+			return 0, core.Errorf("recall 从标准输入读 JSON：%v", err)
+		}
+		if strings.TrimSpace(ask.Question) == "" {
+			return 0, core.Errorf("recall 缺 question")
+		}
+		ws, _, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		b, err := index.MarshalJSON(hooks.Recall(context.Background(), ws, ask), "")
+		if err != nil {
+			return 0, err
+		}
+		env.out(strings.TrimSpace(string(b)))
 		return 0, nil
 
 	case "brief":

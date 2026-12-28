@@ -68,6 +68,11 @@ type Settings struct {
 		// LocateModel 不为空时，触发词没命中就在后台让这个模型（如 haiku）读全部条目找出相关的行，
 		// Agent 下一次调用工具时补进原文，代替关键词匹配（bm25）。条目全文和最近几轮对话会发给这个模型的服务商。默认空：不启用。
 		LocateModel string `yaml:"locate_model"`
+		// RecallModel 是 codecairn recall（问答服务同步取条目）用的模型：触发词没有唯一命中、或者是追问时，由它从全部条目里挑。
+		// 条目和提问会发给这个模型的服务商。默认空：recall 只用触发词和关键词。
+		RecallModel string `yaml:"recall_model"`
+		// RecallTimeout 是最多等这个模型几秒，超时就用触发词和关键词的结果。
+		RecallTimeout int `yaml:"recall_timeout"`
 	} `yaml:"route"`
 	Distill struct {
 		// 只处理 cwd 含这些片段的会话；空表示全部捕获到的会话
@@ -248,6 +253,7 @@ func DefaultSettings() Settings {
 	s.Stamp.Mode, s.Stamp.RequireTTY = "agent", true
 	s.Route.MinScore, s.Route.RelToTop, s.Route.TopK, s.Route.HintLimit = 4.0, 0.5, 3, 900
 	s.Route.BM25Min, s.Route.BM25MinTerms = 12.0, 3
+	s.Route.RecallTimeout = 15
 	s.Distill.Model, s.Distill.BudgetPerCall = "haiku", "0.2"
 	s.Distill.SinceDays, s.Distill.Limit, s.Distill.MaxSourceChars = 3, 30, 9000
 	s.Report.SkipDirs = []string{"private-var", "private-tmp"}

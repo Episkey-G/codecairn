@@ -228,8 +228,8 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool, u *Retrieval) string 
 	recent := recentSetting(ws, realOrEmpty(ev.Cwd), ev.Text, inScope, statuses)
 	if recent != nil && (len(hits) == 0 || len(hits) == 1 && hits[0].Entry.ID == recent.Entry.ID) {
 		hits = []match.Hit{*recent}
-	} else if len(hits) == 0 && cfg.LocateModel != "" {
-		// 字面没命中：交给后台的模型去找，代替关键词匹配
+	} else if len(hits) == 0 && cfg.LocateModel != "" && (dry || ev.SessionID != "") {
+		// 字面没命中：交给后台的模型去找，代替关键词匹配。没有会话 id 时没有下一次工具 hook 来取结果，照旧用关键词匹配
 		if !dry && ev.SessionID != "" && len(inScope) > 0 && !distilling() && !strings.HasPrefix(ev.Text, "/") && !strings.HasPrefix(ev.Text, "<") {
 			if err := startLocate(ws, ev); err != nil {
 				ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": "locate", "error": err.Error()})

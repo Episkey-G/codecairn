@@ -41,6 +41,9 @@ const locateMax = 8000
 
 const locateTimeout = 60 * time.Second
 
+// locatePicks 是每份条目最多返回几条。
+const locatePicks = 3
+
 const locateSystem = `你是知识库检索器。下面是一个内部知识库的条目，每行前面有行号。用户消息里会给出一个工程师对 AI 编程助手说的话（可能带最近几轮对话）。
 找出对完成“当前提问”真正有帮助的条目和行段。规则：
 - 只返回能提供具体事实、步骤或排障依据的条目；仅仅名词相同、话题沾边的不算。
@@ -115,14 +118,31 @@ func onLocate(ws *core.Workspace, ev *agent.Event) string {
 	if err != nil {
 		panic(err)
 	}
-	parts := locateParts(ws, index.LoadRoute(ws).Entries)
-	msg := locateMessage(recentTurns(tp), text)
 	ctx, cancel := context.WithTimeout(context.Background(), locateTimeout)
 	defer cancel()
 	start := time.Now()
+	all, usage, errs := askPicks(ctx, client, locateParts(ws, index.LoadRoute(ws).Entries, locateSystem), locateMessage(recentTurns(tp), text))
+	for _, err := range errs {
+		ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": "locate", "error": err.Error()})
+	}
+	ids := make([]string, len(all))
+	for i, p := range all {
+		ids[i] = p.ID
+	}
+	ledger.LogRoute(ws, "locate", ev.SessionID, ev.Cwd, ids, map[string]any{"secs": round1(time.Since(start).Seconds()), "usage": usage})
+	if len(all) > 0 && jobOf(locatePath(ws, ev.SessionID, ".json")) == job {
+		if err := index.WriteJSONAtomic(locatePath(ws, ev.SessionID, ".out.json"), locateResult{Job: job, Picks: all}); err != nil {
+			panic(err)
+		}
+	}
+	return ""
+}
+
+// askPicks 把几份条目同时问一遍，合并返回的条目和行号：各份的第一名排在前面，再是第二名。
+// 有的份出错时，其余份的结果照样返回。
+func askPicks(ctx context.Context, client llm.Client, parts []string, msg string) (all []locatePick, usage llm.Usage, failed []error) {
 	picks := make([][]locatePick, len(parts))
 	errs := make([]error, len(parts))
-	var usage llm.Usage
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for i, part := range parts {
@@ -143,27 +163,17 @@ func onLocate(ws *core.Workspace, ev *agent.Event) string {
 	wg.Wait()
 	for _, err := range errs {
 		if err != nil {
-			ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": "locate", "error": err.Error()})
+			failed = append(failed, err)
 		}
 	}
-	// 各份的第一名排在前面，再是第二名
-	var all []locatePick
-	var ids []string
-	for rank := 0; rank < 3; rank++ {
+	for rank := 0; rank < locatePicks; rank++ {
 		for _, ps := range picks {
 			if rank < len(ps) {
 				all = append(all, ps[rank])
-				ids = append(ids, ps[rank].ID)
 			}
 		}
 	}
-	ledger.LogRoute(ws, "locate", ev.SessionID, ev.Cwd, ids, map[string]any{"secs": round1(time.Since(start).Seconds()), "usage": usage})
-	if len(all) > 0 && jobOf(locatePath(ws, ev.SessionID, ".json")) == job {
-		if err := index.WriteJSONAtomic(locatePath(ws, ev.SessionID, ".out.json"), locateResult{Job: job, Picks: all}); err != nil {
-			panic(err)
-		}
-	}
-	return ""
+	return all, usage, failed
 }
 
 var pickRe = regexp.MustCompile(`(?s)\[.*\]`)
@@ -177,7 +187,7 @@ func parsePicks(text string) ([]locatePick, error) {
 }
 
 // locateParts 把条目按包和 id 的固定顺序拼成几份大小相近的系统提示。顺序固定，改一条只影响它所在那份的缓存。
-func locateParts(ws *core.Workspace, entries []*match.Entry) []string {
+func locateParts(ws *core.Workspace, entries []*match.Entry, system string) []string {
 	var texts []string
 	total := 0
 	for _, e := range entries {
@@ -206,7 +216,7 @@ func locateParts(ws *core.Workspace, entries []*match.Entry) []string {
 	var out []string
 	for _, p := range parts {
 		if p != "" {
-			out = append(out, locateSystem+p)
+			out = append(out, system+p)
 		}
 	}
 	return out
