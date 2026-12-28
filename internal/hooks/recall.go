@@ -100,9 +100,12 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 	}
 	sure := out.Via == "trigger" && len(hits) == 1 && len(ask.History) == 0
 	if cfg.RecallModel != "" && !sure && text != "" {
-		picks, model, err := recallByModel(ctx, ws, entries, text, ask.History)
+		picks, model, err := pickByModel(ctx, ws, cfg.RecallModel, time.Duration(cfg.RecallTimeout)*time.Second, outlineParts(ws, entries), text, ask.History)
 		out.Model = model
 		if err == nil {
+			if cfg.TopK > 0 && len(picks) > cfg.TopK {
+				picks = picks[:cfg.TopK]
+			}
 			out.Via = "model"
 			out.Entries = recallEntries(ws, byID, picks, "")
 			return out
@@ -123,9 +126,9 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 	return out
 }
 
-// recallByModel 让模型挑条目。有一份没问成就算失败：漏掉的那份里可能正好有要找的条目。
-func recallByModel(ctx context.Context, ws *core.Workspace, entries []*match.Entry, text string, history []Turn) ([]locatePick, *RecallModel, error) {
-	name := ws.Settings.Route.RecallModel
+// pickByModel 让模型结合前几轮对话挑条目，recall 和后台查找（locate.go）共用。parts 是给它看的条目，几份同时问。
+// 有一份没问成就返回错误：漏掉的那份里可能正好有要找的条目；问成的那几份挑出的条目照样返回。
+func pickByModel(ctx context.Context, ws *core.Workspace, name string, timeout time.Duration, parts []string, text string, history []Turn) ([]locatePick, *RecallModel, error) {
 	client, err := llm.New(ws, name)
 	if err != nil {
 		return nil, nil, err
@@ -138,13 +141,10 @@ func recallByModel(ctx context.Context, ws *core.Workspace, entries []*match.Ent
 		}
 		turns = append(turns, "【"+who+"】"+core.Head(strings.TrimSpace(t.Content), 600))
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(ws.Settings.Route.RecallTimeout)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
-	picks, usage, errs := askPicks(ctx, client, outlineParts(ws, entries), locateMessage(strings.Join(turns, "\n"), text))
-	if k := ws.Settings.Route.TopK; k > 0 && len(picks) > k {
-		picks = picks[:k]
-	}
+	picks, usage, errs := askPicks(ctx, client, parts, locateMessage(strings.Join(turns, "\n"), text))
 	return picks, &RecallModel{Name: name, Secs: round1(time.Since(start).Seconds()), Usage: usage}, errors.Join(errs...)
 }
 

@@ -26,7 +26,9 @@ import (
 	"github.com/Episkey-G/codecairn/internal/render"
 )
 
-// 触发词没命中时，让便宜模型读带行号的全部条目，只返回“条目 + 行号”，再由程序取原文（route.locate_model）。
+// 触发词没命中时，让便宜模型读带行号的全部条目和前几轮对话，只返回“条目 + 行号”，再由程序取原文（route.locate_model）。
+// 挑条目和 codecairn recall 是同一套（recall.go 的 pickByModel），但给全文不给目录：真实的编程提问里，
+// 答案常在标题看不出来的行里，只给目录会漏（100 条提问里，全文找到 36 条，目录 23～29 条）。
 // 模型要几秒，所以提问 hook 只启动后台进程，结果等 Agent 下一次调用工具时补进上下文：
 //
 //	hook prompt → state/locate/<会话>.json（任务） → hook locate（后台） → <会话>.out.json（结果） → hook tool 注入
@@ -61,6 +63,22 @@ type locatePick struct {
 type locateResult struct {
 	Job   string       `json:"job"`
 	Picks []locatePick `json:"picks"`
+}
+
+// appPrompts 是编程助手的客户端自己发的提示的开头（Codex 的“猜下一句”和内置代码审查），不是用户在问。
+var appPrompts = []string{"This is an app-generated request", "Review the current code changes (staged, unstaged, and untracked files)"}
+
+// notAsked 表示这段提示不是用户的提问：斜杠命令、系统注入的内容、客户端自己发的提示。不值得为它调一次模型。
+func notAsked(text string) bool {
+	if strings.HasPrefix(text, "/") || strings.HasPrefix(text, "<") {
+		return true
+	}
+	for _, p := range appPrompts {
+		if strings.HasPrefix(text, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func locatePath(ws *core.Workspace, sessionID, ext string) string {
@@ -115,22 +133,18 @@ func onLocate(ws *core.Workspace, ev *agent.Event) string {
 	job, _ := ev.Raw["job"].(string)
 	text, _ := ev.Raw["prompt"].(string)
 	tp, _ := ev.Raw["transcript_path"].(string)
-	client, err := llm.New(ws, ws.Settings.Route.LocateModel)
+	all, model, err := pickByModel(context.Background(), ws, ws.Settings.Route.LocateModel, locateTimeout, locateParts(ws, index.LoadRoute(ws).Entries, locateSystem), text, sessionTurns(tp, text))
 	if err != nil {
-		panic(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), locateTimeout)
-	defer cancel()
-	start := time.Now()
-	all, usage, errs := askPicks(ctx, client, locateParts(ws, index.LoadRoute(ws).Entries, locateSystem), locateMessage(recentTurns(tp), text))
-	for _, err := range errs {
 		ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": "locate", "error": err.Error()})
+	}
+	if model == nil {
+		return ""
 	}
 	ids := make([]string, len(all))
 	for i, p := range all {
 		ids[i] = p.ID
 	}
-	ledger.LogRoute(ws, "locate", ev.SessionID, ev.Cwd, ids, map[string]any{"secs": round1(time.Since(start).Seconds()), "usage": usage})
+	ledger.LogRoute(ws, "locate", ev.SessionID, ev.Cwd, ids, map[string]any{"secs": model.Secs, "usage": model.Usage})
 	if len(all) > 0 && jobOf(locatePath(ws, ev.SessionID, ".json")) == job {
 		if err := index.WriteJSONAtomic(locatePath(ws, ev.SessionID, ".out.json"), locateResult{Job: job, Picks: all}); err != nil {
 			panic(err)
@@ -272,15 +286,30 @@ func locateMessage(turns, text string) string {
 	return turns + "当前提问：\n" + text + "\n\n只输出 JSON 数组。"
 }
 
-// recentTurns 是会话记录里最近 4 段用户和助手的文字，不含工具调用。
-func recentTurns(path string) string {
-	var turns []string
-	for i, s := range strings.Split("\n"+distill.TranscriptText(path, 0), "\n【") {
-		if i > 0 && !strings.HasPrefix(s, "工具") {
-			turns = append(turns, "【"+core.Head(s, 600))
+// sessionTurns 是会话记录里当前提问之前的对话。Agent 边调工具边说话，一轮里有很多段文字，
+// 只留每轮最后一段（结论）；否则最近几段全是“我看看…”，看不到用户上一句问的是什么。
+func sessionTurns(path, current string) []Turn {
+	var turns []Turn
+	for _, s := range strings.Split("\n"+distill.TranscriptText(path, 0), "\n【") {
+		role, text := "", ""
+		if t, ok := strings.CutPrefix(s, "用户】"); ok {
+			role, text = "user", t
+		} else if t, ok := strings.CutPrefix(s, "助手】"); ok {
+			role, text = "assistant", t
+		} else {
+			continue
 		}
+		if n := len(turns); role == "assistant" && n > 0 && turns[n-1].Role == role {
+			turns[n-1].Content = text
+			continue
+		}
+		turns = append(turns, Turn{role, text})
 	}
-	return strings.Join(turns[max(0, len(turns)-4):], "\n")
+	// 后台进程启动时，当前提问可能已经写进会话记录了
+	if n := len(turns); n > 0 && turns[n-1].Role == "user" && core.Head(strings.TrimSpace(turns[n-1].Content), 200) == core.Head(strings.TrimSpace(current), 200) {
+		turns = turns[:n-1]
+	}
+	return turns
 }
 
 // takeLocate 取走后台查到的原文；没查完、已经取过、或是子代理在调工具时为空。

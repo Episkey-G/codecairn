@@ -75,7 +75,7 @@ func TestLocateDeliversOriginalLinesOnNextTool(t *testing.T) {
 	if !strings.Contains(prompt, "导出总是超时") || !strings.Contains(prompt, "我看看窗口设置") || strings.Contains(prompt, "secret-dir") || !strings.Contains(prompt, "当前提问：\n按刚才说的改一下") {
 		t.Fatal(prompt)
 	}
-	if args := tk.ReadFile(t, filepath.Join(out, "args")); !strings.Contains(args, "=== 条目 export") || strings.Contains(args, "status: verified") {
+	if args := tk.ReadFile(t, filepath.Join(out, "args")); !strings.Contains(args, "=== 条目 export") || !strings.Contains(args, lines[last-1]) || strings.Contains(args, "status: verified") {
 		t.Fatal(args)
 	}
 	if s := tool("sub"); s != "" {
@@ -98,12 +98,39 @@ func TestLocateDeliversOriginalLinesOnNextTool(t *testing.T) {
 	}
 }
 
+// Agent 一轮里边调工具边说很多段话：上文只留每轮最后一段，才看得到用户前两句问的是什么。
+// 当前提问已经写进会话记录时不重复给。
+func TestLocateSeesEarlierQuestionsNotToolChatter(t *testing.T) {
+	root, gw, out := locateSetup(t)
+	tr := filepath.Join(out, "t.jsonl")
+	say := func(s string) string {
+		return `{"type":"assistant","message":{"content":[{"type":"text","text":"` + s + `"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}` + "\n"
+	}
+	user := func(s string) string { return `{"type":"user","message":{"content":"` + s + `"}}` + "\n" }
+	tk.WriteFile(t, tr, user("导出总是超时")+say("先看配置")+say("再看日志")+say("原因是窗口太小")+
+		user("那怎么调")+say("查一下参数")+say("看看代码")+say("跑个测试")+say("改 window 就行")+user("撤掉呢，会影响别的吗"))
+	reply(t, `[{"id":"export","lines":[[1,999]]}]`)
+	hook(t, "prompt", map[string]any{"session_id": "s", "cwd": gw, "prompt": "撤掉呢，会影响别的吗", "transcript_path": tr}, root)
+	runJob(t, root, "s")
+	p := tk.ReadFile(t, filepath.Join(out, "prompt"))
+	for _, want := range []string{"【用户】导出总是超时", "【助手】原因是窗口太小", "【用户】那怎么调", "【助手】改 window 就行"} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("缺 %s：%s", want, p)
+		}
+	}
+	if strings.Contains(p, "先看配置") || strings.Contains(p, "跑个测试") || strings.Count(p, "撤掉呢") != 1 {
+		t.Fatal(p)
+	}
+}
+
 func TestLocateOnlyOnMiss(t *testing.T) {
 	root, gw, _ := locateSetup(t)
 	job := filepath.Join(root, ".state/locate/s.json")
-	hook(t, "prompt", map[string]any{"session_id": "s", "cwd": gw, "prompt": "/compact 一下现在的会话"}, root)
-	if _, err := os.Stat(job); err == nil {
-		t.Fatal("斜杠命令不该查")
+	for _, text := range []string{"/compact 一下现在的会话", "This is an app-generated request for a suggested next user message."} {
+		hook(t, "prompt", map[string]any{"session_id": "s", "cwd": gw, "prompt": text}, root)
+		if _, err := os.Stat(job); err == nil {
+			t.Fatalf("不是用户的提问，不该查：%s", text)
+		}
 	}
 	t.Setenv("CODECAIRN_DISTILL", "1")
 	hook(t, "prompt", map[string]any{"session_id": "s", "cwd": gw, "prompt": "按刚才说的改一下"}, root)
