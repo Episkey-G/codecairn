@@ -613,7 +613,7 @@ echo '{"question":"and how do I undo that?","history":[{"role":"user","content":
 
 **Who does what.** codecairn says which entries to read, which lines, and whether the code behind them has changed since they were verified. It never writes an answer. Your service owns the conversation, passes the recent turns in `history`, fetches live data, and answers. An empty `entries` means the knowledge base has nothing on this.
 
-**How it picks.** On a question without history, a single trigger match that full-text keywords also clearly point to is returned at once. Otherwise, if `route.recall_model` is set, that model sees an outline of all entries (titles, keywords, symptoms, gist, section headings) plus the last four turns, and picks up to three; if it picks none, a single trigger match is kept. If it fails or takes longer than `route.recall_timeout` seconds (default 15), you get the local trigger and keyword result with the reason in `error`. Without `recall_model` nothing leaves the machine.
+**How it picks.** On a question without history, a single trigger match that full-text keywords also clearly point to is returned at once. Otherwise, if `route.recall_model` is set, that model sees an outline of all entries (titles, keywords, symptoms, gist, section headings) plus the last four turns, and picks up to three. A single trigger match is never dropped: if the model picks something else, it is added last. If it fails or takes longer than `route.recall_timeout` seconds (default 15), you get the local trigger and keyword result with the reason in `error`. Without `recall_model` nothing leaves the machine.
 
 ```yaml
 route:

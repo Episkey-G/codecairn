@@ -110,7 +110,8 @@ func TestRecallAsksModelWhenKeywordsDisagreeWithTrigger(t *testing.T) {
 	root, _ := recallSetup(t)
 	reply(t, `[{"id":"export","lines":[[1,999]]}]`)
 	r := recall(t, root, hooks.Ask{Question: "签名校验改完之后，cron 上的 make export-retry 重跑导出任务要改吗"})
-	if r.Via != "model" || r.Error != "" || recalledIDs(r) != "export" {
+	// 模型挑的排前面，触发词命中的那条附在后面：两边都可能是对的
+	if r.Via != "model" || r.Error != "" || recalledIDs(r) != "export,sig" {
 		t.Fatalf("%+v", r)
 	}
 	// 模型一条都没给时，保留触发词命中的那条；带上文的追问没有这个保底

@@ -109,24 +109,48 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 		out.Model = model
 		if err != nil {
 			out.Error = err.Error()
-		} else if found := recallEntries(ws, byID, picks, ""); len(found) > 0 || !single {
-			out.Via, out.Entries = "model", found
-			return out
+		} else {
+			found := recallEntries(ws, byID, picks)
+			if single && len(found) > 0 {
+				found = recallEntries(ws, byID, keepTrigger(picks, hits[0], cfg.TopK))
+			}
+			if len(found) > 0 || !single {
+				out.Via, out.Entries = "model", found
+				return out
+			}
 		}
 		// 走到这里是模型出错，或者触发词唯一命中而模型一条都没给：便宜模型偶尔会对有答案的问题返回空，保留触发词那条
 	}
 	var picks []locatePick
 	var why []string
 	for _, h := range hits {
-		p := locatePick{ID: h.Entry.ID}
-		if h.Section.Start > 0 {
-			p.Lines = [][2]int{{h.Section.Start, h.Section.End}}
-		}
-		picks = append(picks, p)
+		picks = append(picks, hitPick(h))
 		why = append(why, strings.Join(h.Why[:min(2, len(h.Why))], "；"))
 	}
 	out.Entries = recallEntries(ws, byID, picks, why...)
 	return out
+}
+
+func hitPick(h match.Hit) locatePick {
+	p := locatePick{ID: h.Entry.ID}
+	if h.Section.Start > 0 {
+		p.Lines = [][2]int{{h.Section.Start, h.Section.End}}
+	}
+	return p
+}
+
+// keepTrigger 在模型没挑触发词唯一命中的那条时，把它附在最后：实测里模型也会挑错，两边各有对的时候，
+// 多给一条比漏掉正确的那条好。总数仍不超过 topK（topK 为 1 时两条都给）。
+func keepTrigger(picks []locatePick, h match.Hit, topK int) []locatePick {
+	for _, p := range picks {
+		if p.ID == h.Entry.ID {
+			return picks
+		}
+	}
+	if topK > 1 && len(picks) >= topK {
+		picks = picks[:topK-1]
+	}
+	return append(picks, hitPick(h))
 }
 
 // clearLead 是全文关键词得分第一的条目要领先第二名多少倍，才算明显指向它。
