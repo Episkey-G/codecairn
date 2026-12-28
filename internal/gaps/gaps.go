@@ -27,18 +27,22 @@ import (
 
 // Rec 是 route-log.jsonl 的一行。
 type Rec struct {
-	Time      string    `json:"time"`
-	Event     string    `json:"event"`
-	SessionID string    `json:"session_id"`
-	Cwd       string    `json:"cwd"`
-	IDs       []string  `json:"ids"`
-	Miss      bool      `json:"miss"`
-	Q         string    `json:"q"`
-	Tool      string    `json:"tool"`
-	Catalog   []string  `json:"catalog"`      // 没命中时给了哪些包的条目目录
-	Skipped   int       `json:"skipped_seen"` // 命中了、但本会话已经提示过的条目数
-	Chars     int       `json:"chars"`        // 这次注入了多少字（旧日志没有这个字段）
-	T         time.Time `json:"-"`
+	Time      string   `json:"time"`
+	Event     string   `json:"event"`
+	SessionID string   `json:"session_id"`
+	Cwd       string   `json:"cwd"`
+	IDs       []string `json:"ids"`
+	Miss      bool     `json:"miss"`
+	Q         string   `json:"q"`
+	Tool      string   `json:"tool"`
+	Catalog   []string `json:"catalog"`      // 没命中时给了哪些包的条目目录
+	Skipped   int      `json:"skipped_seen"` // 命中了、但本会话已经提示过的条目数
+	Chars     int      `json:"chars"`        // 这次注入了多少字（旧日志没有这个字段）
+	Via       string   `json:"via"`          // tool 事件：locate 是后台找原文补进来的（route.locate_model），不是碰代码时的提示
+	Usage     struct {
+		CostUSD float64 `json:"total_cost_usd"`
+	} `json:"usage"` // locate 事件：后台找原文这一次的花费
+	T time.Time `json:"-"`
 	// CatalogIDs 是 Catalog 里各包的条目（Load 时展开）：Agent 从目录里挑中的不算路由漏了
 	CatalogIDs []string `json:"catalog_ids,omitempty"`
 }
@@ -153,6 +157,8 @@ const OpenWindow = 30 * time.Minute
 type After struct {
 	Opened []string // Agent 打开的条目（读条目文件，或命令里出现条目路径）
 	Tooled []string // 碰到锚定代码时 hook 提示的条目：Agent 去读了某条知识覆盖的代码
+	// Located 是提问没命中、后台找原文（route.locate_model）找到并在下一次调工具时补进去的条目
+	Located []string
 }
 
 // AfterPrompt 按日志下标给出每条带原文的提问之后发生的事。
@@ -185,13 +191,17 @@ func AfterPrompt(recs []Rec) map[int]After {
 					case o.Event == "open" && !seenO[id]:
 						seenO[id] = true
 						a.Opened = append(a.Opened, id)
+					case o.Event == "tool" && o.Via == "locate":
+						if !contains(a.Located, id) {
+							a.Located = append(a.Located, id)
+						}
 					case o.Event == "tool" && !seenT[id]:
 						seenT[id] = true
 						a.Tooled = append(a.Tooled, id)
 					}
 				}
 			}
-			if len(a.Opened)+len(a.Tooled) > 0 {
+			if len(a.Opened)+len(a.Tooled)+len(a.Located) > 0 {
 				out[i] = a
 			}
 		}
@@ -540,8 +550,9 @@ func Cases(recs []Rec, since time.Time) []Case {
 			continue
 		}
 		base := Case{SessionID: r.SessionID, Q: r.Q, Time: r.T.UTC().Format("2006-01-02T15:04:05Z")}
+		// 后台找原文补进来的条目（这条提问之后第一次调工具时）：原文已经给了 Agent，之后读它的代码、打开它都不算漏了
 		known := func(id string, viaCatalog bool) bool {
-			return hinted[i][id] || opened[i][id] || (viaCatalog && listed[i][id])
+			return hinted[i][id] || opened[i][id] || (viaCatalog && listed[i][id]) || contains(a.Located, id)
 		}
 		if len(r.IDs) == 0 && r.Miss {
 			c := base

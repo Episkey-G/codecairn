@@ -180,6 +180,9 @@ type Record struct {
 	Commit  string  `json:"commit,omitempty"`
 	CostUSD float64 `json:"cost_usd,omitempty"`
 	NewPack string  `json:"new_pack,omitempty"` // 顺带新建的知识包
+	// 重查：第一遍判断不了，带上模型点名的仓库又查了一遍（花费含在 cost_usd 里）
+	RetryRepos []string `json:"retry_repos,omitempty"`
+	RetryCost  float64  `json:"retry_cost_usd,omitempty"`
 }
 
 // Asker 调一次模型。repos 是允许它只读的仓库目录（为空表示不给工具）。
@@ -298,6 +301,9 @@ type Action struct {
 	Cost   float64
 	// NewPack 是这次顺带新建的知识包（新项目的第一条知识）
 	NewPack string
+	// RetryRepos 是第一遍判断不了、带上模型点名的这些仓库重查了一遍；RetryCost 是重查那一遍的花费（含在 Cost 里）
+	RetryRepos []string
+	RetryCost  float64
 }
 
 // Summary 是一次分诊的结果。
@@ -543,7 +549,8 @@ func (t *Triager) record(sum *Summary, a Action) {
 		return
 	}
 	r := Record{Time: ledger.UTC(), ID: a.Item.ID, Card: a.Item.File, Target: a.Item.Target, Claim: a.Item.Claim,
-		Action: a.Action, Reason: a.Reason, Commit: a.Commit, CostUSD: a.Cost, NewPack: a.NewPack}
+		Action: a.Action, Reason: a.Reason, Commit: a.Commit, CostUSD: a.Cost, NewPack: a.NewPack,
+		RetryRepos: a.RetryRepos, RetryCost: a.RetryCost}
 	if a.V != nil {
 		r.Quotes = a.V.Quotes
 		if a.Action == "dispute" && a.V.Old != "" {
@@ -732,7 +739,7 @@ func (t *Triager) verifyEntry(it Item, e *core.Entry) (Action, float64) {
 			again.ExtraRepos = more
 			again.Evidence = strings.TrimSpace(it.Evidence + " 可能在：" + strings.Join(more, "、"))
 			a, c := t.verifyEntry(again, e)
-			a.Item = it
+			a.Item, a.RetryRepos, a.RetryCost = it, more, c
 			return a, cost + c
 		}
 	}

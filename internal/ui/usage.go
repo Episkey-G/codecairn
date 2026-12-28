@@ -53,7 +53,8 @@ type usageDay struct {
 	Day      string `json:"day"`
 	Prompts  int    `json:"prompts"`
 	Hit      int    `json:"hit"`
-	Seen     int    `json:"seen"` // 匹配到的条目本会话已经提示过，没再重复提示
+	Seen     int    `json:"seen"`    // 匹配到的条目本会话已经提示过，没再重复提示
+	Located  int    `json:"located"` // 没命中、后台找原文补进了条目
 	Opens    int    `json:"opens"`
 	Problems int    `json:"problems"`
 }
@@ -168,12 +169,16 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 	}
 
 	recs := gaps.Load(ws)
+	// 后台找原文（route.locate_model）：提问没命中，模型在后台找到条目，下一次调工具时补进原文。
+	// 这类提问的提示不在提问那一行，单独数：located 是这样拿到条目原文的提问
+	after := gaps.AfterPrompt(recs)
+	locateCost := 0.0
 	var evs []report.Event
 	sessions := map[string]bool{}
 	tot := map[string]int{}
 	var logSince time.Time
 	injectBySession := map[string]int{} // 每个会话 hook 注入的总字数（只算记了字数的日志）
-	for _, rec := range recs {
+	for i, rec := range recs {
 		if logSince.IsZero() || rec.T.Before(logSince) {
 			logSince = rec.T
 		}
@@ -203,6 +208,12 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 		}
 		d := day(rec.T)
 		switch rec.Event {
+		case "locate":
+			tot["locate_runs"]++
+			if len(rec.IDs) > 0 {
+				tot["locate_found"]++
+			}
+			locateCost += rec.Usage.CostUSD
 		case "prompt":
 			tot["prompts"]++
 			seen := len(rec.IDs) == 0 && rec.Skipped > 0
@@ -213,6 +224,12 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 				tot["prompts_seen"]++
 			case rec.Miss:
 				tot["prompts_miss"]++
+			}
+			if a, ok := after[i]; ok && len(rec.IDs) == 0 && len(a.Located) > 0 {
+				tot["prompts_located"]++
+				if d != nil {
+					d.Located++
+				}
 			}
 			if len(rec.Catalog) > 0 {
 				tot["prompts_catalog"]++
@@ -229,7 +246,9 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 				}
 			}
 		case "tool":
-			if len(rec.IDs) > 0 {
+			if len(rec.IDs) > 0 && rec.Via == "locate" {
+				tot["locate_injects"]++
+			} else if len(rec.IDs) > 0 {
 				tot["tool_hints"]++
 			}
 		case "open":
@@ -384,6 +403,7 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 			}
 		}
 	})
+	cost["locate"] = locateCost
 	for k, name := range map[string]string{"triage": inbox.TriageLog, "reverify": triage.ReverifyLog} {
 		eachJSON(ws.State(name), func(d map[string]any) {
 			if t, err := parseTime(str(d, "time")); err == nil && !t.Before(since) {

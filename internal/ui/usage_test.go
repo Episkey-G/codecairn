@@ -86,3 +86,42 @@ func TestUsageAndProblems(t *testing.T) {
 		t.Fatalf("cost: %+v", u.Cost)
 	}
 }
+
+// 后台找原文（route.locate_model）补进条目的提问算有提示，次数和花费单独列出
+func TestUsageCountsLocate(t *testing.T) {
+	root := kb(t)
+	ws, err := core.OpenWorkspace(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(d time.Duration) string { return time.Now().UTC().Add(-d).Format("2006-01-02T15:04:05Z") }
+	for _, r := range []map[string]any{
+		{"time": at(3 * time.Hour), "event": "prompt", "session_id": "s", "ids": []string{}, "miss": true, "q": "钩子为什么这么慢"},
+		{"time": at(3*time.Hour - 10*time.Second), "event": "locate", "session_id": "s", "ids": []string{"cc-hook-hot-path"}, "usage": map[string]any{"total_cost_usd": 0.01}},
+		{"time": at(3*time.Hour - 20*time.Second), "event": "tool", "session_id": "s", "ids": []string{"cc-hook-hot-path"}, "via": "locate", "chars": 800},
+		{"time": at(2 * time.Hour), "event": "prompt", "session_id": "s", "ids": []string{}, "miss": true, "q": "再看看别的"},
+		{"time": at(2*time.Hour - 10*time.Second), "event": "locate", "session_id": "s", "ids": []string{}, "usage": map[string]any{"total_cost_usd": 0.005}},
+	} {
+		ledger.Append(ws, "route-log.jsonl", r)
+	}
+	h := (&Server{Current: root}).Handler()
+	var u struct {
+		Totals map[string]int `json:"totals"`
+		Daily  []usageDay     `json:"daily"`
+		Cost   map[string]float64
+	}
+	get(t, h, "/api/usage?days=7&tz=Asia/Shanghai", &u)
+	if u.Totals["prompts"] != 2 || u.Totals["prompts_located"] != 1 || u.Totals["locate_runs"] != 2 || u.Totals["locate_found"] != 1 || u.Totals["locate_injects"] != 1 || u.Totals["tool_hints"] != 0 {
+		t.Fatalf("totals: %+v", u.Totals)
+	}
+	if c := u.Cost["locate"]; c < 0.0149 || c > 0.0151 {
+		t.Fatalf("locate cost: %v", u.Cost)
+	}
+	located := 0
+	for _, d := range u.Daily {
+		located += d.Located
+	}
+	if located != 1 {
+		t.Fatalf("daily located: %+v", u.Daily)
+	}
+}
