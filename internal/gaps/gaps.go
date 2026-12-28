@@ -279,11 +279,12 @@ func Similar(a, b string) float64 { return jaccard(match.Bigrams(a), match.Bigra
 
 // Clusters 把 since 之后没命中的提问按相似度（和类里任意一条的 Jaccard ≥ 0.4）归类，
 // 只返回来自至少 minSessions 个会话的类，问得多的在前。
+// 客户端自己发的提示和只在指挥 Agent 的话（“继续”“提交并推送”）不是在问知识，不算。
 func Clusters(recs []Rec, since time.Time, minSessions int) []*Gap {
 	opened := OpenedAfter(recs)
 	var gs []*Gap
 	for i, r := range recs {
-		if !r.Miss || r.Q == "" || r.T.Before(since) {
+		if !r.Miss || r.Q == "" || r.T.Before(since) || match.FromApp(r.Q) || match.Directive(r.Q) {
 			continue
 		}
 		bi := match.Bigrams(r.Q)

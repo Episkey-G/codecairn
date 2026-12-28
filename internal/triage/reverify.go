@@ -518,6 +518,28 @@ func stampKey(ws *core.Workspace, e *core.Entry) string {
 	return strings.Join(parts, ",")
 }
 
+// AutoReverify 是巡检会自动复核的过期条目：没休眠，而且不是“上次判断不了、代码之后没再变”。
+// 页面用它区分 AI 接着处理的和要人看的。
+func AutoReverify(ws *core.Workspace, store *core.Store) map[string]bool {
+	out := map[string]bool{}
+	if decide.Mode(ws.Settings.Reverify.Mode, ws.Settings.Reverify.Auto) != decide.Auto {
+		return out
+	}
+	prev := lastReverify(ws)
+	for id, st := range fresh.LoadStatus(ws).Entries {
+		if st.Dormant || (st.Status != fresh.Changed && st.Status != fresh.Touched) {
+			continue
+		}
+		if p, ok := prev[id]; ok && p.Action == "human" {
+			if e, err := store.Find(id); err != nil || p.Key == stampKey(ws, e) {
+				continue
+			}
+		}
+		out[id] = true
+	}
+	return out
+}
+
 // lastReverify 是每个条目最近一次复核记录。
 func lastReverify(ws *core.Workspace) map[string]ReverifyRecord {
 	out := map[string]ReverifyRecord{}

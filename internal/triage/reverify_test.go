@@ -250,3 +250,30 @@ func TestReverifySecondModel(t *testing.T) {
 		}
 	})
 }
+
+// 页面上“AI 接着处理”的过期条目：没复核过的算；判断不了、代码没再变的不算；代码又变了重新算；关掉自动复核时都不算。
+func TestAutoReverify(t *testing.T) {
+	ws, st, u, _ := rvSetup(t)
+	if !triage.AutoReverify(ws, st)["gw"] {
+		t.Fatal("还没复核过，下次巡检会复核")
+	}
+	f := &rvFake{verdict: map[string]any{"verdict": "unclear", "reason": "判断不了", "quotes": []any{}}}
+	ws.Settings.Reverify.SecondModel = ""
+	if sum, _ := triage.New(ws, st, f.ask).Reverify(nil, nil); sum.Count("human") != 1 {
+		t.Fatalf("%+v", sum)
+	}
+	if triage.AutoReverify(ws, st)["gw"] {
+		t.Fatal("判断不了、代码没再变，要人看")
+	}
+	u.Push("app/handler.go", strings.ReplaceAll(handler, "30 * time.Second", "90 * time.Second"), "timeout 90")
+	if _, _, err := fresh.CheckAll(ws, st, true, false, "codecairn"); err != nil {
+		t.Fatal(err)
+	}
+	if !triage.AutoReverify(ws, st)["gw"] {
+		t.Fatal("代码又变了，会再复核")
+	}
+	ws.Settings.Reverify.Mode = "off"
+	if len(triage.AutoReverify(ws, st)) != 0 {
+		t.Fatal("关掉自动复核时都要人看")
+	}
+}
