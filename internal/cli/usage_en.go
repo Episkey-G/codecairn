@@ -41,6 +41,7 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
                                      re-verify; --strict exits 3 when the diff changes what an entry relies on
   lint                               structure check (0 tokens): repo registry, duplicate ids, supersedes, broken links,
                                      SKILL.md index, entries no prompt can reach; exit 1 on errors
+  sync [status|on|off|now]           opt in to pushing commits after successful checks (off by default), show status or push now
   schedule install [--time HH:MM] [--distill] [--scheduler launchd|systemd|cron]
                                      daily run (claim unclaimed repos, check --all --notify, lint), 09:00 by default;
                                      --distill also extracts candidates (calls a model)
@@ -95,6 +96,7 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
   report [SINCE]                     per-session use of the packs and what was distilled
   hook <prompt|tool|stop|instructions|session> [--agent claude|codex]
                                      called by agent hooks: read the event on stdin, write what to inject on stdout
+  hooks install codex                back up and merge user hooks.json, then review with /hooks in Codex CLI
   hooks --print [--agent codex] [--command CMD]
                                      print the hooks snippet for Claude Code settings.json (--agent codex: ~/.codex/hooks.json)
   doctor                             self-check: binary, git, which knowledge base this directory uses, repos, route table,

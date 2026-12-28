@@ -101,7 +101,7 @@ sources: []                       # 可选：{type: commit|transcript|incident, 
 | 审查时 | `codecairn review [--base]` | diff 涉及的文件 → 相关条目的不变量清单；条目自己的 watch 路径也在这次 diff 里时提示“条目可能要更新” |
 | CI（计划中） | `codecairn check --ci` | PR 改到了已核实条目的 watch 路径时，失败或评论 |
 
-以上 hook 在 Claude Code 和 Codex 里行为一致：Claude Code 用插件或 `codecairn hooks --print`，Codex 用 `codecairn hooks --print --agent codex`（Codex 里 `apply_patch` 和命令也会触发文件上下文）。`codecairn doctor` 检查两边是否接好。
+以上 hook 在 Claude Code 和 Codex 里行为一致：Claude Code 用插件或 `codecairn hooks --print`，Codex 用 `codecairn hooks install codex`，再在 Codex CLI 里用 `/hooks` 审核信任（Codex 里 `apply_patch` 和命令也会触发文件上下文）。`codecairn doctor` 检查两边是否接好。
 
 注入文本的规则：
 - 写事实，不写命令式（“条目 X 讲的是…，核实于…”），避免被当成提示注入。
@@ -162,8 +162,9 @@ internal/
    同一步还核对 Agent 自带的记忆（`memory check`）：Claude Code 自动记忆和 Codex 记忆里讲代码、对应到本库仓库的笔记，对照远端主分支判断还对、已过时还是核对不了。判过时要引用逐字核对、引用的文件本地没有未合并改动、独立复核确认矛盾。`memory.mode: observe`（默认）只记结果，`auto` 在过时笔记后面加一段带日期和依据的说明（原文不动，`memory undo` 删掉）。不另造记忆，只给已有的记忆加一层核实。
 5. **整理**（`organize`，借鉴 Knowledge Wiki 的 organizer）：给条目多的包写按业务领域分组的首页 `packs/<包>/OVERVIEW.md`（网页分类页顶部的“从哪看起”）；正文超过 8000 字的条目在速览后写一节“当前结论”（只留正文里原样出现的具体值，人写了就不动）；`lint` 里锚定同一处代码的条目对让模型判断，重复或一篇包含另一篇的自动合并（旧 id 进 aliases、引用跟着改，被并的那篇锚定了更多代码时不合并），说法矛盾的列进体检和周摘要。每样先比对输入摘要（`.state/organize.json`），没变不调模型。`organize.mode: auto`（默认）/ `observe` / `off`。
 6. **调优**：`tune` 按真实提问补触发词（回放不回退才写）；`feedback` 记录用得不好的情况并变成候选卡；`gaps` 找反复被问却没有条目的主题。
+7. **远程同步**默认关闭。在知识库目录运行 `codecairn sync on`，将当前分支、上游和推送地址摘要保存在本地 Git 配置 `codecairn.syncTarget`。巡检成功且体检无错误时，向该上游推送分支上所有待推送提交。同步不暂存文件、不自动合并、不强推。使用 `codecairn sync status` 查看目标，`codecairn sync now` 立即推送，`codecairn sync off` 关闭。
 
-每一步写入都是知识库里单独的提交加一行 `log.md`，`triage undo` / `reverify undo` / `tune undo` 撤回。每种自动动作都有档位：`observe` 时只把“本来会怎么做”和规则版本记进 `.state/decisions.jsonl`，人在 `codecairn decisions` 或 UI 里标同意率，够了再改成 `auto`。每周一条摘要通知说做了什么。
+每次修改知识条目都会在知识库里生成单独的提交加一行 `log.md`，`triage undo` / `reverify undo` / `tune undo` 撤回。每种自动动作都有档位：`observe` 时只把“本来会怎么做”和规则版本记进 `.state/decisions.jsonl`，人在 `codecairn decisions` 或 UI 里标同意率，够了再改成 `auto`。每周一条摘要通知说做了什么。
 
 ### 5.2 本机网页
 

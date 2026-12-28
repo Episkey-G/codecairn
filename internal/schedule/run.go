@@ -55,6 +55,7 @@ type Last struct {
 	Audit    string `json:"audit,omitempty"`
 	Memory   string `json:"memory,omitempty"`
 	Organize string `json:"organize,omitempty"`
+	Sync     string `json:"sync,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
 
@@ -246,6 +247,20 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 		fresh.NotifyStale(ws, prog)
 	}
 
+	if key, e := syncSetting(root); e != nil {
+		errs = append(errs, "sync："+e.Error())
+	} else if key != "" {
+		if len(errs) > 0 || lint.Errors(fs) > 0 {
+			last.Sync = "同步跳过，巡检或体检有错误"
+		} else if last.Sync, err = Sync(root, "now"); err != nil {
+			errs = append(errs, "sync："+err.Error())
+			fresh.Notify(prog+" 同步失败", core.Display(root)+" "+err.Error(), ws, "obs")
+		}
+		if last.Sync != "" {
+			out(last.Sync)
+		}
+	}
+
 	if len(errs) > 0 {
 		last.OK, last.Error = false, strings.Join(errs, "；")
 		out(last.Error)
@@ -259,6 +274,9 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 	}
 	if last.Distill != "" {
 		line += " | " + last.Distill
+	}
+	if last.Sync != "" {
+		line += " | " + last.Sync
 	}
 	if last.Error != "" {
 		line += " | 出错：" + last.Error

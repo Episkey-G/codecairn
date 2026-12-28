@@ -235,7 +235,7 @@ func codexHooks(o Options) []Check {
 	case len(ok) > 0:
 		return []Check{{OK, "Codex hook", i18n.T(strings.Join(ok, "、")+"（新加或改过后要在 Codex 里用 /hooks 信任一次）", strings.Join(ok, ", ")+" (after adding or changing them, trust them once with /hooks in Codex)"), ""}}
 	}
-	return []Check{{Info, "Codex hook", i18n.T("装了 Codex，但没配 codecairn 的 hook", "Codex is installed but has no codecairn hooks"), i18n.T("codecairn hooks --print --agent codex > ~/.codex/hooks.json（已有就合并），再在 Codex 里 /hooks 信任", "codecairn hooks --print --agent codex > ~/.codex/hooks.json (merge if it exists), then trust it with /hooks in Codex")}}
+	return []Check{{Info, "Codex hook", i18n.T("装了 Codex，但没配 codecairn 的 hook", "Codex is installed but has no codecairn hooks"), i18n.T("codecairn hooks install codex，再在 Codex CLI 里用 /hooks 审核信任", "codecairn hooks install codex, then review and trust with /hooks in Codex CLI")}}
 }
 
 func lastTime(path string) time.Time {
