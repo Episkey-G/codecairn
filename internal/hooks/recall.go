@@ -20,7 +20,8 @@ import (
 // 问答服务（机器人、客服助手）没有 hook 和会话文件，提问时要当场拿到条目：codecairn recall 从标准输入读问题，
 // 同步返回 JSON。分工：知识库只回答“看哪几条、哪几行、还新不新”，不写答案；要不要查实时数据、怎么答由调用方决定。
 //
-// 触发词唯一命中时直接返回，不调模型。命中好几条、只有关键词相近、没命中，或者是追问时，交给 route.recall_model 挑；
+// 触发词唯一命中、全文关键词也明显指向同一条时直接返回，不调模型。命中好几条、两种办法对不上、只有关键词相近、
+// 没命中，或者是追问时，交给 route.recall_model 挑；
 // 模型出错或超时就用触发词和关键词的结果。不写任何日志：服务里的提问由服务自己记录。
 
 // Ask 是一次召回的输入。
@@ -99,6 +100,9 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 		out.Via = "keyword"
 	}
 	sure := out.Via == "trigger" && len(hits) == 1 && len(ask.History) == 0
+	if cfg.RecallModel != "" && sure {
+		sure = standsOut(index.LoadBM25(ws).Search(text, nil, 0, 1, 2), hits[0].Entry.ID)
+	}
 	if cfg.RecallModel != "" && !sure && text != "" {
 		picks, model, err := recallByModel(ctx, ws, entries, text, ask.History)
 		out.Model = model
@@ -121,6 +125,18 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 	}
 	out.Entries = recallEntries(ws, byID, picks, why...)
 	return out
+}
+
+// clearLead 是全文关键词得分第一的条目要领先第二名多少倍，才算明显指向它。
+const clearLead = 1.5
+
+// standsOut 判断全文关键词是不是也明显指向触发词命中的这一条。触发词可能只是顺带提到的词（问的是签名怎么校验，
+// 命中的却是讲错误码的条目），两种办法对不上或分不出高下时不能直接采用。没有关键词索引时只能信触发词。
+func standsOut(hits []match.BM25Hit, id string) bool {
+	if len(hits) == 0 {
+		return true
+	}
+	return hits[0].ID == id && (len(hits) == 1 || hits[0].Score >= clearLead*hits[1].Score)
 }
 
 // recallByModel 让模型挑条目。有一份没问成就算失败：漏掉的那份里可能正好有要找的条目。
