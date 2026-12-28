@@ -80,3 +80,27 @@ func TestPromptWithoutSessionKeepsKeywordFallback(t *testing.T) {
 		t.Fatalf("%q", out)
 	}
 }
+
+// 巡检结果比条目旧：巡检之后又核实过的条目，不能再报核实之前的结论。
+func TestRecallDropsStatusOlderThanVerification(t *testing.T) {
+	root, _ := recallSetup(t)
+	ws, _ := tk.Open(t, root)
+	got := func(checked string) hooks.RecalledEntry {
+		t.Helper()
+		tk.WriteFile(t, ws.State("freshness.json"), `{"entries":{"export":{"status":"CHANGED","verified_at":"`+checked+`","checked_at":"2026-01-01T00:00:00Z","anchors":[{"repo":"gw","status":"CHANGED","commits":3}]}}}`)
+		r := recall(t, root, hooks.Ask{Question: "导出任务重跑怎么弄"})
+		if recalledIDs(r) != "export" || r.Entries[0].VerifiedAt == "" {
+			t.Fatalf("%+v", r)
+		}
+		return r.Entries[0]
+	}
+	if e := got("2000-01-01"); e.Freshness != "" || e.Commits != 0 || e.CheckedAt != "" {
+		t.Fatalf("%+v", e)
+	}
+	if e := got("2999-01-01"); e.Freshness != "CHANGED" || e.Commits != 3 {
+		t.Fatalf("%+v", e)
+	}
+	if e := got(got("2000-01-01").VerifiedAt); e.Freshness != "CHANGED" {
+		t.Fatalf("%+v", e)
+	}
+}

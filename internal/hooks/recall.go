@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -52,19 +53,20 @@ type RecallModel struct {
 	Usage llm.Usage `json:"usage"`
 }
 
-// RecalledEntry 是一条命中的条目。Freshness 是最近一次巡检的结论，没巡检过时为空。
+// RecalledEntry 是一条命中的条目。Freshness 是最近一次巡检的结论，没巡检过、或者巡检之后又重新核实过时为空。
 type RecalledEntry struct {
-	ID        string            `json:"id"`
-	Pack      string            `json:"pack"`
-	Title     string            `json:"title"`
-	Path      string            `json:"path"` // 相对知识库根目录
-	Verified  bool              `json:"verified"`
-	Disputed  bool              `json:"disputed,omitempty"`
-	Freshness string            `json:"freshness,omitempty"`
-	Commits   int               `json:"commits,omitempty"` // 核实之后依据的代码又有多少个提交
-	CheckedAt string            `json:"checked_at,omitempty"`
-	Why       string            `json:"why,omitempty"`
-	Sections  []RecalledSection `json:"sections,omitempty"` // 相关的行；为空表示没定位到具体位置，要看全文
+	ID         string            `json:"id"`
+	Pack       string            `json:"pack"`
+	Title      string            `json:"title"`
+	Path       string            `json:"path"` // 相对知识库根目录
+	Verified   bool              `json:"verified"`
+	VerifiedAt string            `json:"verified_at,omitempty"`
+	Disputed   bool              `json:"disputed,omitempty"`
+	Freshness  string            `json:"freshness,omitempty"`
+	Commits    int               `json:"commits,omitempty"` // 核实之后依据的代码又有多少个提交
+	CheckedAt  string            `json:"checked_at,omitempty"`
+	Why        string            `json:"why,omitempty"`
+	Sections   []RecalledSection `json:"sections,omitempty"` // 相关的行；为空表示没定位到具体位置，要看全文
 }
 
 type RecalledSection struct {
@@ -183,7 +185,9 @@ func recallEntries(ws *core.Workspace, byID map[string]*match.Entry, picks []loc
 		if i < len(why) {
 			r.Why = why[i]
 		}
-		if st, ok := statuses[e.ID]; ok {
+		r.VerifiedAt = verifiedAt(ws, e)
+		// 服务器上的巡检结果是随知识库带过去的，可能比条目旧：之后又核实过的，不能再报核实之前的“有改动”
+		if st, ok := statuses[e.ID]; ok && r.VerifiedAt <= st.VerifiedAt {
 			r.Freshness, r.CheckedAt = string(st.Status), st.CheckedAt
 			for _, a := range st.Anchors {
 				r.Commits += a.Commits
@@ -204,4 +208,13 @@ func recallEntries(ws *core.Workspace, byID map[string]*match.Entry, picks []loc
 		out = append(out, r)
 	}
 	return out
+}
+
+// verifiedAt 是条目 frontmatter 里的核实日期（YYYY-MM-DD），没有时为空。
+func verifiedAt(ws *core.Workspace, e *match.Entry) string {
+	f, err := core.ReadFront(filepath.Join(ws.PacksDir(), e.Pack, ws.Settings.EntriesDir, e.ID+".md"))
+	if err != nil || f.Meta.Get("verified_at") == nil {
+		return ""
+	}
+	return core.PyStr(f.Meta.Get("verified_at"))
 }
