@@ -133,7 +133,7 @@ func onLocate(ws *core.Workspace, ev *agent.Event) string {
 	job, _ := ev.Raw["job"].(string)
 	text, _ := ev.Raw["prompt"].(string)
 	tp, _ := ev.Raw["transcript_path"].(string)
-	all, model, err := pickByModel(context.Background(), ws, ws.Settings.Route.LocateModel, locateTimeout, locateSystem, index.LoadRoute(ws).Entries, text, sessionTurns(tp, text))
+	all, model, err := pickByModel(context.Background(), ws, ws.Settings.Route.LocateModel, locateTimeout, locateSystem, 60, index.LoadRoute(ws).Entries, text, sessionTurns(tp, text))
 	if err != nil {
 		ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": "locate", "error": err.Error()})
 	}

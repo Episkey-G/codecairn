@@ -98,7 +98,7 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 	}
 	sure := out.Via == "trigger" && len(hits) == 1 && len(ask.History) == 0
 	if cfg.RecallModel != "" && !sure && text != "" {
-		picks, model, err := pickByModel(ctx, ws, cfg.RecallModel, time.Duration(cfg.RecallTimeout)*time.Second, recallSystem, entries, text, ask.History)
+		picks, model, err := pickByModel(ctx, ws, cfg.RecallModel, time.Duration(cfg.RecallTimeout)*time.Second, recallSystem, 0, entries, text, ask.History)
 		out.Model = model
 		if err == nil {
 			out.Via = "model"
@@ -123,7 +123,7 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 
 // pickByModel 让模型看着目录挑条目，recall 和后台查找（locate.go）共用。目录太长会分几份同时问，有一份没问成就返回错误：
 // 漏掉的那份里可能正好有要找的条目；问成的那几份挑出的条目照样返回。
-func pickByModel(ctx context.Context, ws *core.Workspace, name string, timeout time.Duration, system string, entries []*match.Entry, text string, history []Turn) ([]locatePick, *RecallModel, error) {
+func pickByModel(ctx context.Context, ws *core.Workspace, name string, timeout time.Duration, system string, lineMax int, entries []*match.Entry, text string, history []Turn) ([]locatePick, *RecallModel, error) {
 	client, err := llm.New(ws, name)
 	if err != nil {
 		return nil, nil, err
@@ -139,7 +139,7 @@ func pickByModel(ctx context.Context, ws *core.Workspace, name string, timeout t
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
-	picks, usage, errs := askPicks(ctx, client, outlineParts(ws, entries, system), locateMessage(strings.Join(turns, "\n"), text))
+	picks, usage, errs := askPicks(ctx, client, outlineParts(ws, entries, system, lineMax), locateMessage(strings.Join(turns, "\n"), text))
 	if k := ws.Settings.Route.TopK; k > 0 && len(picks) > k {
 		picks = picks[:k]
 	}
@@ -148,7 +148,7 @@ func pickByModel(ctx context.Context, ws *core.Workspace, name string, timeout t
 
 // outlineParts 是给模型看的目录：每条的标题、关键词、现象、速览，和各小节标题所在的行号。只给目录不给全文：
 // 104 道题的实测里两种做法找对的一样多，目录更常把对的那条排在第一、多给的条目少，输入只有约八分之一。
-func outlineParts(ws *core.Workspace, entries []*match.Entry, system string) []string {
+func outlineParts(ws *core.Workspace, entries []*match.Entry, system string, lineMax int) []string {
 	var texts []string
 	for _, e := range entries {
 		var b strings.Builder
@@ -157,6 +157,8 @@ func outlineParts(ws *core.Workspace, entries []*match.Entry, system string) []s
 		for i := first; i < len(lines); i++ {
 			if strings.HasPrefix(lines[i], "#") {
 				fmt.Fprintf(&b, "%d|%s\n", i+1, lines[i])
+			} else if lineMax > 0 && strings.TrimSpace(lines[i]) != "" {
+				fmt.Fprintf(&b, "%d|%s\n", i+1, core.Truncate(lines[i], lineMax))
 			}
 		}
 		fmt.Fprintf(&b, "%d|（结尾）\n", len(lines))

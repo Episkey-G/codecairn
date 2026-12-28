@@ -65,8 +65,8 @@ type Settings struct {
 		RerankModel    string `yaml:"rerank_model"`
 		EmbeddingModel string `yaml:"embedding_model"`
 		Jev            bool   `yaml:"jev"`
-		// LocateModel 不为空时，触发词没命中就在后台让这个模型（如 haiku）读全部条目找出相关的行，
-		// Agent 下一次调用工具时补进原文，代替关键词匹配（bm25）。条目全文和最近几轮对话会发给这个模型的服务商。默认空：不启用。
+		// LocateModel 不为空时，触发词没命中就在后台让这个模型（如 haiku）看着条目目录和前几轮对话挑出相关的行（和 recall 同一套），
+		// Agent 下一次调用工具时补进原文，代替关键词匹配（bm25）。目录、提问和最近几轮对话会发给这个模型的服务商。默认空：不启用。
 		LocateModel string `yaml:"locate_model"`
 		// RecallModel 是 codecairn recall（问答服务同步取条目）用的模型：触发词没有唯一命中、或者是追问时，由它看着条目目录（标题、关键词、现象、速览、小节标题）挑。
 		// 目录、提问和最近几轮对话会发给这个模型的服务商。默认空：recall 只用触发词和关键词。
