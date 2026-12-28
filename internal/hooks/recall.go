@@ -99,19 +99,21 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 		hits, _ = fallback(ws, &agent.Event{Text: text}, entries, nil)
 		out.Via = "keyword"
 	}
-	sure := out.Via == "trigger" && len(hits) == 1 && len(ask.History) == 0
-	if cfg.RecallModel != "" && sure {
+	single := out.Via == "trigger" && len(hits) == 1 && len(ask.History) == 0
+	sure := single
+	if cfg.RecallModel != "" && single {
 		sure = standsOut(index.LoadBM25(ws).Search(text, nil, 0, 1, 2), hits[0].Entry.ID)
 	}
 	if cfg.RecallModel != "" && !sure && text != "" {
 		picks, model, err := recallByModel(ctx, ws, entries, text, ask.History)
 		out.Model = model
-		if err == nil {
-			out.Via = "model"
-			out.Entries = recallEntries(ws, byID, picks, "")
+		if err != nil {
+			out.Error = err.Error()
+		} else if found := recallEntries(ws, byID, picks, ""); len(found) > 0 || !single {
+			out.Via, out.Entries = "model", found
 			return out
 		}
-		out.Error = err.Error()
+		// 走到这里是模型出错，或者触发词唯一命中而模型一条都没给：便宜模型偶尔会对有答案的问题返回空，保留触发词那条
 	}
 	var picks []locatePick
 	var why []string
