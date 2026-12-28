@@ -105,11 +105,14 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 		sure = standsOut(index.LoadBM25(ws).Search(text, nil, 0, 1, 2), hits[0].Entry.ID)
 	}
 	if cfg.RecallModel != "" && !sure && text != "" {
-		picks, model, err := recallByModel(ctx, ws, entries, text, ask.History)
+		picks, model, err := pickByModel(ctx, ws, cfg.RecallModel, time.Duration(cfg.RecallTimeout)*time.Second, outlineParts(ws, entries), text, ask.History)
 		out.Model = model
 		if err != nil {
 			out.Error = err.Error()
 		} else {
+			if cfg.TopK > 0 && len(picks) > cfg.TopK {
+				picks = picks[:cfg.TopK]
+			}
 			found := recallEntries(ws, byID, picks)
 			if single && len(found) > 0 {
 				found = recallEntries(ws, byID, keepTrigger(picks, hits[0], cfg.TopK))
@@ -165,9 +168,9 @@ func standsOut(hits []match.BM25Hit, id string) bool {
 	return hits[0].ID == id && (len(hits) == 1 || hits[0].Score >= clearLead*hits[1].Score)
 }
 
-// recallByModel 让模型挑条目。有一份没问成就算失败：漏掉的那份里可能正好有要找的条目。
-func recallByModel(ctx context.Context, ws *core.Workspace, entries []*match.Entry, text string, history []Turn) ([]locatePick, *RecallModel, error) {
-	name := ws.Settings.Route.RecallModel
+// pickByModel 让模型结合前几轮对话挑条目，recall 和后台查找（locate.go）共用。parts 是给它看的条目，几份同时问。
+// 有一份没问成就返回错误：漏掉的那份里可能正好有要找的条目；问成的那几份挑出的条目照样返回。
+func pickByModel(ctx context.Context, ws *core.Workspace, name string, timeout time.Duration, parts []string, text string, history []Turn) ([]locatePick, *RecallModel, error) {
 	client, err := llm.New(ws, name)
 	if err != nil {
 		return nil, nil, err
@@ -180,13 +183,10 @@ func recallByModel(ctx context.Context, ws *core.Workspace, entries []*match.Ent
 		}
 		turns = append(turns, "【"+who+"】"+core.Head(strings.TrimSpace(t.Content), 600))
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(ws.Settings.Route.RecallTimeout)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
-	picks, usage, errs := askPicks(ctx, client, outlineParts(ws, entries), locateMessage(strings.Join(turns, "\n"), text))
-	if k := ws.Settings.Route.TopK; k > 0 && len(picks) > k {
-		picks = picks[:k]
-	}
+	picks, usage, errs := askPicks(ctx, client, parts, locateMessage(strings.Join(turns, "\n"), text))
 	return picks, &RecallModel{Name: name, Secs: round1(time.Since(start).Seconds()), Usage: usage}, errors.Join(errs...)
 }
 
