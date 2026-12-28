@@ -371,6 +371,29 @@ func pendingLines(text string) []string {
 	return out
 }
 
+var noAnchorsRe = regexp.MustCompile(`(?m)^anchors:\s*\[\].*$`)
+
+// anchorTo 给还没锚定的草稿补上锚点（核实时引用的文件）：不锚定的话，代码以后变了巡检也发现不了。
+func (t *Triager) anchorTo(text string, quotes []Quote) string {
+	paths := map[string][]string{}
+	seen := map[string]bool{}
+	for _, q := range quotes {
+		if k := q.Repo + ":" + q.Path; !seen[k] {
+			seen[k] = true
+			paths[q.Repo] = append(paths[q.Repo], q.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return text
+	}
+	block := "anchors:"
+	for _, repo := range sortedKeys(paths) {
+		block += "\n" + scaffold.Anchor(repo, paths[repo], scaffold.MainHead(t.WS.Repos[repo]))
+	}
+	fm := len(text) - len(core.BodyOf(text))
+	return noAnchorsRe.ReplaceAllLiteralString(text[:fm], block) + text[fm:]
+}
+
 var statusDraftRe = regexp.MustCompile(`(?m)^status:\s*draft\s*$`)
 
 // dropPending 从“待核实”里去掉一条；一条都不剩时去掉这一节并把 status 改成 verified。返回改后的全文和是否转正。

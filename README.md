@@ -277,7 +277,8 @@ codecairn eval [pack…]           offline routing replay: run each pack's evals
 codecairn eval harvest [--write] real prompts as held-out questions: a fixed fifth of logged prompts (by hash) where the
                                  agent then opened an entry go to the pack's holdout.md; `tune` never learns from them
 codecairn gaps [--days N]        knowledge gaps, 0 tokens, local logs only: prompts asked in several sessions that no entry
-                                 matched, prompts after which the agent found an entry by itself (routing gaps), troubleshooting
+                                 matched (prompts that only steer the agent, like "continue" or "commit and push", don't
+                                 count), prompts after which the agent found an entry by itself (routing gaps), troubleshooting
                                  entries many sessions keep coming back to (recurring problem), and new topics triage had no
                                  entry for; `gaps draft <key> <pack>/<id> --kind K` turns one into a draft entry
 codecairn tune [--write]         add triggers from real prompts, 0 tokens: when several sessions asked something that matched
@@ -413,7 +414,7 @@ The command merges into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`)
 | a procedure (how to test, what to do on a 401) or a tool whose code you don't have | appended only if the session it came from actually ran it and the output shows success; codecairn reads the commands and their output from the transcript itself (editing or reading a file doesn't count) and cites the command | one call |
 | a runtime fact (certificate expiry, index retention, a benchmark number) | appended as "runtime state, as measured on <date>" only if a command in the source session actually printed it (`triage.runtime: merge`) | one call |
 | a suggested new entry | routed to an existing entry that covers the topic (the id must exist), then verified like an addition. No fitting entry → the agent picks the pack, id (per the pack's naming), name, title and triggers and creates the entry: verified content goes in the body (`status: verified`), unverified content goes under "待核实" as a draft (`triage.new_entries: create`; `hold` to keep the old behaviour) | two more calls |
-| a draft's "待核实" lines | verified one by one on later runs like additions; each verified line moves into the body, and when none are left the draft becomes `verified` | one call per line |
+| a draft's "待核实" lines | verified one by one on later runs, before new candidates; a draft with no anchor and no known source repo is checked against the repos the rest of its pack is anchored to, and gets its anchors from the quoted files; each verified line moves into the body, and when none are left the draft becomes `verified` | one call per line |
 | an addition nothing above could prove | **held**: not written and not put in front of you; low-confidence one-offs wait for another session to mention them | — |
 | an entry with uncommitted edits | retried on the next run, after you commit | — |
 | a contradiction the code can't settle, or quoted files with unmerged local commits | noted at the end of the entry under "有出入（待复核）" with the other claim, date, source and why it couldn't be settled; the original sentence is left as is, so whoever uses the entry sees both (`triage.conflicts: note`; `human` to put it in your inbox instead) | — |

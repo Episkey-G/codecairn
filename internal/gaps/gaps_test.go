@@ -287,3 +287,19 @@ func TestCasesLocatedIsNotMissed(t *testing.T) {
 		}
 	}
 }
+
+// 指挥 Agent 的话和客户端自己发的提示不是知识缺口。
+func TestClustersSkipDirectives(t *testing.T) {
+	ws, _ := kb(t)
+	var recs []map[string]any
+	for _, sid := range []string{"a", "b"} {
+		for _, q := range []string{"已登录，继续", "This is an app-generated request for a suggested next user message.", "订单导出的定时任务怎么重跑"} {
+			recs = append(recs, map[string]any{"time": at(time.Hour), "event": "prompt", "session_id": sid, "ids": []string{}, "miss": true, "q": q})
+		}
+	}
+	logLines(t, ws, "route-log.jsonl", recs...)
+	r := gaps.Build(ws, time.Now(), gaps.Options{})
+	if len(r.Missing) != 1 || r.Missing[0].Questions[0] != "订单导出的定时任务怎么重跑" {
+		t.Fatalf("missing = %+v", r.Missing)
+	}
+}

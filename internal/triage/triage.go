@@ -345,6 +345,7 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 	}
 	now := t.Now()
 	verified := 0
+	t.promoteDrafts(&sum, &verified, out) // 先核实草稿：候选积压时会用完条数上限，放后面就一直轮不到
 	for _, it := range items {
 		switch {
 		case it.Confidence == "low" && it.Sightings < 2:
@@ -387,7 +388,6 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 			out(fmt.Sprintf("%s %s → %s：%s", it.Target, core.Head(it.Claim, 40), label[a.Action], core.Head(a.Reason, 120)))
 		}
 	}
-	t.promoteDrafts(&sum, &verified, out)
 	t.resettle(&sum)
 	t.expireRuntime(&sum, now)
 	if !t.DryRun {
@@ -597,6 +597,14 @@ func (t *Triager) repoDirs(e *core.Entry, it Item) map[string]string {
 	for _, n := range it.ExtraRepos {
 		if p, ok := t.WS.Repos[n]; ok && gitx.IsRepo(p) {
 			out[n] = p
+		}
+	}
+	if len(out) == 0 {
+		// 条目没锚定、来源也不知道（会话开在项目总目录，或来自 Agent 记忆）：到同一个包其他条目锚定的仓库里查
+		for _, n := range t.packRepos(e.Pack) {
+			if p, ok := t.WS.Repos[n]; ok && gitx.IsRepo(p) {
+				out[n] = p
+			}
 		}
 	}
 	return out
@@ -964,6 +972,9 @@ func (t *Triager) apply(a Action, e *core.Entry) Action {
 		if a.Item.DraftLine != "" {
 			var done bool
 			text, done = dropPending(text, a.Item.DraftLine)
+			if len(e.Anchors) == 0 {
+				text = t.anchorTo(text, a.V.Quotes)
+			}
 			note = "草稿里待核实的一条核实通过：" + a.V.Sentence + "\n\n依据：" + cite
 			if done {
 				a.Action = "promote"

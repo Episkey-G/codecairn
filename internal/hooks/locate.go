@@ -65,20 +65,12 @@ type locateResult struct {
 	Picks []locatePick `json:"picks"`
 }
 
-// appPrompts 是编程助手的客户端自己发的提示的开头（Codex 的“猜下一句”和内置代码审查），不是用户在问。
-var appPrompts = []string{"This is an app-generated request", "Review the current code changes (staged, unstaged, and untracked files)"}
-
 // notAsked 表示这段提示不是用户的提问：斜杠命令、系统注入的内容、客户端自己发的提示。不值得为它调一次模型。
 func notAsked(text string) bool {
 	if strings.HasPrefix(text, "/") || strings.HasPrefix(text, "<") {
 		return true
 	}
-	for _, p := range appPrompts {
-		if strings.HasPrefix(text, p) {
-			return true
-		}
-	}
-	return false
+	return match.FromApp(text)
 }
 
 func locatePath(ws *core.Workspace, sessionID, ext string) string {
