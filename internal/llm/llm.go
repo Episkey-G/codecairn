@@ -370,12 +370,20 @@ func (c *httpClient) Ask(ctx context.Context, req Request) (*Response, error) {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, fmt.Errorf("%w（等待重试时：%w）", err, ctx.Err())
 			case <-time.After(time.Duration(attempt*attempt) * 2 * time.Second):
 			}
 		}
+		last := err
 		var status int
 		data, status, err = c.post(ctx, url, headers, payload)
+		if err != nil && ctx.Err() != nil {
+			// 时间用完了就不再重试；报上一次真正的错误，否则只看得到超时，不知道服务在报什么
+			if last != nil {
+				err = fmt.Errorf("%w（重试时：%w）", last, ctx.Err())
+			}
+			return nil, err
+		}
 		if err == nil && status == 200 {
 			break
 		}

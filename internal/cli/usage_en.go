@@ -32,6 +32,9 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
   fingerprint REPO:PATH "<text>"     check a line can serve as a claim fingerprint (unique at origin/main) and print it
   index                              regenerate each pack's SKILL.md index and the route table from entry frontmatter
   install                            index + link packs into each agent's skill dir + generate path-triggered fallback rules
+  recall                             for Q&A services: JSON on stdin (question, optional history), JSON on stdout: the entries
+                                     to read, line ranges, original text and freshness; route.recall_model picks when the
+                                     local match is unsure, and errors fall back to local matching
   find "<question or symptom>"       model-free matching of related entries (top 3, with the scoring reasons)
   find --context "<question>"        preview the scoped hint, including Ollama and Jev when enabled
   brief <path…>                      before changing code: change recipes, pitfalls and invariants, flows, and freshness

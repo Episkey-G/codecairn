@@ -267,6 +267,7 @@ codecairn stamp <id> --note "…"   agent re-verified an entry: move it to the c
 codecairn confirm [id…]          human mode only: review proposals in a terminal and confirm them
 codecairn fingerprint repo:path "text"   check a line can serve as a claim fingerprint (unique at origin/main)
 codecairn find "<symptom>"       model-free, explainable routing
+codecairn recall                 for Q&A services: question and history as JSON on stdin, entries to read as JSON on stdout
 codecairn brief <path…>          before changing code: change recipes, pitfalls and invariants for that area, with freshness
 codecairn review [--base REF]    before committing: entries your diff touches, invariants as a checklist,
                                  entries to re-verify, and changed files no knowledge covers yet
@@ -595,6 +596,33 @@ route:
 5. **Inspect a hint.** From a registered source directory run `codecairn --root /path/to/kb find --context "your question"`. This includes enabled integrations and reports missing configuration. Plain `find`, `eval` and `ab hints` remain offline. Check `.state/route-log.jsonl` for the candidates, displayed IDs and optional service usage. Two independent sessions marking the same question and entry irrelevant can lower its priority among alternatives. A single vote cannot suppress the only match.
 
 The first prompt of each session inside a registered repository (or at the project root holding one) also gets one short step-saving instruction (search narrowly, read only the lines you need, batch independent reads, stop once the evidence answers the question). It is sent once per session, so after that it sits in the cached history. On 60 real read-only questions it cut tokens by about a quarter on top of the knowledge-base hints without changing the key-point score (`codecairn ab run --steer builtin --steer-on-kb` reproduces this on your own questions). Replace it with `route.steer_file: <file>` (UTF-8, at most 4096 bytes) or turn it off with `route.steer: off`.
+
+### Use it from a server (`codecairn recall`)
+
+Hooks need a coding agent. A chatbot or Q&A service calls `codecairn recall` before it answers, in any language that can start a process:
+
+```bash
+echo '{"question":"and how do I undo that?","history":[{"role":"user","content":"How do I add a hook event?"},{"role":"assistant","content":"…"}]}' \
+  | codecairn --root /path/to/kb recall
+```
+
+```json
+{"entries":[{"id":"…","pack":"…","title":"…","path":"packs/…/references/….md","verified":true,"freshness":"FRESH","sections":[{"start":12,"end":30,"text":"…"}]}],
+ "via":"model","model":{"name":"…","secs":1.8,"usage":{}}}
+```
+
+**Who does what.** codecairn says which entries to read, which lines, and whether the code behind them has changed since they were verified. It never writes an answer. Your service owns the conversation, passes the recent turns in `history`, fetches live data, and answers. An empty `entries` means the knowledge base has nothing on this.
+
+**How it picks.** One clear trigger match on a question without history is returned at once. Otherwise, if `route.recall_model` is set, that model sees an outline of all entries (titles, keywords, symptoms, gist, section headings) plus the last four turns, and picks up to three. If it fails or takes longer than `route.recall_timeout` seconds (default 15), you get the local trigger and keyword result with the reason in `error`. Without `recall_model` nothing leaves the machine.
+
+```yaml
+route:
+  recall_model: small            # a name under models, or provider/model
+models:
+  small: {api: openai, base_url: https://llm.example.com/v1, model: your-small-model, api_key_env: LLM_API_KEY}
+```
+
+**Deploying.** Ship the static binary and a copy of the knowledge base (an empty base image is fine if it has CA certificates, which HTTPS calls to `recall_model` need; git is only needed for `check`). Run `codecairn index` once per version of the knowledge base, before serving it, and keep each version in its own writable directory. Run `check` where the source repositories are available and commit `.state/freshness.json` so the server can report freshness. `recall` writes no prompt logs; logging is up to your service. Don't set `locate_model` for this: it delivers through the agent's next tool hook.
 
 ### Does the knowledge base help? (`codecairn ab`)
 

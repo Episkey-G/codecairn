@@ -3,6 +3,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +69,8 @@ const usage = `codecairn 命令行。
   fingerprint 仓库:路径 "<原文>"       检查一段原文能不能当说法指纹（在远端主分支的文件里是否唯一），并给出写法
   index                              从条目 frontmatter 重新生成各包 SKILL.md 的索引和路由表
   install                            index + 把包链接进各 Agent 的 skill 目录 + 生成按路径触发的兜底规则
+  recall                             给问答服务用：标准输入一段 JSON（question，可带 history），同步输出该看的条目、行号、原文和新鲜度；
+                                     拿不准时由 route.recall_model 挑，出错退回触发词和关键词
   find "<问题或现象>"                 不调模型，匹配可能相关的条目（前 3 条，附打分依据）
   find --context "<问题>"            查看当前目录的完整提示，使用已启用的本机向量和可选 Jev
   brief <路径…>                      动手改这块代码前：相关的改动配方、坑和不变量、链路，以及新鲜度
@@ -497,6 +500,28 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			p := filepath.Join(store.EntriesDir(h.Entry.Pack), h.Entry.ID+".md")
 			env.out(fmt.Sprintf("%.1f  %s/%s  %s\n     %s\n     依据：%s", h.Score, h.Entry.Pack, h.Entry.ID, h.Entry.Title, core.Display(p), strings.Join(h.Why, "；")))
 		}
+		return 0, nil
+
+	case "recall":
+		if len(rest) > 0 {
+			return 0, core.Errorf("用法：echo '{\"question\":\"…\",\"history\":[{\"role\":\"user\",\"content\":\"…\"}]}' | codecairn recall")
+		}
+		var ask hooks.Ask
+		if err := json.NewDecoder(env.Stdin).Decode(&ask); err != nil {
+			return 0, core.Errorf("recall 从标准输入读 JSON：%v", err)
+		}
+		if strings.TrimSpace(ask.Question) == "" {
+			return 0, core.Errorf("recall 缺 question")
+		}
+		ws, _, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		b, err := index.MarshalJSON(hooks.Recall(context.Background(), ws, ask), "")
+		if err != nil {
+			return 0, err
+		}
+		env.out(strings.TrimSpace(string(b)))
 		return 0, nil
 
 	case "brief":
