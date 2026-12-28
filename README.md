@@ -277,7 +277,8 @@ codecairn eval [pack…]           offline routing replay: run each pack's evals
 codecairn eval harvest [--write] real prompts as held-out questions: a fixed fifth of logged prompts (by hash) where the
                                  agent then opened an entry go to the pack's holdout.md; `tune` never learns from them
 codecairn gaps [--days N]        knowledge gaps, 0 tokens, local logs only: prompts asked in several sessions that no entry
-                                 matched, (prompts that only steer the agent, like "continue" or "commit and push", don't count), prompts after which the agent found an entry by itself (routing gaps), troubleshooting
+                                 matched (prompts that only steer the agent, like "continue" or "commit and push", don't
+                                 count), prompts after which the agent found an entry by itself (routing gaps), troubleshooting
                                  entries many sessions keep coming back to (recurring problem), and new topics triage had no
                                  entry for; `gaps draft <key> <pack>/<id> --kind K` turns one into a draft entry
 codecairn tune [--write]         add triggers from real prompts, 0 tokens: when several sessions asked something that matched
