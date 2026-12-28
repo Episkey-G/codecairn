@@ -603,7 +603,7 @@ models:
   small: {api: openai, base_url: https://llm.example.com/v1, model: your-small-model, api_key_env: LLM_API_KEY}
 ```
 
-**Deploying.** Ship the static binary and a copy of the knowledge base (an empty base image is fine; git is only needed for `check`). Run `codecairn index` once per version of the knowledge base, before serving it, and keep each version in its own writable directory. Run `check` where the source repositories are available and commit `.state/freshness.json` so the server can report freshness. `recall` writes no prompt logs; logging is up to your service. Don't set `locate_model` for this: it delivers through the agent's next tool hook.
+**Deploying.** Ship the static binary and a copy of the knowledge base (an empty base image is fine if it has CA certificates, which HTTPS calls to `recall_model` need; git is only needed for `check`). Run `codecairn index` once per version of the knowledge base, before serving it, and keep each version in its own writable directory. Run `check` where the source repositories are available and commit `.state/freshness.json` so the server can report freshness. `recall` writes no prompt logs; logging is up to your service. Don't set `locate_model` for this: it delivers through the agent's next tool hook.
 
 ### Does the knowledge base help? (`codecairn ab`)
 
