@@ -77,6 +77,7 @@ const usage = `codecairn 命令行。
                                      --strict 时有条目的依据被改到就以退出码 3 结束
   lint                               结构体检（0 token）：仓库登记、重复 id、supersedes、失效链接、SKILL.md 目录、提示不到的条目；
                                      有错误时退出码 1
+  sync [status|on|off|now]           按知识库开启或关闭巡检后推送，默认关闭。status 查看分支，now 立即推送已提交的内容
   schedule install [--time HH:MM] [--distill] [--scheduler launchd|systemd|cron]
                                      装每日巡检（认领仓库 + check --all --notify + lint），默认 09:00；--distill 另外抽候选（会调模型）
   schedule status | uninstall | run [--distill]
@@ -134,6 +135,7 @@ const usage = `codecairn 命令行。
   report [起始日期]                   各会话对知识包的使用和沉淀统计
   hook <prompt|tool|stop|instructions|session> [--agent claude|codex]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
+  hooks install codex                备份并合并用户级 hooks.json，然后在 Codex CLI 里用 /hooks 审核信任
   hooks --print [--agent codex] [--command CMD]
                                      打印 Claude Code settings.json 的 hooks 片段（--agent codex：Codex 的 ~/.codex/hooks.json；
                                      命令默认用绝对路径）
@@ -772,12 +774,15 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, nil
 
 	case "hooks":
+		if len(rest) == 2 && rest[0] == "install" && rest[1] == "codex" {
+			return 0, installCodexHooks(env)
+		}
 		a, err := parse(rest, []string{"print"}, []string{"command", "agent"})
 		if err != nil {
 			return 0, err
 		}
-		if !a.bools["print"] {
-			return 0, core.Errorf("用法：hooks --print [--agent claude|codex] [--command CMD]")
+		if !a.bools["print"] || len(a.pos) != 0 {
+			return 0, core.Errorf("用法：hooks install codex | hooks --print [--agent claude|codex] [--command CMD]")
 		}
 		command := a.vals["command"]
 		if command == "" {
@@ -833,7 +838,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
   2. 改 packs/%s/SKILL.md 的 description：写用户实际会怎么问（系统名、报错原文、现象）
   3. 写第一条：codecairn --root %s new %s/<id> --kind pitfall --repo <仓库名> --path <路径>
   4. codecairn root %s          设为默认知识库（hook 靠它找到这里）
-  5. codecairn install          链接 skill 目录；codecairn hooks --print 打出 hook 配置
+  5. codecairn install          链接 skill 目录。接入 Codex 可再运行 codecairn hooks install codex
   6. 建议 git init，把知识库当代码管理（.state/ 和 _inbox/ 已在 .gitignore 里）`, kb, pack, kb, pack, kb))
 		return 0, nil
 
@@ -1030,6 +1035,9 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			return 1, nil
 		}
 		return 0, nil
+
+	case "sync":
+		return syncCmd(rest, root, env)
 
 	case "schedule":
 		return scheduleCmd(rest, root, env)

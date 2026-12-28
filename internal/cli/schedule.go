@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/Episkey-G/codecairn/internal/claim"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -106,7 +107,9 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 			if len(kinds) > 1 {
 				env.out(fmt.Sprintf("注意：系统里同时有 %s 的任务，会重复跑；运行 %s schedule uninstall 后重新安装", strings.Join(kinds, "、"), env.Prog))
 			}
-			root = cfg.Root
+			if root == "" {
+				root = cfg.Root
+			}
 		}
 		targets := schedule.Targets(root)
 		if len(targets) == 0 {
@@ -126,7 +129,7 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 				continue
 			}
 			env.out(fmt.Sprintf("  %s  %s：%s", t.Name, core.Display(t.Root), last.At))
-			for _, s := range []string{last.Check, last.Lint, last.Distill, last.Feedback, last.Triage, last.Reverify, last.Tune} {
+			for _, s := range []string{last.Check, last.Lint, last.Distill, last.Feedback, last.Triage, last.Reverify, last.Tune, last.Sync} {
 				if s != "" {
 					env.out("    " + s)
 				}
@@ -249,4 +252,26 @@ func digest(cfg *schedule.Config, t schedule.Target, env *Env) {
 		return
 	}
 	env.out(fmt.Sprintf("周摘要 %s：%s", t.Name, schedule.SendDigest(ws, env.Prog, time.Now())))
+}
+
+func syncCmd(rest []string, root string, env *Env) (int, error) {
+	action := "status"
+	if len(rest) > 0 {
+		action = rest[0]
+	}
+	if len(rest) > 1 || (action != "on" && action != "off" && action != "status" && action != "now") {
+		return 0, core.Errorf("codecairn sync [status|on|off|now]")
+	}
+	dir, err := core.DiscoverRoot(root, env.Cwd)
+	if err != nil {
+		return 0, err
+	}
+	if !core.IsFile(filepath.Join(dir, core.ConfigName)) {
+		return 0, core.Errorf("%s: %s not found", core.Display(dir), core.ConfigName)
+	}
+	msg, err := schedule.Sync(dir, action)
+	if err == nil {
+		env.out(core.Display(dir) + "  " + msg)
+	}
+	return 0, err
 }

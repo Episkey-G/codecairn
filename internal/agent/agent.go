@@ -280,24 +280,20 @@ func HooksConfig(command string) any {
 	}}
 }
 
+type CodexConfig struct {
+	Hooks map[string][]hookGroup `json:"hooks"`
+}
+
 // CodexHooksConfig 是给 Codex 的 hooks.json（~/.codex/hooks.json，或项目里受信任的 .codex/hooks.json）用的片段。
 // Codex 默认开着 hooks；新加或改过的 hook 要在 Codex 里用 /hooks 审核、信任一次才会运行。
-func CodexHooksConfig(command string) any {
+func CodexHooksConfig(command string) CodexConfig {
 	cmd := func(sub string, timeout int, async bool) hookCmd {
 		return hookCmd{Type: "command", Command: command + " hook " + sub + " --agent codex", Timeout: timeout, Async: async}
 	}
-	type hooks struct {
-		UserPromptSubmit []hookGroup `json:"UserPromptSubmit"`
-		PostToolUse      []hookGroup `json:"PostToolUse"`
-		SessionStart     []hookGroup `json:"SessionStart"`
-		Stop             []hookGroup `json:"Stop"`
-	}
-	return struct {
-		Hooks hooks `json:"hooks"`
-	}{hooks{
-		UserPromptSubmit: []hookGroup{{Hooks: []hookCmd{cmd("prompt", 5, false)}}},
-		PostToolUse:      []hookGroup{{Matcher: "Bash|apply_patch", Hooks: []hookCmd{cmd("tool", 5, false)}}},
-		SessionStart:     []hookGroup{{Matcher: "startup|resume", Hooks: []hookCmd{cmd("session", 120, true)}}},
-		Stop:             []hookGroup{{Hooks: []hookCmd{cmd("stop", 10, true)}}},
+	return CodexConfig{Hooks: map[string][]hookGroup{
+		"UserPromptSubmit": {{Hooks: []hookCmd{cmd("prompt", 5, false)}}},
+		"PostToolUse":      {{Matcher: "Bash|apply_patch", Hooks: []hookCmd{cmd("tool", 5, false)}}},
+		"SessionStart":     {{Matcher: "startup|resume", Hooks: []hookCmd{cmd("session", 120, true)}}},
+		"Stop":             {{Hooks: []hookCmd{cmd("stop", 10, true)}}},
 	}}
 }

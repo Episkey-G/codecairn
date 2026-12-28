@@ -163,7 +163,7 @@ More in [Install and start a knowledge base](#install-and-start-a-knowledge-base
 | Agent | How | Details |
 |---|---|---|
 | **Claude Code** | `/plugin marketplace add Episkey-G/codecairn`, then `/plugin install codecairn@codecairn`; or paste `codecairn hooks --print` into your settings | [Claude Code plugin](#claude-code-plugin) |
-| **Codex** | merge `codecairn hooks --print --agent codex` into `~/.codex/hooks.json`, then trust it with `/hooks` | [Codex](#codex) |
+| **Codex** | run `codecairn hooks install codex`, then review and trust with `/hooks` in Codex CLI | [Codex](#codex) |
 | **Anything else** | `codecairn install` links packs as Agent Skills and writes path-triggered rules as a fallback; `codecairn find` / `brief` / `review` work from any shell | [Commands](#commands) |
 
 Both agents get the same hooks: prompt routing, hints when a file or command touches anchored code, the session-start check, and capture for `distill`. `codecairn doctor` checks that they are wired up, and only once.
@@ -207,7 +207,7 @@ Check: `codecairn root` prints the knowledge base and why it was chosen.
 **6. Connect the agent.**
 
 - *Claude Code*: ask the user to run `/plugin marketplace add Episkey-G/codecairn` and `/plugin install codecairn@codecairn` (you cannot run slash commands). Without the plugin, merge the output of `codecairn hooks --print` into `.claude/settings.json` (all projects: `~/.claude/settings.json`). Use one or the other, never both, or every hook fires twice.
-- *Codex*: merge the output of `codecairn hooks --print --agent codex` into `~/.codex/hooks.json`, then ask the user to trust it once with `/hooks` inside Codex.
+- *Codex*: run `codecairn hooks install codex`, then ask the user to review and trust the four codecairn commands with `/hooks` in Codex CLI.
 
 Then run `codecairn install` to link the packs into the agents' skill directories. Check: `codecairn doctor` shows the hooks for each agent you set up.
 
@@ -297,6 +297,7 @@ codecairn doctor                 self-check: binary, git, which knowledge base t
                                  hooks firing twice, Codex hooks, the daily timer
 codecairn lint                   model-free structural check: unregistered repos, duplicate ids, dangling
                                  `supersedes` and links, stale SKILL.md index, entries nothing can ever hint
+codecairn sync [status|on|off|now]  opt in to pushing this knowledge base’s commits after maintenance (off by default)
 codecairn schedule install       daily `check --all` + `lint` via launchd / systemd / cron (`--time HH:MM`,
                                  `--distill` to also extract candidates, which costs tokens); `status`,
                                  `uninstall`, `run` (what the timer calls, also handy by hand)
@@ -304,6 +305,7 @@ codecairn claim [DIR --to KB | --ignore | --auto]   repositories you worked in t
                                  assign one to a knowledge base or ignore it; --auto does what the daily run does
 codecairn install                link packs into agent skill dirs; generate fallback path rules
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
+codecairn hooks install codex             merge user hooks and back up the original file
 codecairn hooks --print [--agent codex]   print the Claude Code hooks snippet (or Codex's ~/.codex/hooks.json)
 codecairn distill                cheap-model extraction of candidate facts into an inbox (never edits packs);
                                  Claude via `claude -p`, or DeepSeek / MiniMax / any OpenAI- or Anthropic-compatible API
@@ -387,14 +389,15 @@ It needs the `codecairn` binary (above). If you already pasted `codecairn hooks 
 
 ### Codex
 
-Codex runs the same hooks (prompt routing, hints when a command or `apply_patch` touches anchored code, the session-start
-check, capture for `distill`). Print the snippet, merge it into `~/.codex/hooks.json` (or a trusted project's
-`.codex/hooks.json`), then trust it once with `/hooks` inside Codex:
+Run once per user after setting up your knowledge base and linking skills with `codecairn install`.
 
 ```bash
-codecairn hooks --print --agent codex
-codecairn doctor        # checks both agents' hooks, and that Codex's carry --agent codex
+codecairn hooks install codex
 ```
+
+Open `/hooks` in Codex CLI and review the four codecairn commands. [Codex requires trust](https://developers.openai.com/codex/hooks/#review-and-trust-hooks) before new or changed hooks can run. They route prompts, hint on shell and `apply_patch` activity, check freshness at session start and record sessions for `distill`. Use `codecairn doctor` to check the configuration and `/hooks` to check trust.
+
+The command merges into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), backs up an existing file before changes and skips commands already present. It leaves other hooks in place. For a single trusted project, merge the output of `codecairn hooks --print --agent codex` into its `.codex/hooks.json` instead. Installing at both scopes can trigger duplicate hints.
 
 ### Nothing needs you
 
@@ -424,6 +427,22 @@ Your inbox only holds what triage handed to you; candidates it hasn't reached ye
 
 Nothing is written on the model's word alone: every supported or refuted verdict must quote the code, and codecairn checks each quote verbatim against the remote main branch before acting (the model reads a snapshot of that branch, not your checkout). Archiving needs a second, independent check that the code contradicts the candidate; "not mentioned in the code" is not enough. Each write is its own commit in the knowledge base (entry + `log.md`); `codecairn triage undo <commit>` reverts it and puts the candidate back for you. Limits: `triage.max_items` per run (60) and `triage.max_usd_per_run` (1.0).
 
+### Optional Git sync
+
+Sync is **off by default**. Each clone has its own setting. In a knowledge base with a Git upstream, check the destination and review pending commits before enabling it.
+
+```bash
+codecairn sync status      # local branch, upstream and locally known ahead/behind counts
+git log --oneline '@{u}..HEAD'
+codecairn sync on          # enable for future successful schedule runs, no immediate upload
+codecairn sync now         # push now if enabled
+codecairn sync off         # disable for this clone
+```
+
+Use `codecairn --root <dir> sync status` to select a specific knowledge base. Set up tracking with Git first if needed. Enabling sync writes `codecairn.syncTarget` to local Git config and leaves the timer unchanged. To automate it, [install the daily check](#daily-check) once.
+
+Each successful `schedule run` (including manual runs) pushes **all pending commits** on the selected branch, including earlier and manually created commits. The push uses the upstream remote's Git credentials. It never stages files, commits working changes, merges or force-pushes. Changing the branch, upstream or push URL pauses sync until the selected target matches again or you run `sync on` for the new target. If a push fails, check `codecairn schedule status`, resolve it in Git and retry with `codecairn sync now`.
+
 ### Daily check
 
 Knowledge rots when nobody looks. One command installs a daily check with the scheduler your OS already has, the way `git maintenance start` does (launchd on macOS, a systemd user timer on Linux, cron otherwise):
@@ -438,7 +457,7 @@ codecairn schedule digest                 # send this week's digest now
 
 Once a week (`--digest "fri 18:00"` by default, `--digest off` to turn it off) the same timer sends one digest notification per knowledge base: what codecairn did on its own since the last digest (merged, corrected, re-verified, archived, held back, with the cost; reverted changes don't count) including entries and packs it created, drafts it promoted and contradictions it noted; anything still left for you only appears when you turned an automatic step off (`triage.conflicts: human`, `auto_kb: off`). Clicking it opens the inbox, or the overview when nothing needs you. If the computer was off at that time, the digest goes out at the next run.
 
-It covers every knowledge base in `~/.config/codecairn/config.yml` (knowledge bases you register later are picked up automatically), or only one with `codecairn --root <dir> schedule install`. You get a desktop notification (macOS) only when an entry needs re-checking or lint finds an error; results land in each knowledge base's `.state/` (`last-check.txt`, `schedule-last.json`, `schedule.log`). With [terminal-notifier](https://github.com/julienXX/terminal-notifier) installed (`brew install terminal-notifier`), clicking a notification opens `codecairn ui` in Terminal on the matching page (entries to re-check, new candidates, lint); without it notifications still arrive but clicking does nothing. Add `--distill` to also extract candidate facts from new sessions every day: that calls `claude -p` (model and per-call cap from `distill:` in `codecairn.yml`), which uses your subscription quota or is billed per token on an API account.
+It covers every knowledge base in `~/.config/codecairn/config.yml` (knowledge bases you register later are picked up automatically), or only one with `codecairn --root <dir> schedule install`. You get a desktop notification (macOS) when an entry needs re-checking, lint finds an error or an enabled Git push fails; results land in each knowledge base's `.state/` (`last-check.txt`, `schedule-last.json`, `schedule.log`). With [terminal-notifier](https://github.com/julienXX/terminal-notifier) installed (`brew install terminal-notifier`), clicking a notification opens `codecairn ui` in Terminal on the matching page (entries to re-check, new candidates, lint); without it notifications still arrive but clicking does nothing. Add `--distill` to also extract candidate facts from new sessions every day: that calls `claude -p` (model and per-call cap from `distill:` in `codecairn.yml`), which uses your subscription quota or is billed per token on an API account.
 
 With `--distill`, the daily run also re-verifies entries whose code changed (`reverify.auto: true`), most-used first, up to `reverify.max_items` (10) per run, before deciding whether to notify you:
 
