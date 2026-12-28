@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -178,18 +179,41 @@ func askPicks(ctx context.Context, client llm.Client, parts []string, msg string
 
 var pickRe = regexp.MustCompile(`(?s)\[.*\]`)
 
+// 便宜模型偶尔把括号写错（少一层、多一层、行号带引号），条目和行号本身是对的：这时逐段认出来，不整次作废。
+var (
+	pickID    = regexp.MustCompile(`"id"\s*:\s*"([^"]+)"`)
+	pickRange = regexp.MustCompile(`(\d+)"?\s*,\s*"?(\d+)`)
+)
+
 func parsePicks(text string) ([]locatePick, error) {
 	var out []locatePick
-	if err := json.Unmarshal([]byte(pickRe.FindString(text)), &out); err != nil {
+	if json.Unmarshal([]byte(pickRe.FindString(text)), &out) == nil {
+		return out, nil
+	}
+	out = nil
+	found := pickID.FindAllStringSubmatchIndex(text, -1)
+	for i, m := range found {
+		end := len(text)
+		if i+1 < len(found) {
+			end = found[i+1][0]
+		}
+		p := locatePick{ID: text[m[2]:m[3]]}
+		for _, r := range pickRange.FindAllStringSubmatch(text[m[1]:end], -1) {
+			from, _ := strconv.Atoi(r[1])
+			to, _ := strconv.Atoi(r[2])
+			p.Lines = append(p.Lines, [2]int{from, to})
+		}
+		out = append(out, p)
+	}
+	if len(out) == 0 {
 		return nil, fmt.Errorf("定位结果不是 JSON：%s", core.Head(text, 120))
 	}
-	return out, nil
+	return out[:min(len(out), locatePicks)], nil
 }
 
 // locateParts 把条目按包和 id 的固定顺序拼成几份大小相近的系统提示。顺序固定，改一条只影响它所在那份的缓存。
 func locateParts(ws *core.Workspace, entries []*match.Entry, system string) []string {
 	var texts []string
-	total := 0
 	for _, e := range entries {
 		var b strings.Builder
 		fmt.Fprintf(&b, "\n=== 条目 %s | %s\n现象: %s\n", e.ID, e.Title, strings.Join(e.Symptoms, "；"))
@@ -200,7 +224,15 @@ func locateParts(ws *core.Workspace, entries []*match.Entry, system string) []st
 			}
 		}
 		texts = append(texts, b.String())
-		total += utf8.RuneCountInString(b.String())
+	}
+	return splitParts(texts, system)
+}
+
+// splitParts 把各条目的文字按顺序拼成几份大小相近的系统提示，每份前面加上 system。
+func splitParts(texts []string, system string) []string {
+	total := 0
+	for _, t := range texts {
+		total += utf8.RuneCountInString(t)
 	}
 	if total == 0 {
 		return nil

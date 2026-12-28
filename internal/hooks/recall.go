@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -74,7 +73,7 @@ type RecalledSection struct {
 	Text  string `json:"text"`
 }
 
-const recallSystem = `你是知识库检索器。下面是一个内部知识库的条目，每行前面有行号。用户消息里会给出有人向问答助手提的问题（可能带最近几轮对话）。
+const recallSystem = `你是知识库检索器。下面是一个内部知识库全部条目的目录：标题、关键词、现象、速览，和各小节标题所在的行号。用户消息里会给出有人向问答助手提的问题（可能带最近几轮对话）。
 找出回答“当前提问”要用到的条目和行段。规则：
 - 只返回能提供具体事实、步骤或排障依据的条目；仅仅名词相同、话题沾边的不算。
 - 追问要结合前几轮看它在问什么。要求助手执行某个变更的，返回讲这个变更怎么做的条目。
@@ -98,9 +97,6 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 		out.Via = "keyword"
 	}
 	sure := out.Via == "trigger" && len(hits) == 1 && len(ask.History) == 0
-	if os.Getenv("RECALL_ALWAYS") != "" {
-		sure = false
-	}
 	if cfg.RecallModel != "" && !sure && text != "" {
 		picks, model, err := recallByModel(ctx, ws, entries, text, ask.History)
 		out.Model = model
@@ -143,18 +139,19 @@ func recallByModel(ctx context.Context, ws *core.Workspace, entries []*match.Ent
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(ws.Settings.Route.RecallTimeout)*time.Second)
 	defer cancel()
 	start := time.Now()
-	parts := locateParts(ws, entries, recallSystem)
-	if os.Getenv("RECALL_OUTLINE") != "" {
-		parts = []string{outline(ws, entries)}
+	picks, usage, errs := askPicks(ctx, client, outlineParts(ws, entries), locateMessage(strings.Join(turns, "\n"), text))
+	if k := ws.Settings.Route.TopK; k > 0 && len(picks) > k {
+		picks = picks[:k]
 	}
-	picks, usage, errs := askPicks(ctx, client, parts, locateMessage(strings.Join(turns, "\n"), text))
 	return picks, &RecallModel{Name: name, Secs: round1(time.Since(start).Seconds()), Usage: usage}, errors.Join(errs...)
 }
 
-func outline(ws *core.Workspace, entries []*match.Entry) string {
-	var b strings.Builder
-	b.WriteString(strings.Replace(recallSystem, "下面是一个内部知识库的条目，每行前面有行号。", "下面是一个内部知识库全部条目的目录：标题、关键词、现象、速览，和各小节标题所在的行号。", 1))
+// outlineParts 是给模型看的目录：每条的标题、关键词、现象、速览，和各小节标题所在的行号。只给目录不给全文：
+// 104 道题的实测里两种做法找对的一样多，目录更常把对的那条排在第一、多给的条目少，输入只有约八分之一。
+func outlineParts(ws *core.Workspace, entries []*match.Entry) []string {
+	var texts []string
 	for _, e := range entries {
+		var b strings.Builder
 		fmt.Fprintf(&b, "\n=== 条目 %s | %s\n关键词: %s\n现象: %s\n速览: %s\n", e.ID, e.Title, strings.Join(e.Triggers, "；"), strings.Join(e.Symptoms, "；"), e.Gist)
 		lines, first := entryLines(ws, e)
 		for i := first; i < len(lines); i++ {
@@ -163,12 +160,13 @@ func outline(ws *core.Workspace, entries []*match.Entry) string {
 			}
 		}
 		fmt.Fprintf(&b, "%d|（结尾）\n", len(lines))
+		texts = append(texts, b.String())
 	}
-	return b.String()
+	return splitParts(texts, recallSystem)
 }
 
 // recallEntries 按行号取原文。模型给的 id 和行号不可信：不存在的条目、重复的条目、正文以外的行都丢掉。
-// 原文合计最多 locateMax 字，放不下的条目只给行号以外的信息，由调用方读全文。
+// 原文合计最多 locateMax 字，放不下的段落不给，由调用方按 path 读全文。
 func recallEntries(ws *core.Workspace, byID map[string]*match.Entry, picks []locatePick, why ...string) []RecalledEntry {
 	statuses := fresh.LoadStatus(ws).Entries
 	out := []RecalledEntry{}

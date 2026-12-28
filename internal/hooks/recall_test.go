@@ -60,6 +60,18 @@ func TestRecallFallsBackWhenModelFails(t *testing.T) {
 	}
 }
 
+// 便宜模型写错括号时，条目和行号照样认出来（实测里出现过的几种写法）。
+func TestRecallToleratesBrokenBrackets(t *testing.T) {
+	root, _ := recallSetup(t)
+	for _, text := range []string{`[{"id":"export","lines":[[1,999]]}`, `[{"id":"export","lines":[1,999]}]`, `[{"id":"export","lines":[[[1,999]]]}]`, `[{"id":"export","lines":[["1","999"]]}]`} {
+		reply(t, text)
+		r := recall(t, root, hooks.Ask{Question: "那以后呢", History: []hooks.Turn{{Role: "user", Content: "导出"}}})
+		if r.Via != "model" || r.Error != "" || recalledIDs(r) != "export" || len(r.Entries[0].Sections) != 1 {
+			t.Fatalf("%s: %+v", text, r)
+		}
+	}
+}
+
 // 没有会话 id 就没有下一次工具 hook 来取后台结果：设了 locate_model 也要照旧用关键词匹配。
 func TestPromptWithoutSessionKeepsKeywordFallback(t *testing.T) {
 	root, gw := setup2(t, "  locate_model: haiku\n  catalog_on_miss: \"off\"\n  bm25_min: 1\n  bm25_min_terms: 2\n")

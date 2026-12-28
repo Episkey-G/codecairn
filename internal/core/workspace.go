@@ -68,8 +68,8 @@ type Settings struct {
 		// LocateModel 不为空时，触发词没命中就在后台让这个模型（如 haiku）读全部条目找出相关的行，
 		// Agent 下一次调用工具时补进原文，代替关键词匹配（bm25）。条目全文和最近几轮对话会发给这个模型的服务商。默认空：不启用。
 		LocateModel string `yaml:"locate_model"`
-		// RecallModel 是 codecairn recall（问答服务同步取条目）用的模型：触发词没有唯一命中、或者是追问时，由它从全部条目里挑。
-		// 条目和提问会发给这个模型的服务商。默认空：recall 只用触发词和关键词。
+		// RecallModel 是 codecairn recall（问答服务同步取条目）用的模型：触发词没有唯一命中、或者是追问时，由它看着条目目录（标题、关键词、现象、速览、小节标题）挑。
+		// 目录、提问和最近几轮对话会发给这个模型的服务商。默认空：recall 只用触发词和关键词。
 		RecallModel string `yaml:"recall_model"`
 		// RecallTimeout 是最多等这个模型几秒，超时就用触发词和关键词的结果。
 		RecallTimeout int `yaml:"recall_timeout"`

@@ -69,6 +69,8 @@ const usage = `codecairn 命令行。
   fingerprint 仓库:路径 "<原文>"       检查一段原文能不能当说法指纹（在远端主分支的文件里是否唯一），并给出写法
   index                              从条目 frontmatter 重新生成各包 SKILL.md 的索引和路由表
   install                            index + 把包链接进各 Agent 的 skill 目录 + 生成按路径触发的兜底规则
+  recall                             给问答服务用：标准输入一段 JSON（question，可带 history），同步输出该看的条目、行号、原文和新鲜度；
+                                     拿不准时由 route.recall_model 挑，出错退回触发词和关键词
   find "<问题或现象>"                 不调模型，匹配可能相关的条目（前 3 条，附打分依据）
   find --context "<问题>"            查看当前目录的完整提示，使用已启用的本机向量和可选 Jev
   brief <路径…>                      动手改这块代码前：相关的改动配方、坑和不变量、链路，以及新鲜度
