@@ -230,7 +230,7 @@ func prompt(ws *core.Workspace, ev *agent.Event, dry bool, u *Retrieval) string 
 		hits = []match.Hit{*recent}
 	} else if len(hits) == 0 && cfg.LocateModel != "" && (dry || ev.SessionID != "") {
 		// 字面没命中：交给后台的模型去找，代替关键词匹配。没有会话 id 时没有下一次工具 hook 来取结果，照旧用关键词匹配
-		if !dry && ev.SessionID != "" && len(inScope) > 0 && !distilling() && !strings.HasPrefix(ev.Text, "/") && !strings.HasPrefix(ev.Text, "<") {
+		if !dry && ev.SessionID != "" && len(inScope) > 0 && !distilling() && !notAsked(ev.Text) {
 			if err := startLocate(ws, ev); err != nil {
 				ledger.Append(ws, "hook-errors.jsonl", map[string]any{"time": ledger.UTC(), "kind": "locate", "error": err.Error()})
 			}

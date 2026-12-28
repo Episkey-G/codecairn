@@ -98,7 +98,7 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 	}
 	sure := out.Via == "trigger" && len(hits) == 1 && len(ask.History) == 0
 	if cfg.RecallModel != "" && !sure && text != "" {
-		picks, model, err := recallByModel(ctx, ws, entries, text, ask.History)
+		picks, model, err := pickByModel(ctx, ws, cfg.RecallModel, time.Duration(cfg.RecallTimeout)*time.Second, recallSystem, entries, text, ask.History)
 		out.Model = model
 		if err == nil {
 			out.Via = "model"
@@ -121,9 +121,9 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 	return out
 }
 
-// recallByModel 让模型挑条目。有一份没问成就算失败：漏掉的那份里可能正好有要找的条目。
-func recallByModel(ctx context.Context, ws *core.Workspace, entries []*match.Entry, text string, history []Turn) ([]locatePick, *RecallModel, error) {
-	name := ws.Settings.Route.RecallModel
+// pickByModel 让模型看着目录挑条目，recall 和后台查找（locate.go）共用。目录太长会分几份同时问，有一份没问成就返回错误：
+// 漏掉的那份里可能正好有要找的条目；问成的那几份挑出的条目照样返回。
+func pickByModel(ctx context.Context, ws *core.Workspace, name string, timeout time.Duration, system string, entries []*match.Entry, text string, history []Turn) ([]locatePick, *RecallModel, error) {
 	client, err := llm.New(ws, name)
 	if err != nil {
 		return nil, nil, err
@@ -136,10 +136,10 @@ func recallByModel(ctx context.Context, ws *core.Workspace, entries []*match.Ent
 		}
 		turns = append(turns, "【"+who+"】"+core.Head(strings.TrimSpace(t.Content), 600))
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(ws.Settings.Route.RecallTimeout)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
-	picks, usage, errs := askPicks(ctx, client, outlineParts(ws, entries), locateMessage(strings.Join(turns, "\n"), text))
+	picks, usage, errs := askPicks(ctx, client, outlineParts(ws, entries, system), locateMessage(strings.Join(turns, "\n"), text))
 	if k := ws.Settings.Route.TopK; k > 0 && len(picks) > k {
 		picks = picks[:k]
 	}
@@ -148,7 +148,7 @@ func recallByModel(ctx context.Context, ws *core.Workspace, entries []*match.Ent
 
 // outlineParts 是给模型看的目录：每条的标题、关键词、现象、速览，和各小节标题所在的行号。只给目录不给全文：
 // 104 道题的实测里两种做法找对的一样多，目录更常把对的那条排在第一、多给的条目少，输入只有约八分之一。
-func outlineParts(ws *core.Workspace, entries []*match.Entry) []string {
+func outlineParts(ws *core.Workspace, entries []*match.Entry, system string) []string {
 	var texts []string
 	for _, e := range entries {
 		var b strings.Builder
@@ -162,7 +162,7 @@ func outlineParts(ws *core.Workspace, entries []*match.Entry) []string {
 		fmt.Fprintf(&b, "%d|（结尾）\n", len(lines))
 		texts = append(texts, b.String())
 	}
-	return splitParts(texts, recallSystem)
+	return splitParts(texts, system)
 }
 
 // recallEntries 按行号取原文。模型给的 id 和行号不可信：不存在的条目、重复的条目、正文以外的行都丢掉。
