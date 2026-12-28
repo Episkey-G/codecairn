@@ -104,3 +104,26 @@ func TestRecallDropsStatusOlderThanVerification(t *testing.T) {
 		t.Fatalf("%+v", e)
 	}
 }
+
+// 触发词只命中一条，但提问的其余内容在讲另一条：不能直接采用，要交给模型。
+func TestRecallAsksModelWhenKeywordsDisagreeWithTrigger(t *testing.T) {
+	root, _ := recallSetup(t)
+	reply(t, `[{"id":"export","lines":[[1,999]]}]`)
+	r := recall(t, root, hooks.Ask{Question: "签名校验改完之后，cron 上的 make export-retry 重跑导出任务要改吗"})
+	// 模型挑的排前面，触发词命中的那条附在后面：两边都可能是对的
+	if r.Via != "model" || r.Error != "" || recalledIDs(r) != "export,sig" {
+		t.Fatalf("%+v", r)
+	}
+	// 模型一条都没给时，保留触发词命中的那条；带上文的追问没有这个保底
+	reply(t, `[]`)
+	r = recall(t, root, hooks.Ask{Question: "签名校验改完之后，cron 上的 make export-retry 重跑导出任务要改吗"})
+	if r.Via != "trigger" || r.Model == nil || r.Error != "" || recalledIDs(r) != "sig" {
+		t.Fatalf("%+v", r)
+	}
+	if r := recall(t, root, hooks.Ask{Question: "签名校验", History: []hooks.Turn{{Role: "user", Content: "你好"}}}); r.Via != "model" || len(r.Entries) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if r := recall(t, root, hooks.Ask{Question: "网关签名校验怎么改"}); r.Via != "trigger" || r.Model != nil || recalledIDs(r) != "sig" {
+		t.Fatalf("%+v", r)
+	}
+}

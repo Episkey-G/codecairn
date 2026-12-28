@@ -20,7 +20,8 @@ import (
 // 问答服务（机器人、客服助手）没有 hook 和会话文件，提问时要当场拿到条目：codecairn recall 从标准输入读问题，
 // 同步返回 JSON。分工：知识库只回答“看哪几条、哪几行、还新不新”，不写答案；要不要查实时数据、怎么答由调用方决定。
 //
-// 触发词唯一命中时直接返回，不调模型。命中好几条、只有关键词相近、没命中，或者是追问时，交给 route.recall_model 挑；
+// 触发词唯一命中、全文关键词也明显指向同一条时直接返回，不调模型。命中好几条、两种办法对不上、只有关键词相近、
+// 没命中，或者是追问时，交给 route.recall_model 挑；
 // 模型出错或超时就用触发词和关键词的结果。不写任何日志：服务里的提问由服务自己记录。
 
 // Ask 是一次召回的输入。
@@ -98,32 +99,73 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 		hits, _ = fallback(ws, &agent.Event{Text: text}, entries, nil)
 		out.Via = "keyword"
 	}
-	sure := out.Via == "trigger" && len(hits) == 1 && len(ask.History) == 0
+	single := out.Via == "trigger" && len(hits) == 1 && len(ask.History) == 0
+	sure := single
+	if cfg.RecallModel != "" && single {
+		sure = standsOut(index.LoadBM25(ws).Search(text, nil, 0, 1, 2), hits[0].Entry.ID)
+	}
 	if cfg.RecallModel != "" && !sure && text != "" {
 		picks, model, err := pickByModel(ctx, ws, cfg.RecallModel, time.Duration(cfg.RecallTimeout)*time.Second, outlineParts(ws, entries), text, ask.History)
 		out.Model = model
-		if err == nil {
+		if err != nil {
+			out.Error = err.Error()
+		} else {
 			if cfg.TopK > 0 && len(picks) > cfg.TopK {
 				picks = picks[:cfg.TopK]
 			}
-			out.Via = "model"
-			out.Entries = recallEntries(ws, byID, picks, "")
-			return out
+			found := recallEntries(ws, byID, picks)
+			if single && len(found) > 0 {
+				found = recallEntries(ws, byID, keepTrigger(picks, hits[0], cfg.TopK))
+			}
+			if len(found) > 0 || !single {
+				out.Via, out.Entries = "model", found
+				return out
+			}
 		}
-		out.Error = err.Error()
+		// 走到这里是模型出错，或者触发词唯一命中而模型一条都没给：便宜模型偶尔会对有答案的问题返回空，保留触发词那条
 	}
 	var picks []locatePick
 	var why []string
 	for _, h := range hits {
-		p := locatePick{ID: h.Entry.ID}
-		if h.Section.Start > 0 {
-			p.Lines = [][2]int{{h.Section.Start, h.Section.End}}
-		}
-		picks = append(picks, p)
+		picks = append(picks, hitPick(h))
 		why = append(why, strings.Join(h.Why[:min(2, len(h.Why))], "；"))
 	}
 	out.Entries = recallEntries(ws, byID, picks, why...)
 	return out
+}
+
+func hitPick(h match.Hit) locatePick {
+	p := locatePick{ID: h.Entry.ID}
+	if h.Section.Start > 0 {
+		p.Lines = [][2]int{{h.Section.Start, h.Section.End}}
+	}
+	return p
+}
+
+// keepTrigger 在模型没挑触发词唯一命中的那条时，把它附在最后：实测里模型也会挑错，两边各有对的时候，
+// 多给一条比漏掉正确的那条好。总数仍不超过 topK（topK 为 1 时两条都给）。
+func keepTrigger(picks []locatePick, h match.Hit, topK int) []locatePick {
+	for _, p := range picks {
+		if p.ID == h.Entry.ID {
+			return picks
+		}
+	}
+	if topK > 1 && len(picks) >= topK {
+		picks = picks[:topK-1]
+	}
+	return append(picks, hitPick(h))
+}
+
+// clearLead 是全文关键词得分第一的条目要领先第二名多少倍，才算明显指向它。
+const clearLead = 1.5
+
+// standsOut 判断全文关键词是不是也明显指向触发词命中的这一条。触发词可能只是顺带提到的词（问的是签名怎么校验，
+// 命中的却是讲错误码的条目），两种办法对不上或分不出高下时不能直接采用。没有关键词索引时只能信触发词。
+func standsOut(hits []match.BM25Hit, id string) bool {
+	if len(hits) == 0 {
+		return true
+	}
+	return hits[0].ID == id && (len(hits) == 1 || hits[0].Score >= clearLead*hits[1].Score)
 }
 
 // pickByModel 让模型结合前几轮对话挑条目，recall 和后台查找（locate.go）共用。parts 是给它看的条目，几份同时问。
