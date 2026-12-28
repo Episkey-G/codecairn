@@ -240,8 +240,7 @@ func SetBudget(cl Client, usd string) {
 
 func (c *cliClient) Ask(ctx context.Context, req Request) (*Response, error) {
 	args := []string{"-p", "--model", c.model, "--tools", "",
-		"--no-session-persistence", "--setting-sources", "", "--output-format", "json",
-		"--strict-mcp-config"} // 不带 MCP 工具：用不上，前缀也才稳定、能命中缓存
+		"--no-session-persistence", "--setting-sources", "", "--output-format", "json"}
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
 	}
@@ -260,7 +259,7 @@ func (c *cliClient) Ask(ctx context.Context, req Request) (*Response, error) {
 		if err != nil {
 			return nil, err
 		}
-		args = append(args, "--system-prompt-file", f.Name())
+		args = append(args, "--system-prompt-file", f.Name(), "--strict-mcp-config") // 不带 MCP 工具，前缀才稳定、能命中缓存
 	}
 	if req.Schema != nil {
 		sch, _ := json.Marshal(req.Schema)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -52,19 +53,20 @@ type RecallModel struct {
 	Usage llm.Usage `json:"usage"`
 }
 
-// RecalledEntry 是一条命中的条目。Freshness 是最近一次巡检的结论，没巡检过时为空。
+// RecalledEntry 是一条命中的条目。Freshness 是最近一次巡检的结论，没巡检过、或者巡检之后又重新核实过时为空。
 type RecalledEntry struct {
-	ID        string            `json:"id"`
-	Pack      string            `json:"pack"`
-	Title     string            `json:"title"`
-	Path      string            `json:"path"` // 相对知识库根目录
-	Verified  bool              `json:"verified"`
-	Disputed  bool              `json:"disputed,omitempty"`
-	Freshness string            `json:"freshness,omitempty"`
-	Commits   int               `json:"commits,omitempty"` // 核实之后依据的代码又有多少个提交
-	CheckedAt string            `json:"checked_at,omitempty"`
-	Why       string            `json:"why,omitempty"`
-	Sections  []RecalledSection `json:"sections,omitempty"` // 相关的行；为空表示没定位到具体位置，要看全文
+	ID         string            `json:"id"`
+	Pack       string            `json:"pack"`
+	Title      string            `json:"title"`
+	Path       string            `json:"path"` // 相对知识库根目录
+	Verified   bool              `json:"verified"`
+	VerifiedAt string            `json:"verified_at,omitempty"`
+	Disputed   bool              `json:"disputed,omitempty"`
+	Freshness  string            `json:"freshness,omitempty"`
+	Commits    int               `json:"commits,omitempty"` // 核实之后依据的代码又有多少个提交
+	CheckedAt  string            `json:"checked_at,omitempty"`
+	Why        string            `json:"why,omitempty"`
+	Sections   []RecalledSection `json:"sections,omitempty"` // 相关的行；为空表示没定位到具体位置，要看全文
 }
 
 type RecalledSection struct {
@@ -98,9 +100,12 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 	}
 	sure := out.Via == "trigger" && len(hits) == 1 && len(ask.History) == 0
 	if cfg.RecallModel != "" && !sure && text != "" {
-		picks, model, err := pickByModel(ctx, ws, cfg.RecallModel, time.Duration(cfg.RecallTimeout)*time.Second, recallSystem, 0, entries, text, ask.History)
+		picks, model, err := pickByModel(ctx, ws, cfg.RecallModel, time.Duration(cfg.RecallTimeout)*time.Second, outlineParts(ws, entries), text, ask.History)
 		out.Model = model
 		if err == nil {
+			if cfg.TopK > 0 && len(picks) > cfg.TopK {
+				picks = picks[:cfg.TopK]
+			}
 			out.Via = "model"
 			out.Entries = recallEntries(ws, byID, picks, "")
 			return out
@@ -121,9 +126,9 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 	return out
 }
 
-// pickByModel 让模型看着目录挑条目，recall 和后台查找（locate.go）共用。目录太长会分几份同时问，有一份没问成就返回错误：
-// 漏掉的那份里可能正好有要找的条目；问成的那几份挑出的条目照样返回。
-func pickByModel(ctx context.Context, ws *core.Workspace, name string, timeout time.Duration, system string, lineMax int, entries []*match.Entry, text string, history []Turn) ([]locatePick, *RecallModel, error) {
+// pickByModel 让模型结合前几轮对话挑条目，recall 和后台查找（locate.go）共用。parts 是给它看的条目，几份同时问。
+// 有一份没问成就返回错误：漏掉的那份里可能正好有要找的条目；问成的那几份挑出的条目照样返回。
+func pickByModel(ctx context.Context, ws *core.Workspace, name string, timeout time.Duration, parts []string, text string, history []Turn) ([]locatePick, *RecallModel, error) {
 	client, err := llm.New(ws, name)
 	if err != nil {
 		return nil, nil, err
@@ -139,16 +144,13 @@ func pickByModel(ctx context.Context, ws *core.Workspace, name string, timeout t
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
-	picks, usage, errs := askPicks(ctx, client, outlineParts(ws, entries, system, lineMax), locateMessage(strings.Join(turns, "\n"), text))
-	if k := ws.Settings.Route.TopK; k > 0 && len(picks) > k {
-		picks = picks[:k]
-	}
+	picks, usage, errs := askPicks(ctx, client, parts, locateMessage(strings.Join(turns, "\n"), text))
 	return picks, &RecallModel{Name: name, Secs: round1(time.Since(start).Seconds()), Usage: usage}, errors.Join(errs...)
 }
 
 // outlineParts 是给模型看的目录：每条的标题、关键词、现象、速览，和各小节标题所在的行号。只给目录不给全文：
 // 104 道题的实测里两种做法找对的一样多，目录更常把对的那条排在第一、多给的条目少，输入只有约八分之一。
-func outlineParts(ws *core.Workspace, entries []*match.Entry, system string, lineMax int) []string {
+func outlineParts(ws *core.Workspace, entries []*match.Entry) []string {
 	var texts []string
 	for _, e := range entries {
 		var b strings.Builder
@@ -157,14 +159,12 @@ func outlineParts(ws *core.Workspace, entries []*match.Entry, system string, lin
 		for i := first; i < len(lines); i++ {
 			if strings.HasPrefix(lines[i], "#") {
 				fmt.Fprintf(&b, "%d|%s\n", i+1, lines[i])
-			} else if lineMax > 0 && strings.TrimSpace(lines[i]) != "" {
-				fmt.Fprintf(&b, "%d|%s\n", i+1, core.Truncate(lines[i], lineMax))
 			}
 		}
 		fmt.Fprintf(&b, "%d|（结尾）\n", len(lines))
 		texts = append(texts, b.String())
 	}
-	return splitParts(texts, system)
+	return splitParts(texts, recallSystem)
 }
 
 // recallEntries 按行号取原文。模型给的 id 和行号不可信：不存在的条目、重复的条目、正文以外的行都丢掉。
@@ -185,7 +185,9 @@ func recallEntries(ws *core.Workspace, byID map[string]*match.Entry, picks []loc
 		if i < len(why) {
 			r.Why = why[i]
 		}
-		if st, ok := statuses[e.ID]; ok {
+		r.VerifiedAt = verifiedAt(ws, e)
+		// 服务器上的巡检结果是随知识库带过去的，可能比条目旧：之后又核实过的，不能再报核实之前的“有改动”
+		if st, ok := statuses[e.ID]; ok && r.VerifiedAt <= st.VerifiedAt {
 			r.Freshness, r.CheckedAt = string(st.Status), st.CheckedAt
 			for _, a := range st.Anchors {
 				r.Commits += a.Commits
@@ -206,4 +208,13 @@ func recallEntries(ws *core.Workspace, byID map[string]*match.Entry, picks []loc
 		out = append(out, r)
 	}
 	return out
+}
+
+// verifiedAt 是条目 frontmatter 里的核实日期（YYYY-MM-DD），没有时为空。
+func verifiedAt(ws *core.Workspace, e *match.Entry) string {
+	f, err := core.ReadFront(filepath.Join(ws.PacksDir(), e.Pack, ws.Settings.EntriesDir, e.ID+".md"))
+	if err != nil || f.Meta.Get("verified_at") == nil {
+		return ""
+	}
+	return core.PyStr(f.Meta.Get("verified_at"))
 }

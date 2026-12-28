@@ -75,7 +75,7 @@ func TestLocateDeliversOriginalLinesOnNextTool(t *testing.T) {
 	if !strings.Contains(prompt, "导出总是超时") || !strings.Contains(prompt, "我看看窗口设置") || strings.Contains(prompt, "secret-dir") || !strings.Contains(prompt, "当前提问：\n按刚才说的改一下") {
 		t.Fatal(prompt)
 	}
-	if args := tk.ReadFile(t, filepath.Join(out, "args")); !strings.Contains(args, "=== 条目 export") || strings.Contains(args, lines[last-1]) || strings.Contains(args, "status: verified") {
+	if args := tk.ReadFile(t, filepath.Join(out, "args")); !strings.Contains(args, "=== 条目 export") || !strings.Contains(args, lines[last-1]) || strings.Contains(args, "status: verified") {
 		t.Fatal(args)
 	}
 	if s := tool("sub"); s != "" {
