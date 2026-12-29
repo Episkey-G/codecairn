@@ -2,9 +2,11 @@ package triage
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -195,17 +197,78 @@ func (t *Triager) notInCode(it Item, e *core.Entry, v *Verdict) (Action, float64
 	return human(v.Reason), 0
 }
 
+// sourceExecs 找候选的来源会话，返回会话记录和里面实际执行过的操作。
+// 来自记忆的候选只有记忆文件路径：在改过或提到过这个文件的会话里，取执行记录和候选最像的那个。
+func (t *Triager) sourceExecs(it Item) (string, []Exec) {
+	if !strings.HasSuffix(it.SourceKey, ".md") {
+		tp := t.transcriptFor(it.SourceKey)
+		if tp == "" {
+			return "", nil
+		}
+		return tp, runs(Execs(tp), "")
+	}
+	best, bestExecs, top := "", []Exec(nil), -1.0
+	for _, tp := range t.transcriptsMentioning(it.SourceKey) {
+		execs := runs(Execs(tp), filepath.Base(it.SourceKey))
+		for _, x := range execs {
+			if s := distill.Similar(it.Claim+" "+it.Evidence, x.Input+" "+x.Output); s > top {
+				best, bestExecs, top = tp, execs, s
+			}
+		}
+	}
+	return best, bestExecs
+}
+
+// runs 只留实际执行。note 非空时去掉读写记忆的命令：输出里就是候选的原话，不能反过来证明它。
+func runs(all []Exec, note string) []Exec {
+	var out []Exec
+	for _, x := range all {
+		if isRun(x.Tool) && (note == "" || !touchesMemory(x.Input, note)) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func touchesMemory(input, note string) bool {
+	return strings.Contains(input, note) || strings.Contains(input, "_inbox/memory") || strings.Contains(input, ".claude/projects")
+}
+
+// transcriptsMentioning 列出提到过这个记忆文件的会话记录（只看 capture.jsonl 里记过的会话）。
+func (t *Triager) transcriptsMentioning(note string) []string {
+	if out, ok := t.mentions[note]; ok {
+		return out
+	}
+	f, err := os.Open(t.WS.State("capture.jsonl"))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	name, seen := []byte(filepath.Base(note)), map[string]bool{}
+	var out []string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for sc.Scan() {
+		var c struct {
+			TranscriptPath string `json:"transcript_path"`
+		}
+		if json.Unmarshal(sc.Bytes(), &c) != nil || c.TranscriptPath == "" || seen[c.TranscriptPath] {
+			continue
+		}
+		seen[c.TranscriptPath] = true
+		if data, err := os.ReadFile(c.TranscriptPath); err == nil && bytes.Contains(data, name) {
+			out = append(out, c.TranscriptPath)
+		}
+	}
+	t.mentions[note] = out
+	return out
+}
+
 // practice 看来源会话里有没有真的执行成功：返回是否通过、依据说明、要并入的句子、理由、花费。
 func (t *Triager) practice(it Item) (bool, string, string, string, float64) {
-	tp := t.transcriptFor(it.SourceKey)
+	tp, execs := t.sourceExecs(it)
 	if tp == "" {
 		return false, "", "", "找不到产生它的会话记录，没法看是否实际操作过", 0
-	}
-	var execs []Exec
-	for _, x := range Execs(tp) {
-		if isRun(x.Tool) {
-			execs = append(execs, x)
-		}
 	}
 	if len(execs) == 0 {
 		return false, "", "", "会话里没有执行记录", 0
@@ -270,7 +333,7 @@ func (t *Triager) practice(it Item) (bool, string, string, string, float64) {
 	if fi, err := os.Stat(tp); err == nil {
 		day = fi.ModTime().Format("2006-01-02")
 	}
-	basis := fmt.Sprintf("实操验证，会话 %s（%s）执行 %s", core.Head(it.SourceKey, 8), day, strings.Join(cited, "、"))
+	basis := fmt.Sprintf("实操验证，会话 %s（%s）执行 %s", core.Head(strings.TrimSuffix(filepath.Base(tp), ".jsonl"), 8), day, strings.Join(cited, "、"))
 	return true, basis, strings.TrimSpace(sentence), why, cost
 }
 

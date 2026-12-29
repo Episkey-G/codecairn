@@ -186,6 +186,30 @@ func (t *Triager) Reverify(ids []string, out func(string)) (ReverifySummary, err
 		t.DryRun = true
 		observed = decide.Load(t.WS).Observed("reverify", ReverifyRule())
 	}
+	finish := func(r ReverifyRecord) {
+		sum.Records = append(sum.Records, r)
+		if !t.DryRun && (r.Action != "defer" || r.CostUSD > 0) { // 推迟的也记花费，每月额度才算得准
+			ledger.Append(t.WS, ReverifyLog, r)
+		}
+		if t.Observe && r.Action != "defer" {
+			what := ""
+			for _, ed := range r.Edits {
+				what += ed.Old + " → " + ed.New + "；"
+			}
+			decide.Record(t.WS, decide.Decision{Action: "reverify", Key: r.ID + "@" + r.Key, Target: r.ID, Would: r.Action,
+				What: core.Head(what, 300), Reason: core.Head(r.Reason, 300), Rule: ReverifyRule(), Cost: r.CostUSD})
+		}
+		if out != nil {
+			out(fmt.Sprintf("%s（%s）→ %s：%s", r.ID, r.Status, reverifyLabel[r.Action], core.Head(r.Reason, 120)))
+		}
+	}
+	// 第二遍用更强的模型，一条就可能花掉大半额度：等第一遍都看完，再用剩下的额度做
+	type pending struct {
+		e   *core.Entry
+		rec ReverifyRecord
+		in  rvInput
+	}
+	var second []pending
 	for _, c := range cands {
 		e, err := t.Store.Find(c.id)
 		if err != nil {
@@ -204,23 +228,24 @@ func (t *Triager) Reverify(ids []string, out func(string)) (ReverifySummary, err
 			continue
 		}
 		done++
-		r := t.reverifyOne(e, c.status, key, func(cost float64) bool { return over(sum.CostUSD + cost) })
+		r, in := t.reverifyFirst(e, c.status, key)
 		sum.CostUSD += r.CostUSD
-		sum.Records = append(sum.Records, r)
-		if !t.DryRun && (r.Action != "defer" || r.CostUSD > 0) { // 推迟的也记花费，每月额度才算得准
-			ledger.Append(t.WS, ReverifyLog, r)
+		if r.Action == "human" && t.Ask2 != nil && len(in.repos) > 0 {
+			second = append(second, pending{e, r, in})
+			continue
 		}
-		if t.Observe && r.Action != "defer" {
-			what := ""
-			for _, ed := range r.Edits {
-				what += ed.Old + " → " + ed.New + "；"
-			}
-			decide.Record(t.WS, decide.Decision{Action: "reverify", Key: c.id + "@" + key, Target: c.id, Would: r.Action,
-				What: core.Head(what, 300), Reason: core.Head(r.Reason, 300), Rule: ReverifyRule(), Cost: r.CostUSD})
+		finish(t.settleReverify(e, r, in))
+	}
+	for _, p := range second {
+		if over(sum.CostUSD) {
+			p.rec.Action, p.rec.Reason = "defer", "到了花费上限，第二遍下次再看："+p.rec.Reason
+			finish(p.rec)
+			continue
 		}
-		if out != nil {
-			out(fmt.Sprintf("%s（%s）→ %s：%s", c.id, c.status, reverifyLabel[r.Action], core.Head(r.Reason, 120)))
-		}
+		before := p.rec.CostUSD
+		r := t.reverifySecond(p.rec, p.in)
+		sum.CostUSD += r.CostUSD - before
+		finish(t.settleReverify(p.e, r, p.in))
 	}
 	return sum, nil
 }
@@ -251,7 +276,8 @@ const (
 	secondBudget = "1.0"
 )
 
-func (t *Triager) reverifyOne(e *core.Entry, status, key string, over func(cost float64) bool) ReverifyRecord {
+// reverifyFirst 备好材料，让便宜模型看第一遍。锚定的仓库本机都没有时，返回的材料里没有仓库。
+func (t *Triager) reverifyFirst(e *core.Entry, status, key string) (ReverifyRecord, rvInput) {
 	rec := ReverifyRecord{Time: ledger.UTC(), ID: e.ID, Status: status, Key: key, Action: "human"}
 	in := rvInput{id: e.ID, status: status, text: readFile(e.Path), repos: map[string]string{}}
 	var names []string
@@ -276,7 +302,7 @@ func (t *Triager) reverifyOne(e *core.Entry, status, key string, over func(cost 
 	}
 	if len(in.repos) == 0 {
 		rec.Reason = "条目锚定的仓库本机都没有"
-		return rec
+		return rec, in
 	}
 	in.diff = diff.String()
 	sort.Strings(names)
@@ -286,19 +312,23 @@ func (t *Triager) reverifyOne(e *core.Entry, status, key string, over func(cost 
 		in.lines = append(in.lines, fmt.Sprintf("- %s：%s（%s 的快照，只读这里）", n, dir, ref))
 	}
 	t.judge(&rec, in, false)
-	if rec.Action == "human" && t.Ask2 != nil {
-		if over(rec.CostUSD) {
-			rec.Action, rec.Reason = "defer", "到了花费上限，第二遍下次再看："+rec.Reason
-			return rec
-		}
-		first := rec.Reason
-		rec.Quotes, rec.Edits = nil, nil
-		t.judge(&rec, in, true)
-		rec.Second = true
-		if rec.Action == "human" {
-			rec.Reason += "（第一遍：" + core.Head(first, 200) + "）"
-		}
+	return rec, in
+}
+
+// reverifySecond 换更强的模型再看一遍第一遍判断不了的。
+func (t *Triager) reverifySecond(rec ReverifyRecord, in rvInput) ReverifyRecord {
+	first := rec.Reason
+	rec.Action, rec.Quotes, rec.Edits = "human", nil, nil
+	t.judge(&rec, in, true)
+	rec.Second = true
+	if rec.Action == "human" {
+		rec.Reason += "（第一遍：" + core.Head(first, 200) + "）"
 	}
+	return rec
+}
+
+// settleReverify 把判断得出的结论写进条目；交给人的和只看不写的原样返回。
+func (t *Triager) settleReverify(e *core.Entry, rec ReverifyRecord, in rvInput) ReverifyRecord {
 	if t.DryRun || rec.Action == "human" {
 		return rec
 	}

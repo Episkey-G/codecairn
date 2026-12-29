@@ -344,6 +344,36 @@ func cardFrom(created, session string, lines ...string) string {
 	return strings.Replace(card(created, lines...), "source: 会话 x\n", "source: 会话 x\nsource_key: "+session+"\n", 1)
 }
 
+// 来自记忆的候选：到提到过这个记忆文件的会话里找执行记录；读写记忆的命令不能当证据。
+func TestTriageMemoryCardFindsSession(t *testing.T) {
+	for name, run := range map[string]struct {
+		cmd  string
+		want string
+	}{"实际执行过": {"curl --resolve sts.test:80:10.0.0.1 http://sts.test/", "merge"}, "只读过记忆": {"cat /kb/_inbox/memory/x/sts.md", "hold"}} {
+		t.Run(name, func(t *testing.T) {
+			ws, st := setup(t)
+			dir := t.TempDir()
+			hit, other := filepath.Join(dir, "s1abcdefgh.jsonl"), filepath.Join(dir, "s2.jsonl")
+			tk.WriteFile(t, hit, `{"message":{"content":[{"type":"tool_use","id":"t0","name":"Write","input":{"file_path":"/kb/_inbox/memory/x/sts.md"}},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"`+run.cmd+`"}}]}}
+{"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"HTTP/1.1 200 OK"}]}}
+`)
+			tk.WriteFile(t, other, `{"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"curl --resolve"}}]}}`+"\n")
+			tk.WriteFile(t, ws.State("capture.jsonl"), `{"session_id":"s1abcdefgh","transcript_path":"`+hit+`"}`+"\n"+`{"session_id":"s2","transcript_path":"`+other+`"}`+"\n")
+			tk.WriteFile(t, filepath.Join(inbox.CardsDir(ws), "a.md"), cardFrom(time.Now().Format("2006-01-02T15:04:05"), "/kb/_inbox/memory/x/sts.md",
+				item("测 STS 要用 curl --resolve", "gw", "补充", "high", "")))
+			f := &fake{verify: map[string]map[string]any{"测 STS 要用 curl --resolve": {"verdict": "unverifiable", "quotes": []any{}, "reason": "代码里没有", "kind": "procedure", "sentence": "句子"}},
+				practice: map[string]any{"answer": "verified", "records": []any{2.0}, "reason": "执行成功", "sentence": "测 STS 用 curl --resolve 指定入口"}}
+			sum, _ := triage.New(ws, st, f.ask).Run(nil)
+			if sum.Count(run.want) != 1 {
+				t.Fatalf("%+v", sum.Actions)
+			}
+			if run.want == "merge" && !strings.Contains(tk.ReadFile(t, filepath.Join(ws.Root, "packs/demo/references/gw.md")), "会话 s1abcdef（") {
+				t.Fatal("要标明是哪个会话")
+			}
+		})
+	}
+}
+
 func TestTriageNotInCode(t *testing.T) {
 	ws, st := setup(t)
 	dir := inbox.CardsDir(ws)

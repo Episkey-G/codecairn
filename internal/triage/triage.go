@@ -198,14 +198,15 @@ type Triager struct {
 	DryRun bool
 	// Observe 是观察档（见 internal/decide）：照常判断但不写知识库（隐含 DryRun），
 	// 每条“本来会怎么做”记进 decisions.jsonl；同一规则版本下观察过的不再重复判断。
-	Observe bool
-	tmp     string            // 远端主分支快照的临时目录
-	snaps   map[string]string // 仓库名 → 快照目录
+	Observe  bool
+	tmp      string              // 远端主分支快照的临时目录
+	snaps    map[string]string   // 仓库名 → 快照目录
+	mentions map[string][]string // 记忆文件 → 提到过它的会话记录
 }
 
 // New 构造 Triager；ask 为 nil 时用 claude -p。
 func New(ws *core.Workspace, store *core.Store, ask Asker) *Triager {
-	t := &Triager{WS: ws, Store: store, Ask: ask, Now: time.Now, snaps: map[string]string{}}
+	t := &Triager{WS: ws, Store: store, Ask: ask, Now: time.Now, snaps: map[string]string{}, mentions: map[string][]string{}}
 	if t.Ask == nil {
 		t.Ask = t.askClaude(ws.Settings.Triage.Model, ws.Settings.Triage.BudgetPerCall)
 		if m := ws.Settings.Reverify.SecondModel; m != "" {

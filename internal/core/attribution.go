@@ -356,6 +356,15 @@ func RegisterRepo(ws *Workspace, top, owner string) (string, bool, error) {
 	return name, true, nil
 }
 
+// Ephemeral 判断仓库目录是不是临时的：git worktree，或 Claude 桌面应用的临时工作区。这类目录用完就删，不登记。
+func Ephemeral(top string) bool {
+	if strings.Contains(filepath.ToSlash(top), "/Claude/scratch-workspaces/") {
+		return true
+	}
+	data, err := os.ReadFile(filepath.Join(top, ".git")) // 普通仓库的 .git 是目录，读不出内容
+	return err == nil && strings.Contains(filepath.ToSlash(string(data)), "/worktrees/")
+}
+
 // UserStateDir 是用户级的状态目录（不属于任何知识库）：放待认领的会话等。
 func UserStateDir() string {
 	base := os.Getenv("XDG_STATE_HOME")

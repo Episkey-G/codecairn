@@ -935,7 +935,8 @@ func Run(kind string, stdin io.Reader, stdout io.Writer, adapterName, root strin
 	if ws, err = core.NewWorkspace(wsRoot, nil); err != nil {
 		return
 	}
-	if attr.Why == "remote" && attr.RepoTop != "" {
+	// 只在提问和会话结束时登记：会话开始、调用工具时几个 hook 会同时跑，各写一行就重复了。
+	if (kind == "prompt" || kind == "stop") && attr.Why == "remote" && attr.RepoTop != "" && !core.Ephemeral(attr.RepoTop) {
 		// 和库里的仓库同属一个组织的新仓库：登记进 repos.conf，条目锚定、按仓库限定提示都能用上。
 		if name, added, err := core.RegisterRepo(ws, attr.RepoTop, attr.Owner); err != nil {
 			logErr(err)

@@ -251,6 +251,47 @@ func TestReverifySecondModel(t *testing.T) {
 	})
 }
 
+// 第二遍等第一遍都看完才做：一条花光额度时，其余条目的第一遍已经写进去了。
+func TestReverifySecondPassWaits(t *testing.T) {
+	ws, st, _, root := rvSetup(t)
+	src := tk.ReadFile(t, filepath.Join(root, "packs/demo/references/gw.md"))
+	for _, id := range []string{"a1", "z1"} {
+		tk.WriteFile(t, filepath.Join(root, "packs/demo/references", id+".md"), strings.Replace(src, "id: gw", "id: "+id, 1))
+	}
+	tk.Sh(t, root, "git", "add", "-A")
+	tk.Sh(t, root, "git", "commit", "-q", "-m", "more")
+	ws, st = tk.Open(t, root)
+	if _, _, err := fresh.CheckAll(ws, st, true, false, "codecairn"); err != nil {
+		t.Fatal(err)
+	}
+	ws.Settings.Triage.MaxUSDPerRun = 1
+	var order []string
+	tr := triage.New(ws, st, func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
+		if strings.Contains(system, "依据的代码改了") {
+			return map[string]any{"answer": "holds", "reason": "x"}, 0.001
+		}
+		order = append(order, "first")
+		if strings.Contains(prompt, "条目 z1 全文") {
+			return map[string]any{"verdict": "valid", "reason": "没影响", "quotes": rvQuote("const Timeout = 60 * time.Second")}, 0.01
+		}
+		return map[string]any{"verdict": "unclear", "reason": "改动太大", "quotes": []any{}}, 0.01
+	})
+	tr.Ask2 = func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
+		order = append(order, "second")
+		return map[string]any{"verdict": "unclear", "reason": "还是不行", "quotes": []any{}}, 0.98
+	}
+	sum, err := tr.Reverify(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, " "); got != "first first first second" {
+		t.Fatal(got)
+	}
+	if sum.Count("stamp") != 1 || sum.Count("human") != 1 || sum.Count("defer") != 1 || sum.Skipped != 0 || sum.CostUSD > 1.02 || sum.CostUSD < 1.01 {
+		t.Fatalf("%+v", sum)
+	}
+}
+
 // 页面上“AI 接着处理”的过期条目：没复核过的算；判断不了、代码没再变的不算；代码又变了重新算；关掉自动复核时都不算。
 func TestAutoReverify(t *testing.T) {
 	ws, st, u, _ := rvSetup(t)
