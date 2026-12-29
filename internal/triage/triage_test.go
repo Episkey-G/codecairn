@@ -672,3 +672,66 @@ func TestVerifiedMergeStaysOutsideDispute(t *testing.T) {
 		t.Fatal("verified addition in wrong section", b)
 	}
 }
+
+// 第一遍判断不了、模型点了另一个登记仓库的名：带上它重查一遍，重查的仓库和花费记进分诊日志
+func TestTriageRetryIsLogged(t *testing.T) {
+	ws, _ := setup(t)
+	auth := tk.NewUpstream(t)
+	auth.Push("sign/sign.go", "package sign\n", "sign")
+	tk.WriteFile(t, filepath.Join(ws.Root, "repos.conf"), "svc = "+ws.Repos["svc"]+"\nauth-svc = "+auth.Local+"\n")
+	ws, st := tk.Open(t, ws.Root)
+	tk.WriteFile(t, filepath.Join(inbox.CardsDir(ws), "a.md"), card(time.Now().Format("2006-01-02T15:04:05"), item("签名在别的服务里校验", "gw", "补充", "high", "")))
+	calls := 0
+	tr := triage.New(ws, st, func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
+		if !strings.Contains(prompt, "候选事实：签名在别的服务里校验") {
+			return map[string]any{"answer": "not_verified", "records": []any{}, "reason": "无"}, 0.001
+		}
+		calls++
+		if len(repos) == 1 {
+			return map[string]any{"verdict": "unverifiable", "quotes": []any{}, "reason": "依据在 auth-svc 仓库里", "kind": "code"}, 0.01
+		}
+		return map[string]any{"verdict": "unverifiable", "quotes": []any{}, "reason": "还是没找到", "kind": "code"}, 0.02
+	})
+	if _, err := tr.Run(nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("要重查一遍：%d", calls)
+	}
+	found := false
+	for _, l := range strings.Split(tk.ReadFile(t, ws.State(inbox.TriageLog)), "\n") {
+		if strings.Contains(l, `"retry_repos":["auth-svc"]`) && strings.Contains(l, `"retry_cost_usd":0.02`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("重查要记进分诊日志：\n%s", tk.ReadFile(t, ws.State(inbox.TriageLog)))
+	}
+}
+
+// 草稿不知道来自哪个仓库时，到同一个包其他条目锚定的仓库里核实；转正时补上锚点，以后代码变了巡检能发现。
+// 草稿排在候选前面：候选积压、用完条数上限时也轮得到。
+func TestDraftWithoutRepoIsVerifiedInPackRepos(t *testing.T) {
+	ws, st := setup(t)
+	draft := filepath.Join(ws.Root, "packs/demo/references/gw-retry.md")
+	tk.WriteFile(t, draft, "---\ntitle: 重试次数\nstatus: draft\nanchors: []             # 讲的是哪段代码\n---\n\n## 待核实\n\n- 失败会重试 3 次\n")
+	tk.Sh(t, ws.Root, "git", "add", "-A")
+	tk.Sh(t, ws.Root, "git", "commit", "-qm", "draft")
+	tk.WriteFile(t, filepath.Join(inbox.CardsDir(ws), "a.md"), card(time.Now().Format("2006-01-02T15:04:05"), item("别的说法", "gw", "补充", "high", "")))
+	ws.Settings.Triage.MaxItems = 1
+	f := &fake{verify: map[string]map[string]any{
+		"失败会重试 3 次": {"verdict": "supported", "quotes": quote("func Retry() int { return 3 }"), "reason": "Retry", "sentence": "失败重试固定 3 次。"},
+	}}
+	sum, _ := triage.New(ws, st, f.ask).Run(nil)
+	if sum.Count("promote") != 1 || sum.Skipped != 1 {
+		t.Fatalf("draft should be verified first and promoted: %+v", sum)
+	}
+	d := tk.ReadFile(t, draft)
+	if !strings.Contains(d, "status: verified") || strings.Contains(d, "anchors: []") {
+		t.Fatalf("promoted entry:\n%s", d)
+	}
+	e, err := st.Find("gw-retry")
+	if err != nil || len(e.Anchors) != 1 || e.Anchors[0].Repo != "svc" || e.Anchors[0].Verified == "" || strings.Join(e.Anchors[0].Paths, ",") != "app/handler.go" {
+		t.Fatalf("anchors = %+v %v", e, err)
+	}
+}

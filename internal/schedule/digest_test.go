@@ -52,3 +52,19 @@ func TestSendDigest(t *testing.T) {
 		t.Errorf("second digest: %s", m)
 	}
 }
+
+func TestDigestListsEntryConflicts(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := testkit.MakeKB(t, t.TempDir(), map[string]string{}, nil, "")
+	ws, _ := testkit.Open(t, root)
+	now := time.Now()
+	recent := now.Add(-time.Hour).Format(time.RFC3339)
+	testkit.WriteFile(t, ws.State("organize.json"), `{"pairs":{
+		"pay-a|pay-b":{"hash":"h","verdict":"contradictory","note":"30 秒 vs 60 秒","time":"`+recent+`"},
+		"co-a|co-b":{"hash":"h","verdict":"subset","time":"`+recent+`","merged":"abc"}}}`)
+	msg := Summarize(ws, now.AddDate(0, 0, -7)).Message()
+	if !strings.Contains(msg, "合并重复条目 1 对") || !strings.Contains(msg, "要你看：1 对条目说法矛盾（pay-a ↔ pay-b") {
+		t.Fatalf("message: %s", msg)
+	}
+}

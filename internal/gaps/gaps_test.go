@@ -253,3 +253,53 @@ func TestLoadDropsMaintenance(t *testing.T) {
 		t.Fatalf("got %+v", recs)
 	}
 }
+
+// 后台找原文（route.locate_model）补进来的条目：原文已经给了 Agent，之后读它的代码或打开它都不算该用没用
+func TestCasesLocatedIsNotMissed(t *testing.T) {
+	ws, _ := kb(t)
+	logLines(t, ws, "route-log.jsonl",
+		map[string]any{"time": at(3 * time.Hour), "event": "prompt", "session_id": "a", "ids": []string{}, "miss": true, "q": "这个报错是哪里来的"},
+		map[string]any{"time": at(3*time.Hour - 20*time.Second), "event": "locate", "session_id": "a", "ids": []string{"sig"}, "usage": map[string]any{"total_cost_usd": 0.008}},
+		map[string]any{"time": at(3*time.Hour - 30*time.Second), "event": "tool", "session_id": "a", "ids": []string{"sig"}, "via": "locate", "chars": 900},
+		map[string]any{"time": at(3*time.Hour - time.Minute), "event": "tool", "session_id": "a", "ids": []string{"sig"}},
+		map[string]any{"time": at(3*time.Hour - 2*time.Minute), "event": "open", "session_id": "a", "ids": []string{"sig"}},
+		// 没补原文：照旧算
+		map[string]any{"time": at(2 * time.Hour), "event": "prompt", "session_id": "b", "ids": []string{}, "miss": true, "q": "这个报错是哪里来的"},
+		map[string]any{"time": at(2*time.Hour - time.Minute), "event": "tool", "session_id": "b", "ids": []string{"sig"}},
+	)
+	recs := gaps.Load(ws)
+	cs := gaps.Cases(recs, time.Time{})
+	if len(cs) != 1 || cs[0].SessionID != "b" || cs[0].How != "code" {
+		t.Fatalf("got %+v", cs)
+	}
+	located := 0
+	for i, a := range gaps.AfterPrompt(recs) {
+		if recs[i].SessionID == "a" && len(a.Located) == 1 && a.Located[0] == "sig" {
+			located++
+		}
+	}
+	if located != 1 {
+		t.Fatal("后台补进的条目要记在那条提问上")
+	}
+	for _, r := range recs {
+		if r.Event == "locate" && r.Usage.CostUSD != 0.008 {
+			t.Fatalf("locate 的花费要读出来：%+v", r)
+		}
+	}
+}
+
+// 指挥 Agent 的话和客户端自己发的提示不是知识缺口。
+func TestClustersSkipDirectives(t *testing.T) {
+	ws, _ := kb(t)
+	var recs []map[string]any
+	for _, sid := range []string{"a", "b"} {
+		for _, q := range []string{"已登录，继续", "This is an app-generated request for a suggested next user message.", "订单导出的定时任务怎么重跑"} {
+			recs = append(recs, map[string]any{"time": at(time.Hour), "event": "prompt", "session_id": sid, "ids": []string{}, "miss": true, "q": q})
+		}
+	}
+	logLines(t, ws, "route-log.jsonl", recs...)
+	r := gaps.Build(ws, time.Now(), gaps.Options{})
+	if len(r.Missing) != 1 || r.Missing[0].Questions[0] != "订单导出的定时任务怎么重跑" {
+		t.Fatalf("missing = %+v", r.Missing)
+	}
+}

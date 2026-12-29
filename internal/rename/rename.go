@@ -399,3 +399,133 @@ func FlowList(xs []string) string {
 	}
 	return "[" + strings.Join(q, ", ") + "]"
 }
+
+// Merge 把条目 loser 并进 survivor：survivor 写成 merged（调用方已把 loser 的事实并进正文、旧 id 写进 aliases），
+// 删掉 loser 的文件，包里所有 Markdown 对 loser 的引用改成 survivor，丢掉 loser 的新鲜度记录，
+// 重建目录、路由表和兜底规则；知识库是 git 仓库且 packs 没有别的未提交改动时单独提交一次（git revert 撤回）。
+func Merge(ws *core.Workspace, store *core.Store, loser, survivor *core.Entry, merged, why string) (*Result, error) {
+	res := &Result{}
+	root := ws.Root
+	isGit := gitx.IsRepo(root) && gitx.TopLevel(root) != ""
+	if core.IsFile(ws.State("proposals", loser.ID+".json")) || core.IsFile(ws.State("proposals", survivor.ID+".json")) {
+		return nil, Busy("有等确认的核实提议，这次不合并")
+	}
+	// 先算出要改哪些文件：只要求这些文件干净，只提交这些文件（packs 里别处有人没提交的改动不碍事，也不会被带进提交）
+	p := &Plan{Moves: []Move{{Old: loser.ID, New: survivor.ID}}}
+	next := map[string]string{survivor.Path: survivorText(p, loser.ID, merged)}
+	err := filepath.WalkDir(ws.PacksDir(), func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".md") || path == survivor.Path || path == loser.Path {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if n := p.rewrite(string(data)); n != string(data) {
+			next[path] = n
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	touched := []string{loser.Path}
+	for path := range next {
+		touched = append(touched, path)
+	}
+	for _, pack := range []string{survivor.Pack, loser.Pack} {
+		touched = append(touched, filepath.Join(ws.PacksDir(), pack, "SKILL.md"), filepath.Join(ws.PacksDir(), pack, index.SymptomsFile))
+	}
+	logPath := ""
+	if lf := ws.Settings.LogFile; lf != "" && lf != "-" {
+		logPath = ws.Path(lf)
+	}
+	logClean := true
+	if isGit {
+		if dirty := gitx.Run(root, append([]string{"status", "--porcelain", "--"}, touched...)...).Stdout; strings.TrimSpace(dirty) != "" {
+			return nil, Busy("要改的文件有没提交的改动，这次不合并：" + strings.TrimSpace(dirty))
+		}
+		logClean = logPath == "" || strings.TrimSpace(gitx.Run(root, "status", "--porcelain", "--", logPath).Stdout) == ""
+	}
+	for path, text := range next {
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.Remove(loser.Path); err != nil {
+		return nil, err
+	}
+	dropFreshness(ws, loser.ID)
+	ledger.Journal(ws, "", "merge-entry", survivor.ID, "agent", "并入 "+loser.ID+"："+why)
+	if _, err := index.WriteIndexes(store); err != nil {
+		res.Notes = append(res.Notes, "重写 SKILL.md 目录失败："+err.Error())
+	}
+	if _, err := index.WriteRoute(store); err != nil {
+		res.Notes = append(res.Notes, "重建路由表失败："+err.Error())
+	}
+	if len(ws.ProjectRoots()) > 0 {
+		if msgs, err := install.WriteRules(ws, store); err == nil {
+			res.Notes = append(res.Notes, msgs...)
+		}
+	}
+	if isGit {
+		var paths []string
+		for _, path := range touched { // 不存在的路径（比如没有 SYMPTOMS.md）会让 git add 报错
+			if path == loser.Path || core.IsFile(path) {
+				paths = append(paths, path)
+			}
+		}
+		if logClean && logPath != "" && core.IsFile(logPath) { // log.md 本来有人没提交的改动时不带进来
+			paths = append(paths, logPath)
+		}
+		msg := fmt.Sprintf("codecairn organize: 合并 %s → %s\n\n%s", loser.ID, survivor.ID, why)
+		add := append([]string{"add", "-A", "--"}, paths...)
+		commit := append([]string{"commit", "-q", "--no-verify", "-m", msg, "--"}, paths...)
+		if gitx.Run(root, add...).OK() && gitx.Run(root, commit...).OK() {
+			res.Commit = strings.TrimSpace(gitx.Run(root, "rev-parse", "--short=12", "HEAD").Stdout)
+		} else {
+			res.Notes = append(res.Notes, "git 提交失败：改动留在工作区")
+		}
+	}
+	return res, nil
+}
+
+// survivorText 把正文里对旧 id 的引用改成保留的那篇；aliases 和“合并自 `旧 id`”这一行留着。
+func survivorText(p *Plan, loser, text string) string {
+	fm := len(text) - len(core.BodyOf(text))
+	var b strings.Builder
+	for _, l := range strings.SplitAfter(text[fm:], "\n") {
+		if strings.HasPrefix(l, "## 合并自 `"+loser+"`") {
+			b.WriteString(l)
+		} else {
+			b.WriteString(p.rewrite(l))
+		}
+	}
+	return text[:fm] + b.String()
+}
+
+// BusyError 是这次不能合并、过后可能就行的原因（文件有没提交的改动、有等确认的提议）：下次再试。
+type BusyError struct{ Msg string }
+
+func (e *BusyError) Error() string { return e.Msg }
+
+// Busy 建一个 BusyError。
+func Busy(msg string) error { return &BusyError{Msg: msg} }
+
+func dropFreshness(ws *core.Workspace, id string) {
+	path := ws.State("freshness.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var sf map[string]any
+	if json.Unmarshal(data, &sf) != nil {
+		return
+	}
+	if es, ok := sf["entries"].(map[string]any); ok {
+		delete(es, id)
+		if out, err := json.MarshalIndent(sf, "", "  "); err == nil {
+			_ = os.WriteFile(path, out, 0o644)
+		}
+	}
+}

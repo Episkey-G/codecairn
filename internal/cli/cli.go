@@ -3,6 +3,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,9 @@ const usage = `codecairn 命令行。
   check <id> [--no-fetch]            这条知识锚定的代码核实后有没有变：FRESH / TOUCHED / CHANGED / GONE / UNKNOWN
   check --all [--no-fetch] [--notify]
                                      检查全部条目（每个仓库只 fetch 一次），结果写到 state/last-check.txt 和 freshness.json
+  organize [--observe] [--conflicts]
+                                     整理（每天定时任务里也会跑，输入没变的不调模型）：包首页 OVERVIEW.md、长条目的当前结论、
+                                     锚定同一处代码的重复条目自动合并（旧 id 留作别名）、说法矛盾的记下来（--conflicts 列出）
   audit <id>… | --pack P | --all [--deep] [--all-names] [--days N]
                                      找条目写成时就漏掉的事实：核实点之前 N 天引入、关注代码里在用、条目没讲清的名字（跨仓库的排前面）；--deep 让模型读代码全文找会误导的说法
   stamp <id> --note "…"              Agent 复核完条目后核实：刷新到各仓库远端主分支的当前提交，结论记进 stamp-log
@@ -65,6 +69,8 @@ const usage = `codecairn 命令行。
   fingerprint 仓库:路径 "<原文>"       检查一段原文能不能当说法指纹（在远端主分支的文件里是否唯一），并给出写法
   index                              从条目 frontmatter 重新生成各包 SKILL.md 的索引和路由表
   install                            index + 把包链接进各 Agent 的 skill 目录 + 生成按路径触发的兜底规则
+  recall                             给问答服务用：标准输入一段 JSON（question，可带 history），同步输出该看的条目、行号、原文和新鲜度；
+                                     拿不准时由 route.recall_model 挑，出错退回触发词和关键词
   find "<问题或现象>"                 不调模型，匹配可能相关的条目（前 3 条，附打分依据）
   find --context "<问题>"            查看当前目录的完整提示，使用已启用的本机向量和可选 Jev
   brief <路径…>                      动手改这块代码前：相关的改动配方、坑和不变量、链路，以及新鲜度
@@ -74,6 +80,7 @@ const usage = `codecairn 命令行。
                                      --strict 时有条目的依据被改到就以退出码 3 结束
   lint                               结构体检（0 token）：仓库登记、重复 id、supersedes、失效链接、SKILL.md 目录、提示不到的条目；
                                      有错误时退出码 1
+  sync [status|on|off|now]           按知识库开启或关闭巡检后推送，默认关闭。status 查看分支，now 立即推送已提交的内容
   schedule install [--time HH:MM] [--distill] [--scheduler launchd|systemd|cron]
                                      装每日巡检（认领仓库 + check --all --notify + lint），默认 09:00；--distill 另外抽候选（会调模型）
   schedule status | uninstall | run [--distill]
@@ -131,6 +138,7 @@ const usage = `codecairn 命令行。
   report [起始日期]                   各会话对知识包的使用和沉淀统计
   hook <prompt|tool|stop|instructions|session> [--agent claude|codex]
                                      给 Agent 的 hook 调用：从 stdin 读事件，往 stdout 写要注入的内容
+  hooks install codex                备份并合并用户级 hooks.json，然后在 Codex CLI 里用 /hooks 审核信任
   hooks --print [--agent codex] [--command CMD]
                                      打印 Claude Code settings.json 的 hooks 片段（--agent codex：Codex 的 ~/.codex/hooks.json；
                                      命令默认用绝对路径）
@@ -494,6 +502,28 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		}
 		return 0, nil
 
+	case "recall":
+		if len(rest) > 0 {
+			return 0, core.Errorf("用法：echo '{\"question\":\"…\",\"history\":[{\"role\":\"user\",\"content\":\"…\"}]}' | codecairn recall")
+		}
+		var ask hooks.Ask
+		if err := json.NewDecoder(env.Stdin).Decode(&ask); err != nil {
+			return 0, core.Errorf("recall 从标准输入读 JSON：%v", err)
+		}
+		if strings.TrimSpace(ask.Question) == "" {
+			return 0, core.Errorf("recall 缺 question")
+		}
+		ws, _, err := open(root)
+		if err != nil {
+			return 0, err
+		}
+		b, err := index.MarshalJSON(hooks.Recall(context.Background(), ws, ask), "")
+		if err != nil {
+			return 0, err
+		}
+		env.out(strings.TrimSpace(string(b)))
+		return 0, nil
+
 	case "brief":
 		a, err := parse(rest, nil, nil)
 		if err != nil {
@@ -769,12 +799,15 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		return 0, nil
 
 	case "hooks":
+		if len(rest) == 2 && rest[0] == "install" && rest[1] == "codex" {
+			return 0, installCodexHooks(env)
+		}
 		a, err := parse(rest, []string{"print"}, []string{"command", "agent"})
 		if err != nil {
 			return 0, err
 		}
-		if !a.bools["print"] {
-			return 0, core.Errorf("用法：hooks --print [--agent claude|codex] [--command CMD]")
+		if !a.bools["print"] || len(a.pos) != 0 {
+			return 0, core.Errorf("用法：hooks install codex | hooks --print [--agent claude|codex] [--command CMD]")
 		}
 		command := a.vals["command"]
 		if command == "" {
@@ -830,7 +863,7 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
   2. 改 packs/%s/SKILL.md 的 description：写用户实际会怎么问（系统名、报错原文、现象）
   3. 写第一条：codecairn --root %s new %s/<id> --kind pitfall --repo <仓库名> --path <路径>
   4. codecairn root %s          设为默认知识库（hook 靠它找到这里）
-  5. codecairn install          链接 skill 目录；codecairn hooks --print 打出 hook 配置
+  5. codecairn install          链接 skill 目录。接入 Codex 可再运行 codecairn hooks install codex
   6. 建议 git init，把知识库当代码管理（.state/ 和 _inbox/ 已在 .gitignore 里）`, kb, pack, kb, pack, kb))
 		return 0, nil
 
@@ -1028,6 +1061,9 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		}
 		return 0, nil
 
+	case "sync":
+		return syncCmd(rest, root, env)
+
 	case "schedule":
 		return scheduleCmd(rest, root, env)
 
@@ -1051,6 +1087,9 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 
 	case "audit":
 		return auditCmd(rest, root, env)
+
+	case "organize":
+		return organizeCmd(rest, root, env)
 
 	case "decisions":
 		return decisionsCmd(rest, root, env)

@@ -17,6 +17,10 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
                                      FRESH / TOUCHED / CHANGED / GONE / UNKNOWN
   check --all [--no-fetch] [--notify]
                                      check every entry (one fetch per repo); results go to state/last-check.txt and freshness.json
+  organize [--observe] [--conflicts]
+                                     tidy up (also runs in the daily schedule; unchanged input costs nothing): pack overview
+                                     OVERVIEW.md, a current-picture section for long entries, auto-merge of duplicate entries
+                                     anchored to the same code (old id kept as alias), contradictions recorded (--conflicts)
   audit <id>… | --pack P | --all [--deep] [--all-names] [--days N]
                                      find facts an entry missed from the start: names introduced in the N days before its
                                      verified commit or used in its watched code that it never explains (cross-repo first);
@@ -28,6 +32,9 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
   fingerprint REPO:PATH "<text>"     check a line can serve as a claim fingerprint (unique at origin/main) and print it
   index                              regenerate each pack's SKILL.md index and the route table from entry frontmatter
   install                            index + link packs into each agent's skill dir + generate path-triggered fallback rules
+  recall                             for Q&A services: JSON on stdin (question, optional history), JSON on stdout: the entries
+                                     to read, line ranges, original text and freshness; route.recall_model picks when the
+                                     local match is unsure, and errors fall back to local matching
   find "<question or symptom>"       model-free matching of related entries (top 3, with the scoring reasons)
   find --context "<question>"        preview the scoped hint, including Ollama and Jev when enabled
   brief <path…>                      before changing code: change recipes, pitfalls and invariants, flows, and freshness
@@ -37,6 +44,7 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
                                      re-verify; --strict exits 3 when the diff changes what an entry relies on
   lint                               structure check (0 tokens): repo registry, duplicate ids, supersedes, broken links,
                                      SKILL.md index, entries no prompt can reach; exit 1 on errors
+  sync [status|on|off|now]           opt in to pushing commits after successful checks (off by default), show status or push now
   schedule install [--time HH:MM] [--distill] [--scheduler launchd|systemd|cron]
                                      daily run (claim unclaimed repos, check --all --notify, lint), 09:00 by default;
                                      --distill also extracts candidates (calls a model)
@@ -91,6 +99,7 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
   report [SINCE]                     per-session use of the packs and what was distilled
   hook <prompt|tool|stop|instructions|session> [--agent claude|codex]
                                      called by agent hooks: read the event on stdin, write what to inject on stdout
+  hooks install codex                back up and merge user hooks.json, then review with /hooks in Codex CLI
   hooks --print [--agent codex] [--command CMD]
                                      print the hooks snippet for Claude Code settings.json (--agent codex: ~/.codex/hooks.json)
   doctor                             self-check: binary, git, which knowledge base this directory uses, repos, route table,

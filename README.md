@@ -47,7 +47,7 @@
 An entry is a Markdown file with frontmatter. Its anchors say which repository, paths and even which single lines of code it is about, and `verified` records the `origin/main` commit it was checked against, per repository. One entry can span several repositories, which is how a request path through a set of microservices gets written down once.
 
 <p align="center">
-  <img src="docs/assets/ui-anchors.png" width="860" alt="An entry's anchors and freshness in codecairn ui">
+  <img src="docs/assets/ui-anchors.png" width="860" alt="An entry's sources in codecairn ui: anchored repo, verified commit and claims">
   <br><sub>An entry's claims, each pinned to a unique line of code, with the commit it was verified at.</sub>
 </p>
 
@@ -82,8 +82,8 @@ Every hint leaves a receipt: was the entry opened, did the problem come back. `c
 </p>
 
 <p align="center">
-  <img src="docs/assets/ui-entries.png" width="860" alt="codecairn ui: entries with freshness and gists">
-  <br><sub><code>codecairn ui</code>: a local page (no server, no database) to browse packs, freshness, history and usage.</sub>
+  <img src="docs/assets/ui-entries.png" width="860" alt="codecairn ui: file tree, note with properties, and a local graph with backlinks">
+  <br><sub><code>codecairn ui</code>: a local page (no server, no database) with a file tree, tabs, backlinks, outline and a graph of how entries relate.</sub>
 </p>
 
 ## Why codecairn?
@@ -163,7 +163,7 @@ More in [Install and start a knowledge base](#install-and-start-a-knowledge-base
 | Agent | How | Details |
 |---|---|---|
 | **Claude Code** | `/plugin marketplace add Episkey-G/codecairn`, then `/plugin install codecairn@codecairn`; or paste `codecairn hooks --print` into your settings | [Claude Code plugin](#claude-code-plugin) |
-| **Codex** | merge `codecairn hooks --print --agent codex` into `~/.codex/hooks.json`, then trust it with `/hooks` | [Codex](#codex) |
+| **Codex** | run `codecairn hooks install codex`, then review and trust with `/hooks` in Codex CLI | [Codex](#codex) |
 | **Anything else** | `codecairn install` links packs as Agent Skills and writes path-triggered rules as a fallback; `codecairn find` / `brief` / `review` work from any shell | [Commands](#commands) |
 
 Both agents get the same hooks: prompt routing, hints when a file or command touches anchored code, the session-start check, and capture for `distill`. `codecairn doctor` checks that they are wired up, and only once.
@@ -207,7 +207,7 @@ Check: `codecairn root` prints the knowledge base and why it was chosen.
 **6. Connect the agent.**
 
 - *Claude Code*: ask the user to run `/plugin marketplace add Episkey-G/codecairn` and `/plugin install codecairn@codecairn` (you cannot run slash commands). Without the plugin, merge the output of `codecairn hooks --print` into `.claude/settings.json` (all projects: `~/.claude/settings.json`). Use one or the other, never both, or every hook fires twice.
-- *Codex*: merge the output of `codecairn hooks --print --agent codex` into `~/.codex/hooks.json`, then ask the user to trust it once with `/hooks` inside Codex.
+- *Codex*: run `codecairn hooks install codex`, then ask the user to review and trust the four codecairn commands with `/hooks` in Codex CLI.
 
 Then run `codecairn install` to link the packs into the agents' skill directories. Check: `codecairn doctor` shows the hooks for each agent you set up.
 
@@ -267,6 +267,7 @@ codecairn stamp <id> --note "…"   agent re-verified an entry: move it to the c
 codecairn confirm [id…]          human mode only: review proposals in a terminal and confirm them
 codecairn fingerprint repo:path "text"   check a line can serve as a claim fingerprint (unique at origin/main)
 codecairn find "<symptom>"       model-free, explainable routing
+codecairn recall                 for Q&A services: question and history as JSON on stdin, entries to read as JSON on stdout
 codecairn brief <path…>          before changing code: change recipes, pitfalls and invariants for that area, with freshness
 codecairn review [--base REF]    before committing: entries your diff touches, invariants as a checklist,
                                  entries to re-verify, and changed files no knowledge covers yet
@@ -276,7 +277,8 @@ codecairn eval [pack…]           offline routing replay: run each pack's evals
 codecairn eval harvest [--write] real prompts as held-out questions: a fixed fifth of logged prompts (by hash) where the
                                  agent then opened an entry go to the pack's holdout.md; `tune` never learns from them
 codecairn gaps [--days N]        knowledge gaps, 0 tokens, local logs only: prompts asked in several sessions that no entry
-                                 matched, prompts after which the agent found an entry by itself (routing gaps), troubleshooting
+                                 matched (prompts that only steer the agent, like "continue" or "commit and push", don't
+                                 count), prompts after which the agent found an entry by itself (routing gaps), troubleshooting
                                  entries many sessions keep coming back to (recurring problem), and new topics triage had no
                                  entry for; `gaps draft <key> <pack>/<id> --kind K` turns one into a draft entry
 codecairn tune [--write]         add triggers from real prompts, 0 tokens: when several sessions asked something that matched
@@ -297,6 +299,7 @@ codecairn doctor                 self-check: binary, git, which knowledge base t
                                  hooks firing twice, Codex hooks, the daily timer
 codecairn lint                   model-free structural check: unregistered repos, duplicate ids, dangling
                                  `supersedes` and links, stale SKILL.md index, entries nothing can ever hint
+codecairn sync [status|on|off|now]  opt in to pushing this knowledge base’s commits after maintenance (off by default)
 codecairn schedule install       daily `check --all` + `lint` via launchd / systemd / cron (`--time HH:MM`,
                                  `--distill` to also extract candidates, which costs tokens); `status`,
                                  `uninstall`, `run` (what the timer calls, also handy by hand)
@@ -304,6 +307,7 @@ codecairn claim [DIR --to KB | --ignore | --auto]   repositories you worked in t
                                  assign one to a knowledge base or ignore it; --auto does what the daily run does
 codecairn install                link packs into agent skill dirs; generate fallback path rules
 codecairn hook <kind>            hook entry point (prompt / tool / stop / instructions)
+codecairn hooks install codex             merge user hooks and back up the original file
 codecairn hooks --print [--agent codex]   print the Claude Code hooks snippet (or Codex's ~/.codex/hooks.json)
 codecairn distill                cheap-model extraction of candidate facts into an inbox (never edits packs);
                                  Claude via `claude -p`, or DeepSeek / MiniMax / any OpenAI- or Anthropic-compatible API
@@ -387,14 +391,15 @@ It needs the `codecairn` binary (above). If you already pasted `codecairn hooks 
 
 ### Codex
 
-Codex runs the same hooks (prompt routing, hints when a command or `apply_patch` touches anchored code, the session-start
-check, capture for `distill`). Print the snippet, merge it into `~/.codex/hooks.json` (or a trusted project's
-`.codex/hooks.json`), then trust it once with `/hooks` inside Codex:
+Run once per user after setting up your knowledge base and linking skills with `codecairn install`.
 
 ```bash
-codecairn hooks --print --agent codex
-codecairn doctor        # checks both agents' hooks, and that Codex's carry --agent codex
+codecairn hooks install codex
 ```
+
+Open `/hooks` in Codex CLI and review the four codecairn commands. [Codex requires trust](https://developers.openai.com/codex/hooks/#review-and-trust-hooks) before new or changed hooks can run. They route prompts, hint on shell and `apply_patch` activity, check freshness at session start and record sessions for `distill`. Use `codecairn doctor` to check the configuration and `/hooks` to check trust.
+
+The command merges into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), backs up an existing file before changes and skips commands already present. It leaves other hooks in place. For a single trusted project, merge the output of `codecairn hooks --print --agent codex` into its `.codex/hooks.json` instead. Installing at both scopes can trigger duplicate hints.
 
 ### Nothing needs you
 
@@ -409,7 +414,7 @@ codecairn doctor        # checks both agents' hooks, and that Codex's carry --ag
 | a procedure (how to test, what to do on a 401) or a tool whose code you don't have | appended only if the session it came from actually ran it and the output shows success; codecairn reads the commands and their output from the transcript itself (editing or reading a file doesn't count) and cites the command | one call |
 | a runtime fact (certificate expiry, index retention, a benchmark number) | appended as "runtime state, as measured on <date>" only if a command in the source session actually printed it (`triage.runtime: merge`) | one call |
 | a suggested new entry | routed to an existing entry that covers the topic (the id must exist), then verified like an addition. No fitting entry → the agent picks the pack, id (per the pack's naming), name, title and triggers and creates the entry: verified content goes in the body (`status: verified`), unverified content goes under "待核实" as a draft (`triage.new_entries: create`; `hold` to keep the old behaviour) | two more calls |
-| a draft's "待核实" lines | verified one by one on later runs like additions; each verified line moves into the body, and when none are left the draft becomes `verified` | one call per line |
+| a draft's "待核实" lines | verified one by one on later runs, before new candidates; a draft with no anchor and no known source repo is checked against the repos the rest of its pack is anchored to, and gets its anchors from the quoted files; each verified line moves into the body, and when none are left the draft becomes `verified` | one call per line |
 | an addition nothing above could prove | **held**: not written and not put in front of you; low-confidence one-offs wait for another session to mention them | — |
 | an entry with uncommitted edits | retried on the next run, after you commit | — |
 | a contradiction the code can't settle, or quoted files with unmerged local commits | noted at the end of the entry under "有出入（待复核）" with the other claim, date, source and why it couldn't be settled; the original sentence is left as is, so whoever uses the entry sees both (`triage.conflicts: note`; `human` to put it in your inbox instead) | — |
@@ -423,6 +428,22 @@ Usage feedback closes the loop on how entries are actually used. Every day the s
 Your inbox only holds what triage handed to you; candidates it hasn't reached yet are shown as "waiting for triage", not as your to-do.
 
 Nothing is written on the model's word alone: every supported or refuted verdict must quote the code, and codecairn checks each quote verbatim against the remote main branch before acting (the model reads a snapshot of that branch, not your checkout). Archiving needs a second, independent check that the code contradicts the candidate; "not mentioned in the code" is not enough. Each write is its own commit in the knowledge base (entry + `log.md`); `codecairn triage undo <commit>` reverts it and puts the candidate back for you. Limits: `triage.max_items` per run (60) and `triage.max_usd_per_run` (1.0).
+
+### Optional Git sync
+
+Sync is **off by default**. Each clone has its own setting. In a knowledge base with a Git upstream, check the destination and review pending commits before enabling it.
+
+```bash
+codecairn sync status      # local branch, upstream and locally known ahead/behind counts
+git log --oneline '@{u}..HEAD'
+codecairn sync on          # enable for future successful schedule runs, no immediate upload
+codecairn sync now         # push now if enabled
+codecairn sync off         # disable for this clone
+```
+
+Use `codecairn --root <dir> sync status` to select a specific knowledge base. Set up tracking with Git first if needed. Enabling sync writes `codecairn.syncTarget` to local Git config and leaves the timer unchanged. To automate it, [install the daily check](#daily-check) once.
+
+Each successful `schedule run` (including manual runs) pushes **all pending commits** on the selected branch, including earlier and manually created commits. The push uses the upstream remote's Git credentials. It never stages files, commits working changes, merges or force-pushes. Changing the branch, upstream or push URL pauses sync until the selected target matches again or you run `sync on` for the new target. If a push fails, check `codecairn schedule status`, resolve it in Git and retry with `codecairn sync now`.
 
 ### Daily check
 
@@ -438,7 +459,7 @@ codecairn schedule digest                 # send this week's digest now
 
 Once a week (`--digest "fri 18:00"` by default, `--digest off` to turn it off) the same timer sends one digest notification per knowledge base: what codecairn did on its own since the last digest (merged, corrected, re-verified, archived, held back, with the cost; reverted changes don't count) including entries and packs it created, drafts it promoted and contradictions it noted; anything still left for you only appears when you turned an automatic step off (`triage.conflicts: human`, `auto_kb: off`). Clicking it opens the inbox, or the overview when nothing needs you. If the computer was off at that time, the digest goes out at the next run.
 
-It covers every knowledge base in `~/.config/codecairn/config.yml` (knowledge bases you register later are picked up automatically), or only one with `codecairn --root <dir> schedule install`. You get a desktop notification (macOS) only when an entry needs re-checking or lint finds an error; results land in each knowledge base's `.state/` (`last-check.txt`, `schedule-last.json`, `schedule.log`). With [terminal-notifier](https://github.com/julienXX/terminal-notifier) installed (`brew install terminal-notifier`), clicking a notification opens `codecairn ui` in Terminal on the matching page (entries to re-check, new candidates, lint); without it notifications still arrive but clicking does nothing. Add `--distill` to also extract candidate facts from new sessions every day: that calls `claude -p` (model and per-call cap from `distill:` in `codecairn.yml`), which uses your subscription quota or is billed per token on an API account.
+It covers every knowledge base in `~/.config/codecairn/config.yml` (knowledge bases you register later are picked up automatically), or only one with `codecairn --root <dir> schedule install`. You get a desktop notification (macOS) when an entry needs re-checking, lint finds an error or an enabled Git push fails; results land in each knowledge base's `.state/` (`last-check.txt`, `schedule-last.json`, `schedule.log`). With [terminal-notifier](https://github.com/julienXX/terminal-notifier) installed (`brew install terminal-notifier`), clicking a notification opens `codecairn ui` in Terminal on the matching page (entries to re-check, new candidates, lint); without it notifications still arrive but clicking does nothing. Add `--distill` to also extract candidate facts from new sessions every day: that calls `claude -p` (model and per-call cap from `distill:` in `codecairn.yml`), which uses your subscription quota or is billed per token on an API account.
 
 With `--distill`, the daily run also re-verifies entries whose code changed (`reverify.auto: true`), most-used first, up to `reverify.max_items` (10) per run, before deciding whether to notify you:
 
@@ -446,8 +467,12 @@ With `--distill`, the daily run also re-verifies entries whose code changed (`re
 |---|---|---|
 | the entry still holds after the change | quotes from the remote main branch are checked verbatim; if the entry's identifiers changed (CHANGED), a second prompt that sees only the diff and the quotes must agree; then the entry is re-stamped (`verified_by: agent`) | one or two calls |
 | a sentence is now wrong and the code shows the right one | only that sentence is replaced: it must appear exactly once in the entry, the quotes must check out, and an independent check must agree for each edit | two calls or more |
-| the model can't tell, the change needs a rewrite, or the evidence is elsewhere | left for you, and not asked again until the code changes again | one call |
+| the quotes don't match the code | the model is asked once more for the quotes only; the verdict is dropped if they still don't match | one more call |
+| the first pass can't settle it (can't tell, needs several edits, the independent check disagrees) | a stronger model (`reverify.second_model`, default `sonnet`, `""` to skip) looks again with the full diff and may edit several places; one independent check, which can read the code itself, must agree with every edit or nothing is written | about $0.5–0.9 per entry |
+| the second pass can't settle it either, or the evidence is elsewhere (what is actually deployed, another repository) | left for you, and not asked again until the code changes again | – |
 | stale and unused for `fresh.dormant_days` (90) | dormant: no notification, no tokens, never deleted; it wakes up the next time a hint uses it | 0 tokens |
+
+Spending stops at `triage.max_usd_per_run` (1.0) per run and `distill.monthly_budget_usd` per month (shared with distill and triage; off by default); a second pass that would start past either limit waits for the next run.
 
 Each write is its own commit (entry + `log.md`); `codecairn reverify undo <commit>` reverts it. Run `codecairn reverify --dry-run` to see what it would do, or `codecairn reverify <id>` for one entry. The notification then lists only what is left for you.
 
@@ -561,15 +586,44 @@ The following services are opt-in. Merge the relevant keys into the existing `ro
 route:
   # embedding_model: nomic-embed-text
   # rerank_model: qwen2.5:1.5b
+  # locate_model: haiku
   jev: false
 ```
 
 1. **Local semantic search.** Start [Ollama](https://docs.ollama.com/api/embed) on the same machine, run `ollama pull nomic-embed-text`, uncomment `embedding_model`, then run `codecairn index`. The CLI sends section text to the loopback embed endpoint and reuses unchanged vectors in `.state/vectors.json`. Re-run index after edits. Prompt queries use the same local service only when literal matching misses. A missing service or index leaves keyword search available. Use a local model and remove the setting to disable it. No separate vector database is required.
 2. **Local reranking.** With Ollama running and a local chat model installed, set `rerank_model` to its tag. When there are competing candidates, the local model selects an ID and indicates whether one entry suffices. An invalid choice or timeout preserves the local ranking. This option takes precedence over Jev for prompt ranking only.
 3. **Hosted relevance checks.** Set `jev: true` and provide `CODECAIRN_JEV_API_KEY` in the environment of the process running codecairn. Never put the key in git. Without both settings, codecairn makes no Jev requests. When enabled, [TypeSafe Jev](https://docs.typesafe.ai/models) receives the prompt and short candidates for ambiguous matches, the question and gist for feedback screening, and candidate claims and entry text for distillation. Enable only for material you can send to TypeSafe. The secret filter is best effort. `log_prompts: off` controls local logs only. The fixed endpoint is `https://api.typesafe.ai/v1/systemone`. Responses are cached by request hash in `.state/jev/`. Timeouts, invalid responses and rate limits preserve the local ranking or the normal review path. Estimates use standard input pricing.
-4. **Inspect a hint.** From a registered source directory run `codecairn --root /path/to/kb find --context "your question"`. This includes enabled integrations and reports missing configuration. Plain `find`, `eval` and `ab hints` remain offline. Check `.state/route-log.jsonl` for the candidates, displayed IDs and optional service usage. Two independent sessions marking the same question and entry irrelevant can lower its priority among alternatives. A single vote cannot suppress the only match.
+4. **Locating the original lines with a cheap model.** Set `locate_model` to a Claude alias such as `haiku` (or a configured `provider/model`). When no trigger matches, a background process sends every entry with line numbers, the previous turns and the prompt to that model (the same picker as [`codecairn recall`](#use-it-from-a-server-codecairn-recall)), which returns entry IDs and line ranges. A turn is what you asked plus the agent's last message, without the narration between tool calls, so a short follow-up can be understood. Slash commands and prompts the client sends on its own are skipped. The original lines are read from disk and added at the agent's next tool call, so the prompt itself never waits; an answer that uses no tools gets none. It replaces the keyword fallback while enabled. Entries are split into parts of at most about 110,000 characters and queried in parallel, with the entries first so repeated prompts hit the provider's prompt cache. Entry text and recent conversation leave the machine for that model's provider. Results and cost are the `locate` events in `.state/route-log.jsonl`.
+5. **Inspect a hint.** From a registered source directory run `codecairn --root /path/to/kb find --context "your question"`. This includes enabled integrations and reports missing configuration. Plain `find`, `eval` and `ab hints` remain offline. Check `.state/route-log.jsonl` for the candidates, displayed IDs and optional service usage. Two independent sessions marking the same question and entry irrelevant can lower its priority among alternatives. A single vote cannot suppress the only match.
 
 The first prompt of each session inside a registered repository (or at the project root holding one) also gets one short step-saving instruction (search narrowly, read only the lines you need, batch independent reads, stop once the evidence answers the question). It is sent once per session, so after that it sits in the cached history. On 60 real read-only questions it cut tokens by about a quarter on top of the knowledge-base hints without changing the key-point score (`codecairn ab run --steer builtin --steer-on-kb` reproduces this on your own questions). Replace it with `route.steer_file: <file>` (UTF-8, at most 4096 bytes) or turn it off with `route.steer: off`.
+
+### Use it from a server (`codecairn recall`)
+
+Hooks need a coding agent. A chatbot or Q&A service calls `codecairn recall` before it answers, in any language that can start a process:
+
+```bash
+echo '{"question":"and how do I undo that?","history":[{"role":"user","content":"How do I add a hook event?"},{"role":"assistant","content":"…"}]}' \
+  | codecairn --root /path/to/kb recall
+```
+
+```json
+{"entries":[{"id":"…","pack":"…","title":"…","path":"packs/…/references/….md","verified":true,"verified_at":"2026-12-01","freshness":"FRESH","sections":[{"start":12,"end":30,"text":"…"}]}],
+ "via":"model","model":{"name":"…","secs":1.8,"usage":{}}}
+```
+
+**Who does what.** codecairn says which entries to read, which lines, and whether the code behind them has changed since they were verified. It never writes an answer. Your service owns the conversation, passes the recent turns in `history`, fetches live data, and answers. An empty `entries` means the knowledge base has nothing on this.
+
+**How it picks.** On a question without history, a single trigger match that full-text keywords also clearly point to is returned at once. Otherwise, if `route.recall_model` is set, that model sees an outline of all entries (titles, keywords, symptoms, gist, section headings) plus the last four turns, and picks up to three. A single trigger match is never dropped: if the model picks something else, it is added last. If it fails or takes longer than `route.recall_timeout` seconds (default 15), you get the local trigger and keyword result with the reason in `error`. Without `recall_model` nothing leaves the machine.
+
+```yaml
+route:
+  recall_model: small            # a name under models, or provider/model
+models:
+  small: {api: openai, base_url: https://llm.example.com/v1, model: your-small-model, api_key_env: LLM_API_KEY}
+```
+
+**Deploying.** Ship the static binary and a copy of the knowledge base (an empty base image is fine if it has CA certificates, which HTTPS calls to `recall_model` need; git is only needed for `check`). Run `codecairn index` once per version of the knowledge base, before serving it, and keep each version in its own writable directory. Run `check` where the source repositories are available and commit `.state/freshness.json` so the server can report freshness; an entry verified again after that check comes back with its new `verified_at` and no `freshness`. `recall` writes no prompt logs; logging is up to your service. Don't set `locate_model` for this: it delivers through the agent's next tool hook.
 
 ### Does the knowledge base help? (`codecairn ab`)
 

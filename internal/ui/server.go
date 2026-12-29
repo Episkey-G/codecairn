@@ -26,7 +26,9 @@ import (
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/lint"
+	"github.com/Episkey-G/codecairn/internal/organize"
 	"github.com/Episkey-G/codecairn/internal/report"
+	"github.com/Episkey-G/codecairn/internal/triage"
 )
 
 //go:embed web
@@ -331,7 +333,7 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 		Detail   string `json:"detail"`
 		Decision string `json:"decision,omitempty"` // 观察档的决定编号：页面上可以标同意或不同意
 		// 处理到哪了：空 = 要人看；done = AI 已经处理完（写进条目、已修好、搁置或只记录）；
-		// auto = AI 会在每日巡检里接着处理（补触发词、分诊）；tip = 可选的整理建议。页面默认只列空的，侧栏也只数空的
+		// auto = AI 会在每日巡检里接着处理（补触发词、分诊、复核）；tip = 可选的整理建议。页面默认只列空的，侧栏也只数空的
 		State string `json:"state,omitempty"`
 	}
 	out := []finding{}
@@ -342,8 +344,13 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 	for _, st := range report.Stats(routeEvents(ws)) {
 		organic[st.ID] = st.Organic
 	}
+	auto := triage.AutoReverify(ws, store)
 	for _, e := range es {
 		switch {
+		case auto[e.ID] && e.Fresh == "CHANGED":
+			f := mkFinding("stale", e.ID, e.Title, "锚定的代码变了，等每日巡检自动复核")
+			f.State = "auto"
+			out = append(out, f)
 		case e.Fresh == "CHANGED" || e.Fresh == "GONE":
 			out = append(out, mkFinding("stale", e.ID, e.Title, "锚定的代码变了，需要复核"))
 		case e.Status == "draft":
@@ -484,6 +491,10 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// 整理判断为说法矛盾、两条都还在的条目对：要人定哪个对
+	for _, c := range organize.Conflicts(ws) {
+		out = append(out, mkFinding("contradiction", c.A, title[c.A]+" ↔ "+c.B, "两条说法矛盾："+c.Note+"。改对的那条后，下次整理会重新判断"))
+	}
 	for i := range out {
 		if out[i].State == "" {
 			out[i].State = lintState[out[i].Kind]
@@ -493,9 +504,9 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 }
 
 // lintState 是不看具体内容就能定下的处理状态：路由漏了由每日巡检补触发词（auto），
-// 缺互链、命名、从没用过这类是可选的整理建议（tip）。其余的要人看。
+// 缺互链、命名、从没用过、范围外命中这类是可选的整理建议（tip）。其余的要人看。
 var lintState = map[string]string{"missed": "auto",
-	"unlinked": "tip", "overlap": "tip", "naming": "tip", "structure": "tip", "no-triggers": "tip", "unused": "tip"}
+	"blocked": "tip", "unlinked": "tip", "overlap": "tip", "naming": "tip", "structure": "tip", "no-triggers": "tip", "unused": "tip"}
 
 // stamp 是知识库里会变的东西的最新修改时间：条目、候选卡、提议、state 下的文件。
 func stamp(ws *core.Workspace) int64 {

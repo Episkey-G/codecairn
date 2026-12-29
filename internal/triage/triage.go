@@ -45,9 +45,11 @@ type Item struct {
 	ID, File, Claim, Target, Evidence, Confidence, Note string
 	Conflict                                            bool
 	Created                                             time.Time
-	Sightings                                           int    // 同一目标下被几次会话提到（去重后合并计数）
-	SourceKey                                           string // 候选卡的来源：会话 id 或记忆文件
-	DraftLine                                           string // 草稿条目“待核实”里的原句（草稿转正时核实的就是它）
+	Sightings                                           int      // 同一目标下被几次会话提到（去重后合并计数）
+	SourceKey                                           string   // 候选卡的来源：会话 id 或记忆文件
+	DraftLine                                           string   // 草稿条目“待核实”里的原句（草稿转正时核实的就是它）
+	Retried                                             bool     // 已经带上模型点名的仓库重查过一次
+	ExtraRepos                                          []string // 重查时加上的、模型点了名的仓库（不受 6 个上限）
 }
 
 var (
@@ -153,9 +155,10 @@ type Verdict struct {
 	Verdict  string  `json:"verdict"` // supported | refuted | unverifiable
 	Quotes   []Quote `json:"quotes"`
 	Reason   string  `json:"reason"`
-	Sentence string  `json:"sentence"` // 补充：要并进条目的一句话
-	Old      string  `json:"old"`      // 冲突：条目里要换掉的原句（原样）
-	New      string  `json:"new"`      // 冲突：换成的句子
+	Sentence string  `json:"sentence"`       // 补充：要并进条目的一句话
+	Old      string  `json:"old"`            // 冲突：条目里要换掉的原句（原样）
+	New      string  `json:"new"`            // 冲突：换成的句子
+	Need     string  `json:"need,omitempty"` // 核实不了时：要什么材料、找谁（交给人时直接给人看）
 	// Kind 是代码查不到时的类别：procedure（操作步骤 / SOP）、runtime（某个时间点的运行时现状）、
 	// external（代码在本机没有的仓库或工具里）、code（本该在代码里却没找到）
 	Kind  string `json:"kind"`
@@ -177,6 +180,9 @@ type Record struct {
 	Commit  string  `json:"commit,omitempty"`
 	CostUSD float64 `json:"cost_usd,omitempty"`
 	NewPack string  `json:"new_pack,omitempty"` // 顺带新建的知识包
+	// 重查：第一遍判断不了，带上模型点名的仓库又查了一遍（花费含在 cost_usd 里）
+	RetryRepos []string `json:"retry_repos,omitempty"`
+	RetryCost  float64  `json:"retry_cost_usd,omitempty"`
 }
 
 // Asker 调一次模型。repos 是允许它只读的仓库目录（为空表示不给工具）。
@@ -187,6 +193,7 @@ type Triager struct {
 	WS     *core.Workspace
 	Store  *core.Store
 	Ask    Asker
+	Ask2   Asker // 复核第二遍用的更强的模型；nil 不看第二遍
 	Now    func() time.Time
 	DryRun bool
 	// Observe 是观察档（见 internal/decide）：照常判断但不写知识库（隐含 DryRun），
@@ -200,19 +207,28 @@ type Triager struct {
 func New(ws *core.Workspace, store *core.Store, ask Asker) *Triager {
 	t := &Triager{WS: ws, Store: store, Ask: ask, Now: time.Now, snaps: map[string]string{}}
 	if t.Ask == nil {
-		t.Ask = t.askClaude
+		t.Ask = t.askClaude(ws.Settings.Triage.Model, ws.Settings.Triage.BudgetPerCall)
+		if m := ws.Settings.Reverify.SecondModel; m != "" {
+			t.Ask2 = t.askClaude(m, secondBudget)
+		}
 	}
 	return t
 }
 
-func (t *Triager) askClaude(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
-	cfg := t.WS.Settings.Triage
+// askClaude 返回用指定模型调 claude -p 的 Asker，budget 是单次调用上限（美元）。
+func (t *Triager) askClaude(model, budget string) Asker {
+	return func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
+		return runClaude(t.WS.Root, model, budget, system, prompt, schema, repos)
+	}
+}
+
+func runClaude(root, model, budget, system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
 	sch, _ := json.Marshal(schema)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
-	args := []string{"-p", "--model", cfg.Model, "--system-prompt", system, "--no-session-persistence", "--setting-sources", "",
-		"--json-schema", string(sch), "--output-format", "json", "--max-budget-usd", cfg.BudgetPerCall}
-	dir := t.WS.Root
+	args := []string{"-p", "--model", model, "--system-prompt", system, "--no-session-persistence", "--setting-sources", "",
+		"--json-schema", string(sch), "--output-format", "json", "--max-budget-usd", budget}
+	dir := root
 	if len(repos) > 0 {
 		args = append(args, "--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob")
 		for _, r := range repos {
@@ -250,7 +266,9 @@ const verifySys = `你在核实一条候选事实是否和代码一致。用 Rea
 path 是仓库内相对路径（相对给定的快照目录），text 从文件里逐字复制 1–3 行（不要改写、不要省略号、不要加行号）。程序会逐字核对，对不上就作废。
 unverifiable 时在 kind 里说明原因类别：procedure = 操作步骤 / SOP（怎么测、怎么查、出错时找谁）；runtime = 某个时间点的运行时现状
 （证书到期日、索引保留、压测数字、IP、资源用量）；external = 依据在给定仓库以外的代码或工具里；code = 本该在给定仓库里却没找到。
-不论哪种 verdict，sentence 都写一句要并进条目的话（≤120 字，写清主体）。
+不论哪种 verdict，sentence 都写一句要并进条目的话（≤120 字，写清主体），候选里的 URL、IP、端口、命令、键名逐字保留。
+搜不到依据只说明“在给定仓库里没找到”，不能据此 refuted，也不能推翻条目里人记下的决定：这种情况答 unverifiable。
+unverifiable 时 need 写清要什么材料才能核实、该找谁或去哪看（≤60 字，例如“生产配置中心里 xxx 的值”）。
 只输出 JSON。`
 
 var verifySchema = map[string]any{"type": "object", "properties": map[string]any{
@@ -263,6 +281,7 @@ var verifySchema = map[string]any{"type": "object", "properties": map[string]any
 	"sentence": map[string]any{"type": "string"},
 	"old":      map[string]any{"type": "string"},
 	"new":      map[string]any{"type": "string"},
+	"need":     map[string]any{"type": "string"},
 }, "required": []string{"verdict", "quotes", "reason"}}
 
 const recheckSys = `你在独立复核一处知识库条目的改动。给你条目里的原句、拟替换的新句，以及从代码远端主分支上逐字取出的代码片段（已核对存在）。
@@ -282,6 +301,9 @@ type Action struct {
 	Cost   float64
 	// NewPack 是这次顺带新建的知识包（新项目的第一条知识）
 	NewPack string
+	// RetryRepos 是第一遍判断不了、带上模型点名的这些仓库重查了一遍；RetryCost 是重查那一遍的花费（含在 Cost 里）
+	RetryRepos []string
+	RetryCost  float64
 }
 
 // Summary 是一次分诊的结果。
@@ -323,6 +345,7 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 	}
 	now := t.Now()
 	verified := 0
+	t.promoteDrafts(&sum, &verified, out) // 先核实草稿：候选积压时会用完条数上限，放后面就一直轮不到
 	for _, it := range items {
 		switch {
 		case it.Confidence == "low" && it.Sightings < 2:
@@ -365,7 +388,6 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 			out(fmt.Sprintf("%s %s → %s：%s", it.Target, core.Head(it.Claim, 40), label[a.Action], core.Head(a.Reason, 120)))
 		}
 	}
-	t.promoteDrafts(&sum, &verified, out)
 	t.resettle(&sum)
 	t.expireRuntime(&sum, now)
 	if !t.DryRun {
@@ -374,13 +396,14 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 	return sum, nil
 }
 
-// overBudget 是否到了 distill.monthly_budget_usd（沉淀和分诊共用；on_budget_exceeded: warn 时不拦）。
+// overBudget 是否到了 distill.monthly_budget_usd（沉淀、分诊和复核共用；on_budget_exceeded: warn 时不拦）。
 func (t *Triager) overBudget(now time.Time, thisRun float64) bool {
+	return t.overMonth(distill.MonthSpent(t.WS, now) + thisRun)
+}
+
+func (t *Triager) overMonth(spent float64) bool {
 	d := t.WS.Settings.Distill
-	if d.MonthlyBudgetUSD <= 0 || d.OnBudgetExceeded == "warn" {
-		return false
-	}
-	return distill.MonthSpent(t.WS, now)+thisRun >= d.MonthlyBudgetUSD
+	return d.MonthlyBudgetUSD > 0 && d.OnBudgetExceeded != "warn" && spent >= d.MonthlyBudgetUSD
 }
 
 var label = map[string]string{"create": "新建条目", "draft": "新建草稿条目", "dispute": "标注有出入", "promote": "草稿转正", "merge": "并入条目", "supersede": "改掉旧说法", "archive": "归档", "expire": "过期归档",
@@ -526,7 +549,8 @@ func (t *Triager) record(sum *Summary, a Action) {
 		return
 	}
 	r := Record{Time: ledger.UTC(), ID: a.Item.ID, Card: a.Item.File, Target: a.Item.Target, Claim: a.Item.Claim,
-		Action: a.Action, Reason: a.Reason, Commit: a.Commit, CostUSD: a.Cost, NewPack: a.NewPack}
+		Action: a.Action, Reason: a.Reason, Commit: a.Commit, CostUSD: a.Cost, NewPack: a.NewPack,
+		RetryRepos: a.RetryRepos, RetryCost: a.RetryCost}
 	if a.V != nil {
 		r.Quotes = a.V.Quotes
 		if a.Action == "dispute" && a.V.Old != "" {
@@ -568,6 +592,39 @@ func (t *Triager) repoDirs(e *core.Entry, it Item) map[string]string {
 		p := t.WS.Repos[n]
 		if _, ok := out[n]; !ok && len(n) >= 3 && (strings.Contains(text, n) || strings.Contains(text, filepath.Base(p))) && gitx.IsRepo(p) {
 			out[n] = p
+		}
+	}
+	for _, n := range it.ExtraRepos {
+		if p, ok := t.WS.Repos[n]; ok && gitx.IsRepo(p) {
+			out[n] = p
+		}
+	}
+	if len(out) == 0 {
+		// 条目没锚定、来源也不知道（会话开在项目总目录，或来自 Agent 记忆）：到同一个包其他条目锚定的仓库里查
+		for _, n := range t.packRepos(e.Pack) {
+			if p, ok := t.WS.Repos[n]; ok && gitx.IsRepo(p) {
+				out[n] = p
+			}
+		}
+	}
+	return out
+}
+
+// namedRepos 是 text 里点了名、这次还没给模型查的登记仓库（最多 3 个）。
+func (t *Triager) namedRepos(text string, have map[string]string) []string {
+	var names []string
+	for n := range t.WS.Repos {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var out []string
+	for _, n := range names {
+		if _, ok := have[n]; ok || len(n) < 3 || len(out) >= 3 {
+			continue
+		}
+		p := t.WS.Repos[n]
+		if (strings.Contains(text, n) || strings.Contains(text, filepath.Base(p))) && gitx.IsRepo(p) {
+			out = append(out, n)
 		}
 	}
 	return out
@@ -682,6 +739,18 @@ func (t *Triager) verifyEntry(it Item, e *core.Entry) (Action, float64) {
 	if v == nil {
 		return human("模型没给出结果", nil), cost
 	}
+	if v.Verdict == "unverifiable" && !it.Retried && (v.Kind == "external" || v.Kind == "code" || v.Kind == "") {
+		// 交给人之前再查一遍：模型说依据在别的仓库、且点了名的，把那些仓库也给它
+		if more := t.namedRepos(v.Reason+" "+v.Need, repos); len(more) > 0 {
+			again := it
+			again.Retried = true
+			again.ExtraRepos = more
+			again.Evidence = strings.TrimSpace(it.Evidence + " 可能在：" + strings.Join(more, "、"))
+			a, c := t.verifyEntry(again, e)
+			a.Item, a.RetryRepos, a.RetryCost = it, more, c
+			return a, cost + c
+		}
+	}
 	if v.Verdict == "unverifiable" {
 		a, c := t.notInCode(it, e, v)
 		return a, cost + c
@@ -712,7 +781,7 @@ func (t *Triager) verifyEntry(it Item, e *core.Entry) (Action, float64) {
 		if s == "" {
 			s = it.Claim
 		}
-		v.Sentence = s
+		v.Sentence = core.KeepConcrete(s, it.Claim+" "+it.DraftLine, it.Evidence)
 		a := Action{Item: it, Action: "merge", Reason: v.Reason, V: v}
 		return t.apply(a, e), cost
 	}
@@ -903,6 +972,9 @@ func (t *Triager) apply(a Action, e *core.Entry) Action {
 		if a.Item.DraftLine != "" {
 			var done bool
 			text, done = dropPending(text, a.Item.DraftLine)
+			if len(e.Anchors) == 0 {
+				text = t.anchorTo(text, a.V.Quotes)
+			}
 			note = "草稿里待核实的一条核实通过：" + a.V.Sentence + "\n\n依据：" + cite
 			if done {
 				a.Action = "promote"
@@ -911,6 +983,7 @@ func (t *Triager) apply(a Action, e *core.Entry) Action {
 		}
 	case "supersede":
 		fm := len(text) - len(core.BodyOf(text))
+		a.V.New = core.WithHistory(a.V.Old, a.V.New, t.Now().Format("2006-01-02"))
 		text = text[:fm] + strings.Replace(text[fm:], a.V.Old, a.V.New, 1)
 		note = "旧说法：" + a.V.Old + "\n\n新说法：" + a.V.New + "\n\n依据：" + cite + "\n\n理由：" + a.Reason + "\n\n来源候选：" + a.Item.File
 	}

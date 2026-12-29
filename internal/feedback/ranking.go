@@ -1,6 +1,7 @@
 package feedback
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -48,6 +49,12 @@ func refreshRanking(ws *core.Workspace, records []Record) {
 				rank[k.query] = map[string]bool{}
 			}
 			rank[k.query][k.id] = true
+		}
+	}
+	// 内容没变就不写：网页每次刷新都会汇总一遍，写了文件又会让网页以为知识库变了、再刷新，一直闪
+	if data, err := index.MarshalJSON(rank, ""); err == nil {
+		if old, err := os.ReadFile(ws.State(rankingFile)); err == nil && bytes.Equal(old, data) {
+			return
 		}
 	}
 	_ = index.WriteJSONAtomic(ws.State(rankingFile), rank)

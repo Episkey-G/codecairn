@@ -52,6 +52,8 @@ type Request struct {
 	System, Prompt string
 	Schema         map[string]any
 	MaxTokens      int
+	// Effort 是思考强度（low、medium…），只对 claude 命令有效；空则用模型默认
+	Effort string
 }
 
 // Response 是一次调用的结果。JSON 是从输出里解析出的对象（要了 Schema 才有）。
@@ -237,8 +239,28 @@ func SetBudget(cl Client, usd string) {
 }
 
 func (c *cliClient) Ask(ctx context.Context, req Request) (*Response, error) {
-	args := []string{"-p", "--model", c.model, "--tools", "", "--system-prompt", req.System,
+	args := []string{"-p", "--model", c.model, "--tools", "",
 		"--no-session-persistence", "--setting-sources", "", "--output-format", "json"}
+	if req.Effort != "" {
+		args = append(args, "--effort", req.Effort)
+	}
+	if len(req.System) < 100_000 {
+		args = append(args, "--system-prompt", req.System)
+	} else { // Linux 单个命令行参数最长 128 KB，长的从文件读
+		f, err := os.CreateTemp("", "codecairn-system-*")
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(f.Name())
+		_, err = f.WriteString(req.System)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--system-prompt-file", f.Name(), "--strict-mcp-config") // 不带 MCP 工具，前缀才稳定、能命中缓存
+	}
 	if req.Schema != nil {
 		sch, _ := json.Marshal(req.Schema)
 		args = append(args, "--json-schema", string(sch))
@@ -348,12 +370,20 @@ func (c *httpClient) Ask(ctx context.Context, req Request) (*Response, error) {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, fmt.Errorf("%w（等待重试时：%w）", err, ctx.Err())
 			case <-time.After(time.Duration(attempt*attempt) * 2 * time.Second):
 			}
 		}
+		last := err
 		var status int
 		data, status, err = c.post(ctx, url, headers, payload)
+		if err != nil && ctx.Err() != nil {
+			// 时间用完了就不再重试；报上一次真正的错误，否则只看得到超时，不知道服务在报什么
+			if last != nil {
+				err = fmt.Errorf("%w（重试时：%w）", last, ctx.Err())
+			}
+			return nil, err
+		}
 		if err == nil && status == 200 {
 			break
 		}

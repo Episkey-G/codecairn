@@ -377,7 +377,9 @@ func (s *Sys) plist(argv []string, hh, mm int, digest bool, wd time.Weekday, dh,
 		cal = "\t<array>\n" + dict("\t\t", [2]int{1, hh}, [2]int{2, mm}) + dict("\t\t", [2]int{0, int(wd)}, [2]int{1, dh}, [2]int{2, dm}) + "\t</array>\n"
 	}
 	var args strings.Builder
-	for _, a := range argv {
+	// 登录时加载的任务，launchd 会按当时的程序签名记下启动约束；codecairn 是 ad-hoc 签名，升级后对不上，
+	// 下一次会在启动时被终止（OS_REASON_CODESIGNING）。让 launchd 启动 /bin/sh，再由它 exec codecairn，升级就不受影响。
+	for _, a := range append([]string{"/bin/sh", "-c", `exec "$0" "$@"`}, argv...) {
 		args.WriteString("\t\t<string>" + xmlEsc(a) + "</string>\n")
 	}
 	log := xmlEsc(s.LogPath())

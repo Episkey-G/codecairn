@@ -3,11 +3,13 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
 )
@@ -204,5 +206,21 @@ func TestEmptyAnswerAtOutputCap(t *testing.T) {
 	}
 	if _, err := cl.Ask(context.Background(), Request{Prompt: "p", MaxTokens: 64}); err == nil || !strings.Contains(err.Error(), "思考") {
 		t.Fatal("应报输出额度用光", err)
+	}
+}
+
+// 服务一直报错、时间在重试途中用完时，要看得到服务报的错，而不只是超时。
+func TestRetryTimeoutKeepsServerError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(503)
+		_, _ = w.Write([]byte("过载"))
+	}))
+	defer srv.Close()
+	c, _ := FromConfig("t", core.ModelConfig{API: "openai", BaseURL: srv.URL, Model: "m"}, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, err := c.Ask(ctx, Request{Prompt: "p"})
+	if err == nil || !strings.Contains(err.Error(), "503") || !strings.Contains(err.Error(), "过载") || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
 	}
 }

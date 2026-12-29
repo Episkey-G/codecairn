@@ -10,23 +10,37 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<div class="app">
-<aside>
-  <div class="ws" id="wsBtn"><img class="logo" src="logo.svg" alt=""><div><b id="wsName">codecairn</b><small id="wsRoot"></small></div></div>
-  <div id="wsMenu" class="wsmenu" hidden></div>
-  <button class="search" id="openPal"><svg class="i"><use href="#i-search"/></svg>搜索或跳转<kbd>⌘K</kbd></button>
+<div class="app" id="app">
+<nav class="rib" aria-label="页面">
+  <button class="ib" id="lToggle" aria-label="显示或隐藏文件树" data-tip="文件树"><svg class="i"><use href="#i-side"/></svg></button>
+  <button class="ib" id="openPal" aria-label="搜索或跳转" data-tip="搜索或跳转 ⌘K"><svg class="i"><use href="#i-search"/></svg></button>
   <div class="nav" id="nav"></div>
-  <div class="sec">知识包</div>
-  <div id="packs"></div>
-  <div class="sync"><span class="pulse" id="pulse"></span><span id="syncText">连接中…</span></div>
+  <button class="ib" id="thBtn"></button>
+</nav>
+<aside>
+  <div class="ts"><svg class="i"><use href="#i-search"/></svg><input id="tq" type="search" placeholder="搜名字、触发词、正文" autocomplete="off" aria-label="搜索条目"></div>
+  <div class="tt-b"><button class="ib" id="tMode" aria-label="按代码目录分组" title="按代码目录分组"><svg class="i"><use href="#i-code"/></svg></button><button class="ib" id="tNeed" aria-label="只看要处理的" title="只看要处理的"><svg class="i"><use href="#i-alert"/></svg></button><button class="ib" id="tFold" aria-label="全部收起" title="全部收起"><svg class="i"><use href="#i-fold"/></svg></button></div>
+  <div class="tree" id="tree"></div>
+  <div id="wsMenu" class="wsmenu" hidden></div>
+  <button class="ws" id="wsBtn"><img class="logo" src="logo.svg" alt=""><b id="wsName">codecairn</b><svg class="i"><use href="#i-updown"/></svg></button>
 </aside>
+<div class="grip" id="gripL"></div>
 <div class="main">
-  <div class="top" id="top"></div>
-  <div class="body" id="view"><div class="empty">加载中…</div></div>
+  <div class="strip"><button class="ib" id="mMenu" aria-label="打开文件树"><svg class="i"><use href="#i-menu"/></svg></button><div class="tabs" id="tabs" role="tablist"></div><button class="ib" id="newTab" aria-label="新标签页" title="新标签页"><svg class="i"><use href="#i-plus"/></svg></button><span class="sp"></span><button class="ib" id="rToggle" aria-label="显示或隐藏右栏" title="右栏"><svg class="i"><use href="#i-rside"/></svg></button></div>
+  <div class="cols2">
+    <div class="ctr">
+      <div class="top" id="top"></div>
+      <div class="scr"><div class="body" id="view"><div class="empty">加载中…</div></div></div>
+    </div>
+    <div class="grip" id="gripR"></div>
+    <div class="rp" id="rp"></div>
+  </div>
+  <div class="sbar"><span class="pulse" id="pulse"></span><span id="syncText">连接中…</span><span class="sp"></span><span id="sbInfo"></span></div>
 </div>
 </div>
+<div class="hov" id="pv" hidden></div>
 <div class="toast" id="toast" hidden><span id="tmsg"></span><button id="tclose">知道了</button></div>
-<div class="scrim" id="scrim" hidden><div class="pal"><input id="pq" placeholder="搜条目、候选，或跳转页面…" autocomplete="off"><div class="rs" id="prs"></div><div class="ft"><span><kbd>↑↓</kbd>选择</span><span><kbd>↵</kbd>打开</span><span><kbd>esc</kbd>关闭</span></div></div></div>
+<div class="scrim" id="scrim" hidden><div class="pal"><input id="pq" placeholder="搜条目、分类，或跳转页面" autocomplete="off"><div class="rs" id="prs"></div><div class="ft"><span><kbd>↑↓</kbd>选择</span><span><kbd>↵</kbd>打开</span><span><kbd>⌘↵</kbd>新标签页</span><span><kbd>esc</kbd>关闭</span></div></div></div>
 <svg width="0" height="0" style="position:absolute"><defs>
 <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
 <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/></symbol>
@@ -48,7 +62,27 @@
 <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></symbol>
 <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+<symbol id="i-side" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+<symbol id="i-rside" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+<symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+<symbol id="i-graph" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.5"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="7" r="2"/><circle cx="7" cy="19" r="2"/><path d="m6.6 7.3 3.5 3M17.3 8.1l-3.2 2.5M8 17.2l2.6-3.1"/></symbol>
+<symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M10 10v10"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></symbol>
+<symbol id="i-note" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></symbol>
+<symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+<symbol id="i-updown" viewBox="0 0 24 24"><path d="m8 9 4-4 4 4M8 15l4 4 4-4"/></symbol>
+<symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></symbol>
+<symbol id="i-fold" viewBox="0 0 24 24"><path d="m7 20 5-5 5 5M7 4l5 5 5-5"/></symbol>
+<symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
+<symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+<symbol id="i-fit" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+<symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><path d="M7.5 7.5h.01"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></symbol>
+<symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M12 8l6-2M12 13l8-2.500M12 18l6-2"/></symbol>
 </defs></svg>
+<script src="md.js"></script>
+<script src="graph.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

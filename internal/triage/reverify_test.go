@@ -29,11 +29,19 @@ type rvFake struct {
 	verdict map[string]any
 	holds   string
 	recheck string
+	requote []any // 重新取的引用
+	answers []any // 第二遍对每处改动的独立复核
 	calls   []string
 }
 
 func (f *rvFake) ask(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
 	switch {
+	case strings.Contains(system, "只重新取引用"):
+		f.calls = append(f.calls, "requote")
+		return map[string]any{"quotes": f.requote}, 0.001
+	case strings.Contains(system, "复核对一个知识库条目的多处改动"):
+		f.calls = append(f.calls, "recheckAll")
+		return map[string]any{"answers": f.answers}, 0.001
 	case strings.Contains(system, "复核一个知识库条目"):
 		f.calls = append(f.calls, "verify")
 		if len(repos) != 1 || !strings.Contains(prompt, "核实之后的代码改动") || !strings.Contains(prompt, "60 * time.Second") {
@@ -179,4 +187,93 @@ func TestReverifySkipsDormant(t *testing.T) {
 
 func writeStatus(ws *core.Workspace, sf *fresh.StatusFile) error {
 	return index.WriteJSONAtomic(ws.State("freshness.json"), sf)
+}
+
+func rvQuote(text string) []any {
+	return []any{map[string]any{"repo": "svc", "path": "app/handler.go", "text": text}}
+}
+
+// 引文抄错时带着错的引文重取一次，取对了就照常往下走；只重取一次。
+func TestReverifyRequotes(t *testing.T) {
+	ws, st, _, _ := rvSetup(t)
+	f := &rvFake{holds: "holds", requote: rvQuote("func Retry() int { return 3 }"),
+		verdict: map[string]any{"verdict": "valid", "reason": "x", "quotes": rvQuote("func Retry() int { return 4 }")}}
+	sum, _ := triage.New(ws, st, f.ask).Reverify(nil, nil)
+	if sum.Count("stamp") != 1 || strings.Join(f.calls, ",") != "verify,requote,holds" {
+		t.Fatalf("%v %+v", f.calls, sum.Records)
+	}
+}
+
+// 第一遍判断不了的，换更强的模型再看一遍：可以一次改多处，每一处独立复核都同意才写。
+func TestReverifySecondModel(t *testing.T) {
+	unclear := map[string]any{"verdict": "unclear", "reason": "改动太大", "quotes": []any{}}
+	outdated := map[string]any{"verdict": "outdated", "reason": "超时和重试都变了", "quotes": rvQuote("const Timeout = 60 * time.Second"),
+		"edits": []any{
+			map[string]any{"old": "网关调用后端的超时是 30 秒（`Timeout`）。", "new": "网关调用后端的超时是 60 秒（`Timeout`）。"},
+			map[string]any{"old": "重试由调用方负责。", "new": "网关自己重试 3 次。"}}}
+	yes := func(n int) any { return map[string]any{"n": n, "answer": "new", "reason": "x"} }
+	run := func(t *testing.T, answers []any, budget, monthly float64) (triage.ReverifySummary, *rvFake, string) {
+		ws, st, _, root := rvSetup(t)
+		ws.Settings.Triage.MaxUSDPerRun, ws.Settings.Distill.MonthlyBudgetUSD = budget, monthly
+		first, second := &rvFake{verdict: unclear}, &rvFake{verdict: outdated, answers: answers}
+		tr := triage.New(ws, st, first.ask)
+		tr.Ask2 = second.ask
+		sum, err := tr.Reverify(nil, nil)
+		if err != nil || len(sum.Records) != 1 {
+			t.Fatalf("%v %+v", err, sum)
+		}
+		return sum, second, tk.ReadFile(t, filepath.Join(root, "packs/demo/references/gw.md"))
+	}
+	t.Run("都同意就一次改完", func(t *testing.T) {
+		sum, _, text := run(t, []any{yes(1), yes(2)}, 1, 0)
+		if r := sum.Records[0]; r.Action != "update" || !r.Second || !strings.Contains(text, "超时是 60 秒") || !strings.Contains(text, "网关自己重试 3 次") {
+			t.Fatalf("%+v\n%s", r, text)
+		}
+	})
+	t.Run("有一处没同意就都不改", func(t *testing.T) {
+		sum, _, text := run(t, []any{yes(1), map[string]any{"n": 2, "answer": "unclear", "reason": "片段里没有"}}, 1, 0)
+		if r := sum.Records[0]; r.Action != "human" || !strings.Contains(r.Reason, "第一遍：") || !strings.Contains(text, "30 秒") {
+			t.Fatalf("%+v\n%s", r, text)
+		}
+	})
+	t.Run("有一处没给结果也不改", func(t *testing.T) {
+		if sum, _, _ := run(t, []any{yes(1)}, 1, 0); sum.Records[0].Action != "human" {
+			t.Fatalf("%+v", sum.Records)
+		}
+	})
+	t.Run("到花费上限就留到下次", func(t *testing.T) {
+		for _, limit := range [][2]float64{{0.001, 0}, {0, 0.001}} { // 每次运行的、每月的
+			sum, second, _ := run(t, nil, limit[0], limit[1])
+			if sum.Records[0].Action != "defer" || len(second.calls) != 0 {
+				t.Fatalf("%v %v %+v", limit, second.calls, sum.Records)
+			}
+		}
+	})
+}
+
+// 页面上“AI 接着处理”的过期条目：没复核过的算；判断不了、代码没再变的不算；代码又变了重新算；关掉自动复核时都不算。
+func TestAutoReverify(t *testing.T) {
+	ws, st, u, _ := rvSetup(t)
+	if !triage.AutoReverify(ws, st)["gw"] {
+		t.Fatal("还没复核过，下次巡检会复核")
+	}
+	f := &rvFake{verdict: map[string]any{"verdict": "unclear", "reason": "判断不了", "quotes": []any{}}}
+	ws.Settings.Reverify.SecondModel = ""
+	if sum, _ := triage.New(ws, st, f.ask).Reverify(nil, nil); sum.Count("human") != 1 {
+		t.Fatalf("%+v", sum)
+	}
+	if triage.AutoReverify(ws, st)["gw"] {
+		t.Fatal("判断不了、代码没再变，要人看")
+	}
+	u.Push("app/handler.go", strings.ReplaceAll(handler, "30 * time.Second", "90 * time.Second"), "timeout 90")
+	if _, _, err := fresh.CheckAll(ws, st, true, false, "codecairn"); err != nil {
+		t.Fatal(err)
+	}
+	if !triage.AutoReverify(ws, st)["gw"] {
+		t.Fatal("代码又变了，会再复核")
+	}
+	ws.Settings.Reverify.Mode = "off"
+	if len(triage.AutoReverify(ws, st)) != 0 {
+		t.Fatal("关掉自动复核时都要人看")
+	}
 }

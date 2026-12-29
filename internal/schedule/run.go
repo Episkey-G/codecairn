@@ -18,6 +18,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/ledger"
 	"github.com/Episkey-G/codecairn/internal/lint"
+	"github.com/Episkey-G/codecairn/internal/organize"
 	"github.com/Episkey-G/codecairn/internal/triage"
 	"github.com/Episkey-G/codecairn/internal/tune"
 )
@@ -53,6 +54,8 @@ type Last struct {
 	Feedback string `json:"feedback,omitempty"`
 	Audit    string `json:"audit,omitempty"`
 	Memory   string `json:"memory,omitempty"`
+	Organize string `json:"organize,omitempty"`
+	Sync     string `json:"sync,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
 
@@ -190,6 +193,23 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 					out(last.Memory)
 				}
 			}
+			// 整理：包首页、大条目的当前结论、重复合并、矛盾；输入没变的不调模型
+			if mode := decide.Mode(ws.Settings.Organize.Mode, false); mode != decide.Off {
+				if o, err := organize.New(ws, store); err != nil {
+					errs = append(errs, "organize："+err.Error())
+				} else {
+					o.Observe = mode == decide.Observe
+					sum, err := o.Run(out)
+					if err != nil {
+						errs = append(errs, "organize："+err.Error())
+					}
+					last.Organize = sum.String()
+					if o.Observe {
+						last.Organize = "（观察档，没写入）" + last.Organize
+					}
+					out(last.Organize)
+				}
+			}
 		}
 	}
 	feedback.Sync(ws) // 该用没用、用错条目：0 token，不管开没开沉淀都记
@@ -227,6 +247,20 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 		fresh.NotifyStale(ws, prog)
 	}
 
+	if key, e := syncSetting(root); e != nil {
+		errs = append(errs, "sync："+e.Error())
+	} else if key != "" {
+		if len(errs) > 0 || lint.Errors(fs) > 0 {
+			last.Sync = "同步跳过，巡检或体检有错误"
+		} else if last.Sync, err = Sync(root, "now"); err != nil {
+			errs = append(errs, "sync："+err.Error())
+			fresh.Notify(prog+" 同步失败", core.Display(root)+" "+err.Error(), ws, "obs")
+		}
+		if last.Sync != "" {
+			out(last.Sync)
+		}
+	}
+
 	if len(errs) > 0 {
 		last.OK, last.Error = false, strings.Join(errs, "；")
 		out(last.Error)
@@ -240,6 +274,9 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 	}
 	if last.Distill != "" {
 		line += " | " + last.Distill
+	}
+	if last.Sync != "" {
+		line += " | " + last.Sync
 	}
 	if last.Error != "" {
 		line += " | 出错：" + last.Error

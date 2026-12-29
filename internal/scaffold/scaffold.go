@@ -43,6 +43,7 @@ const configTmpl = `# codecairn 知识库配置。只写要改的项，其余用
 # reverify:
 #   auto: true                   # 定时任务开了 --distill 时，过期条目自动对照代码复核（还对就刷新，不对就改正，可撤回）
 #   max_items: 10                # 每次最多复核几条，常用的先；模型和花费上限沿用 triage 的配置
+#   second_model: sonnet         # 第一遍判断不了的换这个模型再看一遍，可一次改多处，一条约 0.5–0.9 美元；写 "" 就直接留给人
 # log_file: log.md               # 知识库日志（进 git，只追加）：新建条目、核实结论各记一行；写 - 关闭
 # distill:
 #   project_markers: []          # 只从 cwd 含这些片段的会话里抽候选事实；空表示全部
@@ -181,6 +182,26 @@ type NewOptions struct {
 	SourceRepo string
 }
 
+// MainHead 是仓库远端主分支的当前提交（没有远端的仓库用 HEAD）；解析不出时返回空。
+func MainHead(local string) string {
+	if !gitx.IsRepo(local) {
+		return ""
+	}
+	ref := gitx.DefaultBranch(local)
+	if ref == "" && !gitx.HasRemote(local) {
+		ref = "HEAD"
+	}
+	if ref == "" {
+		return ""
+	}
+	return gitx.ShortHead(local, ref, 12)
+}
+
+// Anchor 是 frontmatter 里 anchors 下面的一项（不带结尾换行）。
+func Anchor(repo string, paths []string, verified string) string {
+	return fmt.Sprintf("  - repo: %s\n    paths: %s\n    verified: %s", repo, flow(paths), verified)
+}
+
 // New 生成一条条目模板，返回文件路径和提示。
 func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 	typ, ok := Kinds[o.Kind]
@@ -249,16 +270,7 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 		if !ok {
 			return "", nil, core.Errorf("仓库登记里没有 %s（在 repos.conf 里加一行）", o.Repo)
 		}
-		verified := ""
-		if gitx.IsRepo(local) {
-			ref := gitx.DefaultBranch(local)
-			if ref == "" && !gitx.HasRemote(local) {
-				ref = "HEAD"
-			}
-			if ref != "" {
-				verified = gitx.ShortHead(local, ref, 12)
-			}
-		}
+		verified := MainHead(local)
 		if verified == "" {
 			notes = append(notes, "解析不出 "+o.Repo+" 的远端主分支，verified 先空着，核实后再 stamp")
 		}
@@ -266,7 +278,7 @@ func New(ws *core.Workspace, o NewOptions) (string, []string, error) {
 		if len(paths) == 0 {
 			paths = []string{"<路径或 glob>"}
 		}
-		fmt.Fprintf(&b, "anchors:\n  - repo: %s\n    paths: %s\n    verified: %s\n", o.Repo, flow(paths), verified)
+		b.WriteString("anchors:\n" + Anchor(o.Repo, paths, verified) + "\n")
 		b.WriteString("    # claims:                # 可选：说法指纹，先用 codecairn fingerprint 检查唯一\n")
 		b.WriteString("    #   - text: <说法>\n    #     file: <文件>\n    #     fingerprint: \"<该文件里唯一的一段原文>\"\n")
 	} else {
