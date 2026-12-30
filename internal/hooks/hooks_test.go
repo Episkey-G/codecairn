@@ -435,6 +435,24 @@ func TestHookAttributesByRepoAndLogsUnclaimed(t *testing.T) {
 		t.Fatal("auto registration should be journaled")
 	}
 
+	// 临时目录（worktree、桌面应用的临时工作区）照样归到 work，但不登记；会话开始的 hook 也不登记
+	wt := filepath.Join(base, "billing-wt")
+	tk.WriteFile(t, filepath.Join(billing, ".git", "worktrees", "wt", "commondir"), "../..\n")
+	tk.WriteFile(t, filepath.Join(wt, ".git"), "gitdir: "+filepath.Join(billing, ".git", "worktrees", "wt")+"\n")
+	scratch := filepath.Join(base, "Claude", "scratch-workspaces", "x", "tmp-repo")
+	tk.WriteFile(t, filepath.Join(scratch, ".git", "config"), "[remote \"origin\"]\n\turl = https://git.corp.example/platform/tmp-repo.git\n")
+	fresh := filepath.Join(base, "ledger")
+	tk.WriteFile(t, filepath.Join(fresh, ".git", "config"), "[remote \"origin\"]\n\turl = https://git.corp.example/platform/ledger.git\n")
+	hook(t, "stop", map[string]any{"session_id": "s8", "cwd": wt, "transcript_path": "/t/8.jsonl"}, "")
+	hook(t, "stop", map[string]any{"session_id": "s9", "cwd": scratch, "transcript_path": "/t/9.jsonl"}, "")
+	hook(t, "instructions", map[string]any{"session_id": "s7", "cwd": fresh}, "")
+	if c := tk.ReadFile(t, ws.State("capture.jsonl")); !strings.Contains(c, `"session_id":"s8"`) || !strings.Contains(c, `"session_id":"s9"`) {
+		t.Fatal("temporary checkouts should still be captured")
+	}
+	if r := tk.ReadFile(t, filepath.Join(ws.Root, "repos.conf")); strings.Contains(r, "billing-wt") || strings.Contains(r, "tmp-repo") || strings.Contains(r, "ledger") {
+		t.Fatalf("temporary checkouts should not be registered:\n%s", r)
+	}
+
 	// 认不出的仓库：不出提示，会话记进待认领区
 	side := filepath.Join(base, "side")
 	tk.WriteFile(t, filepath.Join(side, ".git", "config"), "[remote \"origin\"]\n\turl = git@github.com:me/side.git\n")
