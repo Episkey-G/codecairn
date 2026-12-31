@@ -345,6 +345,7 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 		organic[st.ID] = st.Organic
 	}
 	auto := triage.AutoReverify(ws, store)
+	drafts := triage.DraftState(ws, store)
 	for _, e := range es {
 		switch {
 		case auto[e.ID] && e.Fresh == "CHANGED":
@@ -354,7 +355,15 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 		case e.Fresh == "CHANGED" || e.Fresh == "GONE":
 			out = append(out, mkFinding("stale", e.ID, e.Title, "锚定的代码变了，需要复核"))
 		case e.Status == "draft":
-			out = append(out, mkFinding("draft", e.ID, e.Title, "草稿，还没核实"))
+			f := mkFinding("draft", e.ID, e.Title, "草稿，还没核实")
+			f.State = drafts[e.ID]
+			switch f.State {
+			case "done":
+				f.Detail = "AI 核实过，代码和会话记录里都没找到足够的依据；Agent 用到时会看到“待核实”"
+			case "auto":
+				f.Detail = "草稿，等每日巡检自动核实"
+			}
+			out = append(out, f)
 		}
 		if len(e.Naming) > 0 {
 			out = append(out, mkFinding("naming", e.ID, e.Title, "命名不合规范："+strings.Join(e.Naming, "；")))
@@ -504,9 +513,10 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 }
 
 // lintState 是不看具体内容就能定下的处理状态：路由漏了由每日巡检补触发词（auto），
-// 缺互链、命名、从没用过、范围外命中这类是可选的整理建议（tip）。其余的要人看。
+// 缺互链、命名、从没用过、范围外命中这类是可选的整理建议（tip）。
+// 知识缺口和反复出现只按字面和命中次数统计，里面多数是普通对话，会话里真有的知识由每日 distill 抽取：也只作参考（tip）。其余的要人看。
 var lintState = map[string]string{"missed": "auto",
-	"blocked": "tip", "unlinked": "tip", "overlap": "tip", "naming": "tip", "structure": "tip", "no-triggers": "tip", "unused": "tip"}
+	"blocked": "tip", "unlinked": "tip", "overlap": "tip", "naming": "tip", "structure": "tip", "no-triggers": "tip", "unused": "tip", "gap": "tip", "recur": "tip"}
 
 // stamp 是知识库里会变的东西的最新修改时间：条目、候选卡、提议、state 下的文件。
 func stamp(ws *core.Workspace) int64 {

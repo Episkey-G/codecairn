@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Episkey-G/codecairn/internal/core"
+	"github.com/Episkey-G/codecairn/internal/decide"
 	"github.com/Episkey-G/codecairn/internal/gitx"
 	"github.com/Episkey-G/codecairn/internal/inbox"
 	"github.com/Episkey-G/codecairn/internal/index"
@@ -433,6 +434,33 @@ func dropPending(text, line string) (string, bool) {
 	out = append(out[:start], out[end:]...)
 	body = strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n"
 	return statusDraftRe.ReplaceAllString(head, "status: verified") + body, true
+}
+
+// DraftState 是草稿处理到哪了：done = 待核实的说法都核实过、没找到依据，留作待核实；
+// auto = 还有没核实过的，每日巡检会接着核实；空 = 自动分诊不会处理它，要人看。
+func DraftState(ws *core.Workspace, store *core.Store) map[string]string {
+	es, _ := store.Entries("", false)
+	seen := handled(ws)
+	auto := decide.Mode(ws.Settings.Triage.Mode, ws.Settings.Triage.Auto) == decide.Auto
+	out := map[string]string{}
+	for _, e := range es {
+		lines := pendingLines(readFile(e.Path))
+		if e.S("status") != "draft" || len(lines) == 0 {
+			continue
+		}
+		st := "done"
+		for _, l := range lines {
+			if !seen[draftID(e.ID, l)] {
+				st = ""
+				if auto {
+					st = "auto"
+				}
+				break
+			}
+		}
+		out[e.ID] = st
+	}
+	return out
 }
 
 // promoteDrafts 核实草稿条目里待核实的说法（和候选共用每次运行的条数和花费上限）。

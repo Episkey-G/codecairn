@@ -741,6 +741,34 @@ func TestTriageRetryIsLogged(t *testing.T) {
 
 // 草稿不知道来自哪个仓库时，到同一个包其他条目锚定的仓库里核实；转正时补上锚点，以后代码变了巡检能发现。
 // 草稿排在候选前面：候选积压、用完条数上限时也轮得到。
+func TestDraftState(t *testing.T) {
+	ws, st := setup(t)
+	for id, body := range map[string]string{"gw-a": "## 待核实\n\n- 失败会重试 9 次\n", "gw-b": "正文\n"} {
+		tk.WriteFile(t, filepath.Join(ws.Root, "packs/demo/references/"+id+".md"), "---\ntitle: 重试\nstatus: draft\nsource_repo: svc\nanchors: []\n---\n\n"+body)
+	}
+	tk.Sh(t, ws.Root, "git", "add", "-A")
+	tk.Sh(t, ws.Root, "git", "commit", "-qm", "draft")
+	state := func(id string) string { return triage.DraftState(ws, st)[id] }
+	ws.Settings.Triage.Mode = "off"
+	if s := state("gw-a"); s != "" {
+		t.Fatalf("自动分诊关着，草稿要人看: %q", s)
+	}
+	ws.Settings.Triage.Mode = "auto"
+	if s := state("gw-a"); s != "auto" {
+		t.Fatalf("没核实过的草稿等巡检: %q", s)
+	}
+	f := &fake{verify: map[string]map[string]any{
+		"失败会重试 9 次": {"verdict": "not_in_code", "kind": "code", "quotes": []any{}, "reason": "没找到"},
+	}}
+	triage.New(ws, st, f.ask).Run(nil)
+	if s := state("gw-a"); s != "done" {
+		t.Fatalf("核实过没通过: %q", s)
+	}
+	if s := state("gw-b"); s != "" {
+		t.Fatalf("没有待核实说法的草稿要人看: %q", s)
+	}
+}
+
 func TestDraftWithoutRepoIsVerifiedInPackRepos(t *testing.T) {
 	ws, st := setup(t)
 	draft := filepath.Join(ws.Root, "packs/demo/references/gw-retry.md")
