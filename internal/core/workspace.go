@@ -130,7 +130,7 @@ type Settings struct {
 		// Mode：off | observe | auto，同 reverify.mode
 		Mode  string `yaml:"mode"`
 		Model string `yaml:"model"`
-		// 单次调用上限（美元）、每次运行最多核实几条、每次运行最多花多少（美元，0 不限）
+		// 单次调用上限（美元）；每次运行最多花多少（美元，0 不限）；每次运行最多核实几条（默认 0 不限，只按花费停）
 		BudgetPerCall string  `yaml:"budget_per_call"`
 		MaxItems      int     `yaml:"max_items"`
 		MaxUSDPerRun  float64 `yaml:"max_usd_per_run"`
@@ -261,7 +261,7 @@ func DefaultSettings() Settings {
 	s.Reverify.Auto, s.Reverify.MaxItems, s.Reverify.SecondModel = true, 10, "sonnet"
 	s.LogFile = "log.md"
 	s.Triage.Auto, s.Triage.Model, s.Triage.BudgetPerCall = true, "haiku", "0.3"
-	s.Triage.MaxItems, s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 60, 1.0, 14
+	s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 1.0, 14
 	s.Triage.Runtime, s.Triage.RuntimeDays = "merge", 30
 	s.Triage.Conflicts, s.Triage.NewEntries = "note", "create"
 	s.Feedback.Auto, s.Feedback.MaxItems = true, 10

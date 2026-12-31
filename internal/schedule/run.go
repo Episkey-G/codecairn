@@ -295,7 +295,21 @@ func lock(path string) (release func(), held bool) {
 		if err == nil {
 			fmt.Fprintf(f, "%d %s\n", os.Getpid(), time.Now().Format(time.RFC3339))
 			f.Close()
-			return func() { _ = os.Remove(path) }, false
+			// 花费上限调高后一次巡检可能超过 LockTTL：还在跑就定时更新修改时间，免得被别的巡检当成崩了接管
+			stop := make(chan struct{})
+			go func() {
+				tick := time.NewTicker(LockTTL / 6)
+				defer tick.Stop()
+				for {
+					select {
+					case <-stop:
+						return
+					case now := <-tick.C:
+						_ = os.Chtimes(path, now, now)
+					}
+				}
+			}()
+			return func() { close(stop); _ = os.Remove(path) }, false
 		}
 		fi, serr := os.Stat(path)
 		if serr != nil || time.Since(fi.ModTime()) < LockTTL {

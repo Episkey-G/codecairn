@@ -202,6 +202,8 @@ type Triager struct {
 	tmp      string              // 远端主分支快照的临时目录
 	snaps    map[string]string   // 仓库名 → 快照目录
 	mentions map[string][]string // 记忆文件 → 提到过它的会话记录
+	verified int                 // 这次运行核实了几条，其中几条没有花费
+	free     int
 }
 
 // New 构造 Triager；ask 为 nil 时用 claude -p。
@@ -345,8 +347,8 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 		items = kept
 	}
 	now := t.Now()
-	verified := 0
-	t.promoteDrafts(&sum, &verified, out) // 先核实草稿：候选积压时会用完条数上限，放后面就一直轮不到
+	t.verified, t.free = 0, 0
+	t.promoteDrafts(&sum, out) // 先核实草稿：候选积压时会用完额度，放后面就一直轮不到
 	for _, it := range items {
 		switch {
 		case it.Confidence == "low" && it.Sightings < 2:
@@ -355,11 +357,10 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 			}
 			continue // 再等等：别的会话也提到时会升级
 		}
-		if verified >= cfg.MaxItems || (cfg.MaxUSDPerRun > 0 && sum.CostUSD >= cfg.MaxUSDPerRun) || t.overBudget(now, sum.CostUSD) {
+		if t.full(now, sum.CostUSD) {
 			sum.Skipped++
 			continue
 		}
-		verified++
 		var a Action
 		cost := 0.0
 		if it.Target == "new" {
@@ -384,6 +385,7 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 		}
 		a.Cost = cost
 		sum.CostUSD += cost
+		t.count(cost)
 		t.record(&sum, a)
 		if out != nil {
 			out(fmt.Sprintf("%s %s → %s：%s", it.Target, core.Head(it.Claim, 40), label[a.Action], core.Head(a.Reason, 120)))
@@ -395,6 +397,64 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 		t.archiveDone()
 	}
 	return sum, nil
+}
+
+// maxFree 是一次运行里最多处理几条没有花费的：模型没有价格、或者 claude 调用失败时花费记成 0，
+// 花费上限拦不住，不兜底的话会一口气跑完全部积压（失败时还会把候选都记成处理过）。写了 max_items 时以它为准。
+const maxFree = 60
+
+// full 是这次运行到上限了没有：花费（每次、每月），写了 max_items 时还有条数。
+func (t *Triager) full(now time.Time, spent float64) bool {
+	cfg := t.WS.Settings.Triage
+	if cfg.MaxItems > 0 {
+		if t.verified >= cfg.MaxItems {
+			return true
+		}
+	} else if t.free >= maxFree {
+		return true
+	}
+	return (cfg.MaxUSDPerRun > 0 && spent >= cfg.MaxUSDPerRun) || t.overBudget(now, spent)
+}
+
+func (t *Triager) count(cost float64) {
+	t.verified++
+	if cost == 0 {
+		t.free++
+	}
+}
+
+// Backlog 是还没分诊的大约有几条（候选加草稿里待核实的；低置信、只出现过一次的不算，它们不花钱），
+// 和 since 以来平均每条花多少美元（没有记录时是 0）。只读文件，不调模型。
+func Backlog(ws *core.Workspace, store *core.Store, since time.Time) (n int, perItem float64) {
+	for _, it := range Load(ws) {
+		if it.Confidence != "low" {
+			n++
+		}
+	}
+	seen := handled(ws)
+	es, _ := store.Entries("", false)
+	for _, e := range es {
+		if e.S("status") != "draft" {
+			continue
+		}
+		for _, line := range pendingLines(readFile(e.Path)) {
+			if !seen[draftID(e.ID, line)] {
+				n++
+			}
+		}
+	}
+	runs, cost := 0, 0.0
+	for _, r := range readLog(ws) {
+		if at, err := time.Parse(time.RFC3339, r.Time); err != nil || at.Before(since) || r.CostUSD == 0 {
+			continue
+		}
+		runs++
+		cost += r.CostUSD
+	}
+	if runs > 0 {
+		perItem = cost / float64(runs)
+	}
+	return n, perItem
 }
 
 // overBudget 是否到了 distill.monthly_budget_usd（沉淀、分诊和复核共用；on_budget_exceeded: warn 时不拦）。
