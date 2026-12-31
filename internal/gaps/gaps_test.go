@@ -149,6 +149,7 @@ func TestCases(t *testing.T) {
 	recs := []gaps.Rec{
 		{Event: "prompt", SessionID: "a", Q: "验签报错", Miss: true, T: time.Now().Add(-3 * time.Hour)},
 		{Event: "open", SessionID: "a", IDs: []string{"sig"}, T: time.Now().Add(-3*time.Hour + time.Minute)},
+		// 去读了条目覆盖的代码：碰代码时 hook 已经提示了，不算
 		{Event: "prompt", SessionID: "b", Q: "改网关代码", Miss: true, T: time.Now().Add(-2 * time.Hour)},
 		{Event: "tool", SessionID: "b", IDs: []string{"sig"}, T: time.Now().Add(-2*time.Hour + time.Minute)},
 		{Event: "prompt", SessionID: "c", Q: "导出报表失败", IDs: []string{"export"}, T: time.Now().Add(-time.Hour)},
@@ -168,19 +169,16 @@ func TestCases(t *testing.T) {
 	for _, c := range cs {
 		got[c.SessionID] = c
 	}
-	if len(cs) != 3 {
+	if len(cs) != 2 {
 		t.Fatalf("cases: %+v", cs)
 	}
 	if c := got["a"]; c.Type != "missed" || c.Entry != "sig" || c.How != "open" {
 		t.Fatalf("a: %+v", c)
 	}
-	if c := got["b"]; c.Type != "missed" || c.Entry != "sig" || c.How != "code" {
-		t.Fatalf("b: %+v", c)
-	}
 	if c := got["c"]; c.Type != "wrong" || c.Entry != "sig" || len(c.Hinted) != 1 || c.Hinted[0] != "export" {
 		t.Fatalf("c: %+v", c)
 	}
-	if got["a"].Key() == got["b"].Key() {
+	if got["a"].Key() == got["c"].Key() {
 		t.Fatal("keys collide")
 	}
 }
@@ -265,11 +263,11 @@ func TestCasesLocatedIsNotMissed(t *testing.T) {
 		map[string]any{"time": at(3*time.Hour - 2*time.Minute), "event": "open", "session_id": "a", "ids": []string{"sig"}},
 		// 没补原文：照旧算
 		map[string]any{"time": at(2 * time.Hour), "event": "prompt", "session_id": "b", "ids": []string{}, "miss": true, "q": "这个报错是哪里来的"},
-		map[string]any{"time": at(2*time.Hour - time.Minute), "event": "tool", "session_id": "b", "ids": []string{"sig"}},
+		map[string]any{"time": at(2*time.Hour - time.Minute), "event": "open", "session_id": "b", "ids": []string{"sig"}},
 	)
 	recs := gaps.Load(ws)
 	cs := gaps.Cases(recs, time.Time{})
-	if len(cs) != 1 || cs[0].SessionID != "b" || cs[0].How != "code" {
+	if len(cs) != 1 || cs[0].SessionID != "b" || cs[0].How != "open" {
 		t.Fatalf("got %+v", cs)
 	}
 	located := 0
@@ -301,5 +299,66 @@ func TestClustersSkipDirectives(t *testing.T) {
 	r := gaps.Build(ws, time.Now(), gaps.Options{})
 	if len(r.Missing) != 1 || r.Missing[0].Questions[0] != "订单导出的定时任务怎么重跑" {
 		t.Fatalf("missing = %+v", r.Missing)
+	}
+}
+
+// 每条提问需不需要知识库、给到了没有
+func TestNeeds(t *testing.T) {
+	ws, _ := kb(t)
+	at := func(m int) string {
+		return time.Now().UTC().Add(time.Duration(m-600) * time.Minute).Format("2006-01-02T15:04:05Z")
+	}
+	ask := func(m int, sid, q string, extra map[string]any) map[string]any {
+		r := map[string]any{"time": at(m), "event": "prompt", "session_id": sid, "ids": []string{}, "miss": true, "q": q}
+		for k, v := range extra {
+			r[k] = v
+		}
+		return r
+	}
+	ev := func(m int, sid, event string, ids ...string) map[string]any {
+		return map[string]any{"time": at(m), "event": event, "session_id": sid, "ids": append([]string{}, ids...)}
+	}
+	loc := func(m int, sid string, ids ...string) map[string]any {
+		r := ev(m, sid, "tool", ids...)
+		r["via"] = "locate"
+		return r
+	}
+	lines := []struct {
+		rec  map[string]any
+		want gaps.Need
+	}{
+		{ask(0, "old", "报表导出为什么失败", nil), gaps.NeedUnknown}, // 还没开后台找原文
+		{ask(1, "old", "已登录，继续", nil), gaps.NeedNone},
+		{ask(10, "a", "验签报错怎么排查", nil), gaps.NeedGiven},
+		{ev(11, "a", "locate", "sig"), ""},
+		{loc(12, "a", "sig"), ""},
+		{ask(20, "a", "那签名长度呢", nil), gaps.NeedGiven}, // 找到的条目本会话给过
+		{ev(21, "a", "locate", "sig"), ""},
+		{ask(30, "b", "签名用什么算法", nil), gaps.NeedMissed}, // 找到了，没来得及给
+		{ev(31, "b", "locate", "sig"), ""},
+		{ask(40, "b", "表格再宽一点", nil), gaps.NeedNone},
+		{ev(41, "b", "locate"), ""},
+		{ask(50, "c", "这个报错是哪里来的", nil), gaps.NeedMissed}, // 模型说没有，Agent 自己翻到了
+		{ev(51, "c", "locate"), ""},
+		{ev(52, "c", "open", "sig"), ""},
+		{ask(60, "d", "验签", map[string]any{"ids": []string{"sig"}}), gaps.NeedGiven},
+		{ask(70, "d", "再看验签", map[string]any{"skipped_seen": 1}), gaps.NeedGiven},
+		{ask(80, "d", "", map[string]any{"skipped_seen": 1}), gaps.NeedAuto},
+		{ask(90, "d", "Review the current code changes (staged, unstaged, and untracked files) and report.", nil), gaps.NeedAuto},
+	}
+	var recs []map[string]any
+	for _, l := range lines {
+		recs = append(recs, l.rec)
+	}
+	logLines(t, ws, "route-log.jsonl", recs...)
+	got := gaps.Load(ws)
+	needs, from := gaps.Needs(got)
+	if from.UTC().Format("2006-01-02T15:04:05Z") != at(10) {
+		t.Fatalf("from = %v", from)
+	}
+	for i, l := range lines {
+		if needs[i] != l.want {
+			t.Errorf("%v %q: got %q want %q", got[i].SessionID, got[i].Q, needs[i], l.want)
+		}
 	}
 }

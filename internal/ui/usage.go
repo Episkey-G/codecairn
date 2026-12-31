@@ -51,10 +51,11 @@ type usagePack struct {
 
 type usageDay struct {
 	Day      string `json:"day"`
-	Prompts  int    `json:"prompts"`
-	Hit      int    `json:"hit"`
-	Seen     int    `json:"seen"`    // 匹配到的条目本会话已经提示过，没再重复提示
-	Located  int    `json:"located"` // 没命中、后台找原文补进了条目
+	Asked    int    `json:"asked"`   // 用户的提问，下面四类之和
+	Given    int    `json:"given"`   // 需要知识库，给到了
+	Missed   int    `json:"missed"`  // 需要，没给到
+	None     int    `json:"none"`    // 不需要，或者知识库里没有
+	Unknown  int    `json:"unknown"` // 判断不了（还没开后台找原文）
 	Opens    int    `json:"opens"`
 	Problems int    `json:"problems"`
 }
@@ -169,9 +170,8 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 	}
 
 	recs := gaps.Load(ws)
-	// 后台找原文（route.locate_model）：提问没命中，模型在后台找到条目，下一次调工具时补进原文。
-	// 这类提问的提示不在提问那一行，单独数：located 是这样拿到条目原文的提问
-	after := gaps.AfterPrompt(recs)
+	needs, needFrom := gaps.Needs(recs)
+	prevSince := since.AddDate(0, 0, -days) // 上一个同样长的时间段，用来比较问题变多还是变少
 	locateCost := 0.0
 	var evs []report.Event
 	sessions := map[string]bool{}
@@ -192,6 +192,9 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 			}
 		}
 		if rec.T.Before(since) {
+			if gaps.Asked(rec) && !rec.T.Before(prevSince) {
+				tot["prev_asked"]++
+			}
 			continue
 		}
 		evs = append(evs, report.Event{Time: rec.T.UTC().Format(time.RFC3339), Kind: rec.Event, SessionID: rec.SessionID, IDs: rec.IDs})
@@ -216,33 +219,26 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 			locateCost += rec.Usage.CostUSD
 		case "prompt":
 			tot["prompts"]++
-			seen := len(rec.IDs) == 0 && rec.Skipped > 0
-			switch {
-			case len(rec.IDs) > 0:
-				tot["prompts_hit"]++
-			case seen:
-				tot["prompts_seen"]++
-			case rec.Miss:
-				tot["prompts_miss"]++
+			need := needs[i]
+			if need == gaps.NeedAuto {
+				tot["auto"]++
+				break
 			}
-			if a, ok := after[i]; ok && len(rec.IDs) == 0 && len(a.Located) > 0 {
-				tot["prompts_located"]++
-				if d != nil {
-					d.Located++
-				}
-			}
-			if len(rec.Catalog) > 0 {
-				tot["prompts_catalog"]++
-			}
-			if rec.Q != "" {
-				tot["prompts_logged"]++
+			tot["asked"]++
+			if !rec.T.Before(needFrom) {
+				tot["need_"+string(need)]++
 			}
 			if d != nil {
-				d.Prompts++
-				if len(rec.IDs) > 0 {
-					d.Hit++
-				} else if seen {
-					d.Seen++
+				d.Asked++
+				switch need {
+				case gaps.NeedGiven:
+					d.Given++
+				case gaps.NeedMissed:
+					d.Missed++
+				case gaps.NeedNone:
+					d.None++
+				default:
+					d.Unknown++
 				}
 			}
 		case "tool":
@@ -300,10 +296,13 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 	tri := feedback.TriageByCard(ws)
 	sinceS := since.UTC().Format("2006-01-02T15:04:05Z")
 	problems := []problemView{}
-	byType, byState := map[string]int{}, map[string]int{}
-	for _, rec := range feedback.Recent(ws, sinceS) {
+	byType, byState, prevByType := map[string]int{}, map[string]int{}, map[string]int{}
+	for _, rec := range feedback.Recent(ws, prevSince.UTC().Format("2006-01-02T15:04:05Z")) {
 		if rec.Type == "ok" {
-			tot["reviewed_ok"]++
+			continue
+		}
+		if rec.Time < sinceS {
+			prevByType[rec.Type]++
 			continue
 		}
 		text, state := feedback.Status(ws, rec, route, tri)
@@ -453,14 +452,23 @@ func buildUsage(ws *core.Workspace, es []entryView, now, since time.Time, days i
 	tot["entries_used"] = used
 	tot["runs"], tot["run_fails"] = runs, runFails
 
-	logS := ""
-	if !logSince.IsZero() {
-		logS = logSince.UTC().Format(time.RFC3339)
+	stampOf := func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.UTC().Format(time.RFC3339)
+	}
+	if logSince.IsZero() || logSince.After(prevSince) { // 上一段时间没记全，不比
+		prevByType, tot["prev_asked"] = nil, 0
+	}
+	needS := ""
+	if needFrom.After(since) {
+		needS = stampOf(needFrom)
 	}
 	return map[string]any{
-		"days": days, "since": sinceS, "log_since": logS, "log_prompts": ws.Settings.Route.LogPrompts,
+		"days": days, "since": sinceS, "log_since": stampOf(logSince), "need_since": needS, "log_prompts": ws.Settings.Route.LogPrompts,
 		"dormant_days": ws.Settings.Fresh.DormantDays, "feedback_auto": ws.Settings.Feedback.Auto,
 		"totals": tot, "daily": daily, "packs": packList, "entries": entries,
-		"problems": problems, "by_type": byType, "by_state": byState, "undos": undos, "fails": fails, "cost": cost,
+		"problems": problems, "by_type": byType, "prev_by_type": prevByType, "by_state": byState, "undos": undos, "fails": fails, "cost": cost,
 	}
 }

@@ -54,7 +54,7 @@ func TestUsageAndProblems(t *testing.T) {
 		Cost     map[string]float64
 	}
 	get(t, h, "/api/usage?days=7&tz=Asia/Shanghai", &u)
-	if u.Totals["prompts"] != 2 || u.Totals["prompts_hit"] != 1 || u.Totals["followed"] != 1 || u.Totals["organic"] != 1 {
+	if u.Totals["asked"] != 2 || u.Totals["need_given"] != 1 || u.Totals["need_missed"] != 1 || u.Totals["followed"] != 1 || u.Totals["organic"] != 1 {
 		t.Fatalf("totals: %+v", u.Totals)
 	}
 	if u.Totals["inject_chars"] != 600 || u.Totals["injects"] != 3 || u.Totals["inject_sessions"] != 2 || u.Totals["inject_chars_median"] != 500 || u.Totals["inject_chars_max"] != 500 {
@@ -87,7 +87,7 @@ func TestUsageAndProblems(t *testing.T) {
 	}
 }
 
-// 后台找原文（route.locate_model）补进条目的提问算有提示，次数和花费单独列出
+// 后台找原文（route.locate_model）补进条目的提问算给到了，返回空的算不需要，次数和花费单独列出
 func TestUsageCountsLocate(t *testing.T) {
 	root := kb(t)
 	ws, err := core.OpenWorkspace(root, "")
@@ -111,17 +111,18 @@ func TestUsageCountsLocate(t *testing.T) {
 		Cost   map[string]float64
 	}
 	get(t, h, "/api/usage?days=7&tz=Asia/Shanghai", &u)
-	if u.Totals["prompts"] != 2 || u.Totals["prompts_located"] != 1 || u.Totals["locate_runs"] != 2 || u.Totals["locate_found"] != 1 || u.Totals["locate_injects"] != 1 || u.Totals["tool_hints"] != 0 {
+	if u.Totals["asked"] != 2 || u.Totals["need_given"] != 1 || u.Totals["need_none"] != 1 || u.Totals["locate_runs"] != 2 || u.Totals["locate_found"] != 1 || u.Totals["locate_injects"] != 1 || u.Totals["tool_hints"] != 0 {
 		t.Fatalf("totals: %+v", u.Totals)
 	}
 	if c := u.Cost["locate"]; c < 0.0149 || c > 0.0151 {
 		t.Fatalf("locate cost: %v", u.Cost)
 	}
-	located := 0
+	given, none := 0, 0
 	for _, d := range u.Daily {
-		located += d.Located
+		given += d.Given
+		none += d.None
 	}
-	if located != 1 {
-		t.Fatalf("daily located: %+v", u.Daily)
+	if given != 1 || none != 1 {
+		t.Fatalf("daily: %+v", u.Daily)
 	}
 }
