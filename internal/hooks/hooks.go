@@ -892,7 +892,7 @@ func withBlocked(extra map[string]any, blocked map[string]float64) map[string]an
 }
 
 var handlers = map[string]func(*core.Workspace, *agent.Event) string{
-	"prompt": onPrompt, "tool": onTool, "stop": onStop, "instructions": onInstructions, "session": onSession, "compact": onCompact, "locate": onLocate,
+	"prompt": onPrompt, "tool": onTool, "stop": onStop, "answer": onAnswer, "instructions": onInstructions, "session": onSession, "compact": onCompact, "locate": onLocate,
 }
 
 // Run 是 hook 入口：读 stdin、处理、写 stdout。任何错误都静默（记进账本），调用方以退出码 0 结束。

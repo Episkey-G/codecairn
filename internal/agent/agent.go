@@ -44,7 +44,7 @@ func Get(name string) (Adapter, error) {
 // 要往模型上下文里加内容时，输出 {"hookSpecificOutput": {"hookEventName": ..., "additionalContext": ...}}。
 type Claude struct{}
 
-var eventNames = map[string]string{"prompt": "UserPromptSubmit", "tool": "PostToolUse"}
+var eventNames = map[string]string{"prompt": "UserPromptSubmit", "tool": "PostToolUse", "answer": "Stop"}
 
 // EditTools 是会修改文件的工具（apply_patch 是 Codex 的）。
 var EditTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true, "apply_patch": true}
@@ -104,7 +104,7 @@ func (Claude) Parse(kind string, data map[string]any) (*Event, error) {
 				ev.Files = []string{fp}
 			}
 		}
-	case "stop", "instructions", "session", "compact", "locate":
+	case "stop", "answer", "instructions", "session", "compact", "locate":
 	default:
 		return nil, core.Errorf("unknown hook kind: %s", kind)
 	}
@@ -275,7 +275,10 @@ func HooksConfig(command string) any {
 			{Hooks: []hookCmd{{Type: "command", Command: command + " hook session", Timeout: 120, Async: true}}},
 			{Matcher: "compact", Hooks: []hookCmd{{Type: "command", Command: command + " hook compact", Timeout: 5}}},
 		},
-		Stop:               []hookGroup{{Hooks: []hookCmd{{Type: "command", Command: command + " hook stop", Timeout: 10, Async: true}}}},
+		// answer 要同步：Agent 没调工具就答完时，在它停下前补上后台找到的原文
+		Stop: []hookGroup{{Hooks: []hookCmd{
+			{Type: "command", Command: command + " hook stop", Timeout: 10, Async: true},
+			{Type: "command", Command: command + " hook answer", Timeout: 5}}}},
 		InstructionsLoaded: h("instructions"),
 	}}
 }

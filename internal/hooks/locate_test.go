@@ -98,6 +98,42 @@ func TestLocateDeliversOriginalLinesOnNextTool(t *testing.T) {
 	}
 }
 
+// Agent 没调工具就答完：停下前补上原文，只补本会话没给过的条目，不在自己引起的那一轮里再补
+func TestLocateDeliversWhenAnswerEnds(t *testing.T) {
+	root, gw, _ := locateSetup(t)
+	ask := func(sid, picks string) {
+		reply(t, picks)
+		hook(t, "prompt", map[string]any{"session_id": sid, "cwd": gw, "prompt": "按刚才说的改一下"}, root)
+		runJob(t, root, sid)
+	}
+	stop := func(sid string, active bool) string {
+		return hook(t, "answer", map[string]any{"session_id": sid, "cwd": gw, "stop_hook_active": active}, root)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ATTENDED", "0")
+	ask("s", `[{"id":"export","lines":[[1,999]]}]`)
+	if s := stop("s", false); s != "" {
+		t.Fatalf("claude -p 的最后一段话是结果，不能顶掉：%q", s)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ATTENDED", "1")
+	if s := stop("s", true); s != "" {
+		t.Fatalf("hook 引起的那一轮不补：%q", s)
+	}
+	event, got := ctx(t, stop("s", false))
+	if event != "Stop" || !strings.Contains(got, "references/export.md") || !strings.Contains(got, "你答完之后") {
+		t.Fatal(event, got)
+	}
+	if s := stop("s", false); s != "" {
+		t.Fatalf("只补一次：%q", s)
+	}
+	ask("s", `[{"id":"export","lines":[[1,998]]}]`)
+	if s := stop("s", false); s != "" {
+		t.Fatalf("本会话给过的条目不值得让 Agent 多说一轮：%q", s)
+	}
+	if log := tk.ReadFile(t, filepath.Join(root, ".state/route-log.jsonl")); strings.Count(log, `"via":"locate"`)+strings.Count(log, `"via": "locate"`) != 1 {
+		t.Fatal(log)
+	}
+}
+
 // Agent 一轮里边调工具边说很多段话：上文只留每轮最后一段，才看得到用户前两句问的是什么。
 // 当前提问已经写进会话记录时不重复给。
 func TestLocateSeesEarlierQuestionsNotToolChatter(t *testing.T) {

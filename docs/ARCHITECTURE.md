@@ -92,7 +92,7 @@ sources: []                       # 可选：{type: commit|transcript|incident, 
 | 会话开始时 | SessionStart hook（异步，不拖慢会话） | 只复查当前项目仓库锚定的条目，每个仓库 30 分钟内最多 fetch 一次 |
 | 会话压缩后 | SessionStart hook，matcher `compact`（同步，只删一个文件） | 清掉这个会话的已提示记录：压缩摘要不保留条目正文，同一条目能再提示一次 |
 | 提问时 | UserPromptSubmit hook | 过滤完整的系统提醒，先按触发词和现象召回。BM25 定位小节。触发词未命中时合并 BM25、小节事实 FTS5 和可选向量的排名。证据足够时停止扩搜。多候选可选本机 Ollama 或 Jev 重排。展示后再去重，未命中时最多给三个标题。 |
-| 提问后（可选） | 后台进程 + PostToolUse hook | 设了 `route.locate_model` 且触发词没命中时，后台让便宜模型读带行号的全部条目和前几轮对话（每轮只取提问和 Agent 最后的答复），返回条目和行号；Agent 下一次调用工具时补进原文，代替关键词匹配。提问本身不等模型 |
+| 提问后（可选） | 后台进程 + PostToolUse hook | 设了 `route.locate_model` 且触发词没命中时，后台让便宜模型读带行号的全部条目和前几轮对话（每轮只取提问和 Agent 最后的答复），返回条目和行号；Agent 下一次调用工具时补进原文，代替关键词匹配。提问本身不等模型。Agent 没再调工具就答完时，由同步的 Stop hook（`hook answer`，只有 Claude Code）在它停下前补上，只补本会话没给过的条目 |
 | 问答服务作答前 | `codecairn recall`（标准输入输出 JSON） | 调用方传问题和最近几轮对话，同步拿到条目、行号、原文和新鲜度。触发词唯一命中、全文关键词也明显指向同一条时直接返回；拿不准或是追问时由 `route.recall_model` 看着条目目录挑，出错或超时退回触发词和关键词。知识库只负责找，答案、会话和实时数据归调用方 |
 | 读、改、grep 到相关文件时 | PostToolUse hook（Read、Edit、Write、MultiEdit、Grep、Glob、Bash） | 命中该路径的条目，附锚点状态；同一会话同一条目只出现一次 |
 | 会话结束时 | Stop hook | 记下会话位置，供 `distill` 抽取候选 |

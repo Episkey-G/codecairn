@@ -274,6 +274,10 @@ func TestHooksConfigSnippet(t *testing.T) {
 	if stop["async"] != true || stop["command"] != "/x/codecairn hook stop" {
 		t.Errorf("stop: %v", stop)
 	}
+	ans := h["Stop"][0]["hooks"].([]any)[1].(map[string]any)
+	if ans["async"] != nil || ans["command"] != "/x/codecairn hook answer" { // 异步 hook 的输出进不了这一轮
+		t.Errorf("answer: %v", ans)
+	}
 	sess := h["SessionStart"][0]["hooks"].([]any)[0].(map[string]any)
 	if sess["async"] != true || sess["command"] != "/x/codecairn hook session" {
 		t.Errorf("session: %v", sess)
