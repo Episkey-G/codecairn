@@ -31,7 +31,8 @@ import (
 // 答案常在标题看不出来的行里，只给目录会漏（100 条提问里，全文找到 36 条，目录 23～29 条）。
 // 模型要几秒，所以提问 hook 只启动后台进程，结果等 Agent 下一次调用工具时补进上下文：
 //
-//	hook prompt → state/locate/<会话>.json（任务） → hook locate（后台） → <会话>.out.json（结果） → hook tool 注入
+//	hook prompt → state/locate/<会话>.json（任务） → hook locate（后台） → <会话>.out.json（结果） → hook tool 注入；
+//	Agent 没再调工具就答完了，由 hook answer 在它停下前注入
 //
 // 知识库是不变的前缀、提问在最后，所以同一份知识库重复提问时前缀按缓存价计费。
 
@@ -304,6 +305,32 @@ func sessionTurns(path, current string) []Turn {
 	return turns
 }
 
+const locateLead = "知识库原文（按用户这次的提问在后台找到，行号对应条目文件；和问题无关就忽略）："
+
+// answerLead 用在 Agent 已经答完时：对照原文，有要改的才说。
+const answerLead = "你答完之后，后台找到了和这次提问有关的知识库原文（行号对应条目文件）。对照你刚才的回答：有说错或漏掉要点的，直接补充更正；没有就只回一句“已对照知识库，无需更正”，不要重复刚才的回答。"
+
+// onAnswer 是 Agent 停下前的同步 hook（Claude Code 的 Stop）：它没调工具就答完时，找到的原文没有机会补进去，这里补上。
+// 会让 Agent 多说一轮，所以只补本会话还没给过的条目，也不在自己引起的那一轮里再补。
+// 只在有人看着的会话里补（Claude Code 把 CLAUDE_CODE_SESSION_ATTENDED 设成 1）：claude -p 的调用方只取最后一段话，
+// 多出来的一轮会顶掉真正的回答。不看 CLAUDE_CODE_ENTRYPOINT：在别的会话里启动的 claude -p 会继承外层的值。
+func onAnswer(ws *core.Workspace, ev *agent.Event) string {
+	if active, _ := ev.Raw["stop_hook_active"].(bool); active || os.Getenv("CLAUDE_CODE_SESSION_ATTENDED") != "1" {
+		return ""
+	}
+	return takeLocate(ws, ev)
+}
+
+// givenIn 是条目 id 在已提示记录里有没有：键是 id，或 id 后面接 # 小节、@ 行号。
+func givenIn(seen map[string]bool, id string) bool {
+	for k := range seen {
+		if k == id || strings.HasPrefix(k, id+"#") || strings.HasPrefix(k, id+"@") {
+			return true
+		}
+	}
+	return false
+}
+
 // takeLocate 取走后台查到的原文；没查完、已经取过、或是子代理在调工具时为空。
 func takeLocate(ws *core.Workspace, ev *agent.Event) string {
 	if ws.Settings.Route.LocateModel == "" || ev.SessionID == "" || ev.Raw["agent_id"] != nil {
@@ -320,21 +347,31 @@ func takeLocate(ws *core.Workspace, ev *agent.Event) string {
 	if err != nil || json.Unmarshal(b, &res) != nil || res.Job != jobOf(locatePath(ws, ev.SessionID, ".json")) {
 		return ""
 	}
-	out, ids := locateText(ws, ev.SessionID, res.Picks)
+	lead, picks, tool := locateLead, res.Picks, ev.Tool
+	if ev.Kind == "answer" {
+		lead, picks, tool = answerLead, nil, "Stop"
+		seen := ledger.Seen(ws, ev.SessionID)
+		for _, p := range res.Picks {
+			if !givenIn(seen, p.ID) {
+				picks = append(picks, p)
+			}
+		}
+	}
+	out, ids := locateText(ws, ev.SessionID, lead, picks)
 	if out != "" {
-		ledger.LogRoute(ws, "tool", ev.SessionID, ev.Cwd, ids, map[string]any{"tool": ev.Tool, "via": "locate", "chars": utf8.RuneCountInString(out)})
+		ledger.LogRoute(ws, "tool", ev.SessionID, ev.Cwd, ids, map[string]any{"tool": tool, "via": "locate", "chars": utf8.RuneCountInString(out)})
 	}
 	return out
 }
 
 // locateText 按行号取原文。模型给的 id 和行号不可信：不存在的条目、正文以外的行都丢掉。
-func locateText(ws *core.Workspace, sessionID string, picks []locatePick) (string, []string) {
+func locateText(ws *core.Workspace, sessionID, lead string, picks []locatePick) (string, []string) {
 	byID := map[string]*match.Entry{}
 	for _, e := range index.LoadRoute(ws).Entries {
 		byID[e.ID] = e
 	}
 	statuses := fresh.LoadStatus(ws).Entries
-	out := "知识库原文（按用户这次的提问在后台找到，行号对应条目文件；和问题无关就忽略）："
+	out := lead
 	size := utf8.RuneCountInString(out)
 	var ids []string
 	for _, p := range picks {
