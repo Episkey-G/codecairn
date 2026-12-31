@@ -55,6 +55,9 @@ func Run(ws *core.Workspace, store *core.Store) ([]Finding, error) {
 			entries = append(entries, e)
 		}
 	}
+	if ws.OldRunLimit() {
+		add(Warn, core.ConfigName, "triage.max_usd_per_run 不再起作用：上限改成按天算，分诊和复核、所有知识库合计，写在 %s 的 triage.max_usd_per_day，现在是每天 $%g（0 不限）。这一行可以删掉", core.Display(core.UserConfigPath()), core.MaxUSDPerDay())
+	}
 	for _, id := range sortedKeys(ids) {
 		if ps := ids[id]; len(ps) > 1 {
 			add(Error, id, "id 在 %s 几个包里重复：check、stamp 按 id 找条目时会报错", strings.Join(ps, "、"))

@@ -1027,12 +1027,19 @@ func keepCurrent(f string, hashes []string, limit int) []string {
 	return out
 }
 
-// MonthSpent 是 now 所在自然月（本地时间）里 distill-log 等日志里记下的花费。
+// DeferLog 记分诊推迟到下次的结论已经花掉的钱：结论本身不进 triage-log（下次还要处理），花费不能漏。
+const DeferLog = "triage-defer.jsonl"
+
+// MonthSpent 是 now 所在自然月（本地时间）里的花费：沉淀、自动分诊和自动复核共用每月额度。
 func MonthSpent(ws *core.Workspace, now time.Time) float64 {
-	month := now.Local().Format("2006-01")
+	return Spent(ws, now, "2006-01", "distill-log.jsonl", "triage-log.jsonl", "reverify-log.jsonl", DeferLog)
+}
+
+// Spent 把这些日志里和 now 同一时段（本地时间，layout 是时段的格式，如 2006-01-02 按天）的花费加起来。
+func Spent(ws *core.Workspace, now time.Time, layout string, logs ...string) float64 {
+	period := now.Local().Format(layout)
 	sum := 0.0
-	// 沉淀、自动分诊（triage-log.jsonl）和自动复核（reverify-log.jsonl）共用每月额度
-	for _, name := range []string{"distill-log.jsonl", "triage-log.jsonl", "reverify-log.jsonl"} {
+	for _, name := range logs {
 		f, err := os.Open(ws.State(name))
 		if err != nil {
 			continue
@@ -1047,7 +1054,7 @@ func MonthSpent(ws *core.Workspace, now time.Time) float64 {
 			if json.Unmarshal(sc.Bytes(), &r) != nil {
 				continue
 			}
-			if t, err := time.Parse(time.RFC3339, r.Time); err == nil && t.Local().Format("2006-01") == month {
+			if t, err := time.Parse(time.RFC3339, r.Time); err == nil && t.Local().Format(layout) == period {
 				sum += r.Cost
 			}
 		}

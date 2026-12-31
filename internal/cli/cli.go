@@ -82,7 +82,8 @@ const usage = `codecairn 命令行。
                                      有错误时退出码 1
   sync [status|on|off|now]           按知识库开启或关闭巡检后推送，默认关闭。status 查看分支，now 立即推送已提交的内容
   schedule install [--time HH:MM] [--distill] [--scheduler launchd|systemd|cron]
-                                     装每日巡检（认领仓库 + check --all --notify + lint），默认 09:00；--distill 另外抽候选（会调模型）
+                                     装每日巡检（认领仓库 + check --all --notify + lint），默认 09:00；--distill 另外抽候选（会调模型），
+                                     并且每小时处理一次排队的候选和过期条目，每天的花费上限见用户配置 triage.max_usd_per_day
   schedule status | uninstall | run [--distill]
                                      看定时任务和各知识库最近一次巡检；卸载；立刻跑一次（定时器调用的就是它）
   gaps [--days N] [--min N] [--json]  知识缺口（0 token，只看本机日志）：反复被问却没有条目命中的提问、路由漏掉的、
@@ -685,7 +686,6 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			if _, err := fmt.Sscanf(v, "%d", &ws.Settings.Triage.MaxItems); err != nil || ws.Settings.Triage.MaxItems < 1 {
 				return 0, core.Errorf("--limit 要是大于 0 的整数")
 			}
-			ws.Settings.Triage.MaxUSDPerRun = 0 // 显式给了条数，就不再按每次花费截断
 		}
 		if len(a.pos) == 2 && a.pos[0] == "undo" {
 			r, err := triage.Undo(ws, a.pos[1])
@@ -703,6 +703,9 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 		}
 		t := triage.New(ws, store, nil)
 		t.DryRun, t.Observe = a.bools["dry-run"], a.bools["observe"]
+		if a.vals["limit"] != "" {
+			t.MaxUSDPerDay = 0 // 显式给了条数，就不再按当天花费截断
+		}
 		sum, err := t.Run(env.out)
 		if err != nil {
 			return 0, err
@@ -734,13 +737,15 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			if _, err := fmt.Sscanf(v, "%d", &ws.Settings.Reverify.MaxItems); err != nil {
 				return 0, core.Errorf("--limit 要是整数")
 			}
-			ws.Settings.Triage.MaxUSDPerRun = 0
 		}
 		if distill.ClaudeBin() == "" {
 			return 0, core.Errorf("reverify：找不到 claude 命令")
 		}
 		t := triage.New(ws, store, nil)
 		t.DryRun, t.Observe = a.bools["dry-run"], a.bools["observe"]
+		if a.vals["limit"] != "" {
+			t.MaxUSDPerDay = 0
+		}
 		sum, err := t.Reverify(a.pos, env.out)
 		if err != nil {
 			return 0, err

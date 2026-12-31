@@ -5,9 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/fresh"
+	"github.com/Episkey-G/codecairn/internal/inbox"
+	"github.com/Episkey-G/codecairn/internal/ledger"
 	"github.com/Episkey-G/codecairn/internal/testkit"
 )
 
@@ -82,5 +85,43 @@ func TestTargetsFromUserConfig(t *testing.T) {
 	}
 	if one := Targets(b); len(one) != 1 || one[0].Root != core.RealPath(b) {
 		t.Fatalf("%+v", one)
+	}
+}
+
+// 每小时那次：没有排队的不调模型；和巡检用同一把锁；当天花到上限就不做；不算一次巡检。
+func TestDrain(t *testing.T) {
+	u := testkit.NewUpstream(t)
+	root := testkit.MakeKB(t, t.TempDir(), map[string]string{"svc": u.Local}, map[testkit.PackKey]string{
+		{Pack: "demo", ID: "handler"}: "---\ntitle: handler\ntype: ref\nkind: fact\ntriggers: [handler]\nanchors:\n  - repo: svc\n    paths: [app/**]\n    verified: " + u.Head() + "\n---\n`Handle` 的说明\n",
+	}, "")
+	ws, _ := testkit.Open(t, root)
+	calls := 0
+	ask := func(string, string, map[string]any, []string) (map[string]any, float64) {
+		calls++
+		return map[string]any{"verdict": "unverifiable", "quotes": []any{}, "reason": "没找到"}, 0.01
+	}
+	var out []string
+	drain := func() error { return Drain(root, ask, func(s string) { out = append(out, s) }) }
+	if err := drain(); err != nil || calls != 0 || len(out) != 0 {
+		t.Fatalf("没有排队的：%v %d %v", err, calls, out)
+	}
+	now := time.Now()
+	testkit.WriteFile(t, filepath.Join(inbox.CardsDir(ws), "a.md"), "---\nstatus: pending\ncreated: "+now.Format(time.RFC3339)+"\n---\n\n- **结论**：处理函数会重试\n  - 目标：`handler`（补充，置信度 high）\n  - 证据：app/handler.go\n")
+	_ = os.WriteFile(ws.State("schedule.lock"), []byte("1"), 0o644)
+	if err := drain(); err == nil || calls != 0 {
+		t.Fatalf("巡检还在跑时跳过：%v %d", err, calls)
+	}
+	_ = os.Remove(ws.State("schedule.lock"))
+	ledger.Append(ws, inbox.TriageLog, map[string]any{"id": "x", "action": "hold", "time": now.UTC().Format(time.RFC3339), "cost_usd": 2.0})
+	if err := drain(); err != nil || calls != 0 || !strings.Contains(strings.Join(out, ""), "明天接着处理") {
+		t.Fatalf("今天花到上限：%v %d %v", err, calls, out)
+	}
+	_ = os.Remove(ws.State(inbox.TriageLog))
+	if err := drain(); err != nil || calls == 0 {
+		t.Fatalf("%v %d", err, calls)
+	}
+	n := calls
+	if err := drain(); err != nil || calls != n || core.IsFile(ws.State("schedule.lock")) || LoadLast(ws) != nil {
+		t.Fatalf("处理过的不重复处理：%v %d→%d", err, n, calls)
 	}
 }

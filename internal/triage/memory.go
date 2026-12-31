@@ -122,9 +122,8 @@ func (t *Triager) CheckMemory(notes []agentmem.Note, max int, out func(string)) 
 		todo = append(todo, n)
 	}
 	sort.SliceStable(todo, func(i, j int) bool { return mtime(todo[i].File).After(mtime(todo[j].File)) })
-	cfg := t.WS.Settings.Triage
 	for i, n := range todo {
-		if (max > 0 && i >= max) || (cfg.MaxUSDPerRun > 0 && sum.CostUSD >= cfg.MaxUSDPerRun) || t.overBudget(t.Now(), sum.CostUSD) {
+		if (max > 0 && i >= max) || (t.MaxUSDPerDay > 0 && sum.CostUSD >= t.MaxUSDPerDay) || t.overBudget(t.Now(), sum.CostUSD) {
 			sum.Skipped = len(todo) - i
 			break
 		}

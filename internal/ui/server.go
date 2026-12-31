@@ -28,6 +28,7 @@ import (
 	"github.com/Episkey-G/codecairn/internal/lint"
 	"github.com/Episkey-G/codecairn/internal/organize"
 	"github.com/Episkey-G/codecairn/internal/report"
+	"github.com/Episkey-G/codecairn/internal/schedule"
 	"github.com/Episkey-G/codecairn/internal/triage"
 )
 
@@ -295,11 +296,11 @@ func (s *Server) obs(w http.ResponseWriter, r *http.Request) {
 	}
 	stats := report.Stats(routeEvents(ws))
 	sort.Slice(stats, func(i, j int) bool { return stats[i].Hinted > stats[j].Hinted })
-	pending, perItem := triage.Backlog(ws, store, now.AddDate(0, 0, -7))
+	q := triage.LoadQueue(ws, store, now)
 	tc := ws.Settings.Triage
 	writeJSON(w, map[string]any{
-		"triage": map[string]any{"max_usd_per_run": tc.MaxUSDPerRun, "max_items": tc.MaxItems, "mode": decide.Mode(tc.Mode, tc.Auto),
-			"pending": pending, "per_item": perItem, "config": core.Display(ws.Path(core.ConfigName))},
+		"triage": map[string]any{"max_usd_per_day": core.MaxUSDPerDay(), "max_items": tc.MaxItems, "mode": decide.Mode(tc.Mode, tc.Auto),
+			"pending": q.Pending, "per_item": q.PerItem, "stale": q.Stale, "per_stale": q.PerStale, "today": q.Today, "timer": timerView(ws), "config": core.Display(core.UserConfigPath())},
 		"hourly": hourly(ws, now, loc), "route": tail(ws.State("route-log.jsonl"), 200),
 		"errors": tail(ws.State("hook-errors.jsonl"), 50), "runs": runs, "daily_cost": days,
 		"has_tokens": tokens, "efficacy": stats, "titles": titles,
@@ -337,7 +338,8 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 		Detail   string `json:"detail"`
 		Decision string `json:"decision,omitempty"` // 观察档的决定编号：页面上可以标同意或不同意
 		// 处理到哪了：空 = 要人看；done = AI 已经处理完（写进条目、已修好、搁置或只记录）；
-		// auto = AI 会在每日巡检里接着处理（补触发词、分诊、复核）；tip = 可选的整理建议。页面默认只列空的，侧栏也只数空的
+		// auto = 排队等 AI 处理（分诊、复核、看缺口）；wait = 只出现过一次，再出现才处理；tip = 可选的整理建议。
+		// 页面默认只列空的，侧栏也只数空的
 		State string `json:"state,omitempty"`
 	}
 	out := []finding{}
@@ -353,7 +355,7 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 	for _, e := range es {
 		switch {
 		case auto[e.ID] && e.Fresh == "CHANGED":
-			f := mkFinding("stale", e.ID, e.Title, "锚定的代码变了，等每日巡检自动复核")
+			f := mkFinding("stale", e.ID, e.Title, "锚定的代码变了，排队等 AI 对照代码复核")
 			f.State = "auto"
 			out = append(out, f)
 		case e.Fresh == "CHANGED" || e.Fresh == "GONE":
@@ -365,7 +367,7 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 			case "done":
 				f.Detail = "AI 核实过，代码和会话记录里都没找到足够的依据；Agent 用到时会看到“待核实”"
 			case "auto":
-				f.Detail = "草稿，等每日巡检自动核实"
+				f.Detail = "草稿，排队等 AI 对照代码核实"
 			}
 			out = append(out, f)
 		}
@@ -376,7 +378,7 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 			out = append(out, mkFinding("no-triggers", e.ID, e.Title, "没有触发词，只能靠读写文件触发"))
 		}
 		if organic[e.ID] > 0 {
-			out = append(out, mkFinding("missed", e.ID, e.Title, fmt.Sprintf("Agent 自己打开了 %d 次但没被提示：路由漏了，补触发词", organic[e.ID])))
+			out = append(out, mkFinding("missed", e.ID, e.Title, fmt.Sprintf("Agent 自己打开了 %d 次但没被提示。两个以上会话用相近的说法问过，每日巡检才会自动补触发词；只问过一次的先等着", organic[e.ID])))
 		}
 		if e.Hinted == 0 && organic[e.ID] == 0 && e.Status != "draft" {
 			out = append(out, mkFinding("unused", e.ID, e.Title, "从没被提示或打开过"))
@@ -402,8 +404,19 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 	}
 	gr := gaps.Build(ws, time.Now(), gaps.Options{})
 	for _, g := range gr.Missing {
-		out = append(out, mkFinding("gap", g.Key, "“"+core.Head(g.Questions[0], 60)+"”",
-			fmt.Sprintf("%d 个会话问过 %d 次，知识库里没有。建草稿：codecairn gaps draft %s <包>/<id> --kind <种类>", g.Sessions, g.Count, g.Key)))
+		f := mkFinding("gap", g.Key, "“"+core.Head(g.Questions[0], 60)+"”", fmt.Sprintf("%d 个会话问过 %d 次，知识库里没有。", g.Sessions, g.Count))
+		switch {
+		case g.Due() && ws.Settings.Feedback.Auto:
+			f.State = "auto"
+			f.Detail += "每日巡检时 AI 会看这些会话：有答案就整理成知识，不是在问知识的不再列出"
+		case g.Review == nil:
+		case g.Review.Verdict == gaps.ReviewFound:
+			f.State = "done"
+			f.Detail += "AI 从会话里找到了答案，写成候选（" + g.Review.Card + "），由分诊核实后写进知识库"
+		default:
+			f.Detail += "AI 看过，会话里也没有有依据的答案：" + g.Review.Reason
+		}
+		out = append(out, f)
 	}
 	// 使用反馈（codecairn feedback 同一份记录）：最近 30 天知识库没用好的情况，以及现在处理到哪了。
 	// 路由漏掉的（gaps 的 Routing）在这里逐条出现，不再单独列一组
@@ -514,10 +527,19 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// lintState 是不看具体内容就能定下的处理状态：路由漏了由每日巡检补触发词（auto），
+// timerView 是这个知识库的定时处理：没装、没开 --distill 或只管别的知识库时返回 nil（排队的不会自动处理）。
+func timerView(ws *core.Workspace) map[string]any {
+	c := schedule.Default().Load()
+	if c == nil || !c.Distill || (c.Root != "" && core.RealPath(c.Root) != core.RealPath(ws.Root)) {
+		return nil
+	}
+	return map[string]any{"at": c.At, "hourly": c.Hourly}
+}
+
+// lintState 是不看具体内容就能定下的处理状态：路由漏了要再有会话同样问才补触发词（wait），
 // 缺互链、命名、从没用过、范围外命中这类是可选的整理建议（tip）。
-// 知识缺口和反复出现只按字面和命中次数统计，里面多数是普通对话，会话里真有的知识由每日 distill 抽取：也只作参考（tip）。其余的要人看。
-var lintState = map[string]string{"missed": "auto",
+// 反复出现只按命中次数统计、会话里也没有答案的知识缺口：也只作参考（tip）。其余的要人看。
+var lintState = map[string]string{"missed": "wait",
 	"blocked": "tip", "unlinked": "tip", "overlap": "tip", "naming": "tip", "structure": "tip", "no-triggers": "tip", "unused": "tip", "gap": "tip", "recur": "tip"}
 
 // stamp 是知识库里会变的东西的最新修改时间：条目、候选卡、提议、state 下的文件。

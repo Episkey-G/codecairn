@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -12,44 +13,93 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// SetTriageLimits 改 codecairn.yml 里的 triage.max_usd_per_run（0 不限）和 triage.max_items（0 只按花费停），只写变了的那项。
-// 按文本改，注释和其他设置原样保留；改完的内容先解析一遍，确认只有这两项变了才写文件。
-func (ws *Workspace) SetTriageLimits(usd float64, items int) error {
+// DefaultUSDPerDay 是没写 triage.max_usd_per_day 时的每天花费上限（美元）。
+const DefaultUSDPerDay = 2.0
+
+type dayLimit struct {
+	Triage struct {
+		MaxUSDPerDay *float64 `yaml:"max_usd_per_day"`
+	} `yaml:"triage"`
+}
+
+// MaxUSDPerDay 是这台机器一天（本地时间）里自动分诊和过期条目复核最多花多少美元，所有知识库合计，0 不限。
+// 写在用户配置的 triage.max_usd_per_day：花的是使用者自己的钱，不放进可能多人共用的知识库配置。
+func MaxUSDPerDay() float64 {
+	data, _ := os.ReadFile(UserConfigPath())
+	var c dayLimit
+	if yaml.Unmarshal(data, &c) != nil || c.Triage.MaxUSDPerDay == nil {
+		return DefaultUSDPerDay
+	}
+	return *c.Triage.MaxUSDPerDay
+}
+
+// SetMaxUSDPerDay 改用户配置里的 triage.max_usd_per_day（0 不限）。按文本改，注释和其他设置原样保留。
+func SetMaxUSDPerDay(usd float64) error {
 	if math.IsNaN(usd) || usd < 0 || usd > 1000 {
 		return Errorf("花费上限要在 0 到 1000 美元之间（0 表示不限）")
 	}
-	if items < 0 {
+	val := strconv.FormatFloat(usd, 'f', -1, 64)
+	return editYAML(UserConfigPath(), "max_usd_per_day", val)
+}
+
+// SetTriageMaxItems 改 codecairn.yml 里的 triage.max_items（0 只按花费停）。
+func (ws *Workspace) SetTriageMaxItems(n int) error {
+	if n < 0 {
 		return Errorf("条数上限不能小于 0（0 表示不限）")
 	}
-	path := filepath.Join(ws.Root, ConfigName)
+	if n == ws.Settings.Triage.MaxItems {
+		return nil
+	}
+	if err := editYAML(filepath.Join(ws.Root, ConfigName), "max_items", strconv.Itoa(n)); err != nil {
+		return err
+	}
+	ws.Settings.Triage.MaxItems = n
+	return nil
+}
+
+// editYAML 把 path 里的 triage.key 改成 val，文件不存在就新建。改完先解析一遍，确认只有这一项变了才写。
+func editYAML(path, key, val string) error {
 	orig, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	want := DefaultSettings()
-	if err := yaml.Unmarshal(orig, &want); err != nil {
+	parse := func(text string) (map[string]any, any, error) {
+		m := map[string]any{}
+		if err := yaml.Unmarshal([]byte(text), &m); err != nil {
+			return nil, nil, err
+		}
+		sec, _ := m["triage"].(map[string]any)
+		v := sec[key]
+		delete(sec, key)
+		if len(sec) == 0 {
+			delete(m, "triage")
+		}
+		return m, v, nil
+	}
+	before, _, err := parse(string(orig))
+	if err != nil {
 		return Errorf("%s 写得不对：%v", path, err)
 	}
-	text := string(orig)
-	usdText := strconv.FormatFloat(usd, 'f', -1, 64)
-	if want.Triage.MaxUSDPerRun != usd {
-		text = setYAMLScalar(text, "triage", "max_usd_per_run", usdText)
+	text := setYAMLScalar(string(orig), "triage", key, val)
+	after, got, err := parse(text)
+	if err != nil || !reflect.DeepEqual(before, after) || fmt.Sprint(got) != val {
+		return Errorf("没能自动改 %s，文件没动。请手动在 triage 下写 %s: %s", Display(path), key, val)
 	}
-	if want.Triage.MaxItems != items {
-		text = setYAMLScalar(text, "triage", "max_items", strconv.Itoa(items))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
 	}
-	want.Triage.MaxUSDPerRun, want.Triage.MaxItems = usd, items
-	got := DefaultSettings()
-	if err := yaml.Unmarshal([]byte(text), &got); err != nil || !reflect.DeepEqual(got, want) {
-		return Errorf("没能自动改 %s，文件没动。请手动在 triage 下写 max_usd_per_run: %s、max_items: %d", Display(path), usdText, items)
+	return os.WriteFile(path, []byte(text), 0o644)
+}
+
+// OldRunLimit 表示 codecairn.yml 里还写着已经去掉的 triage.max_usd_per_run（每次运行的上限）。
+func (ws *Workspace) OldRunLimit() bool {
+	data, _ := os.ReadFile(filepath.Join(ws.Root, ConfigName))
+	var c struct {
+		Triage map[string]any `yaml:"triage"`
 	}
-	if text != string(orig) {
-		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-			return err
-		}
-	}
-	ws.Settings.Triage.MaxUSDPerRun, ws.Settings.Triage.MaxItems = usd, items
-	return nil
+	_ = yaml.Unmarshal(data, &c)
+	_, ok := c.Triage["max_usd_per_run"]
+	return ok
 }
 
 var yamlPairRe = regexp.MustCompile(`^("[^"\n]*"|'[^'\n]*'|[\w.-]+)([ \t]*:)([ \t]*)("[^"\n]*"|'[^'\n]*'|[^\s,#{}\[\]]+)?`)

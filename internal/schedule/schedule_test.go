@@ -109,7 +109,7 @@ func TestLaunchdInstallUninstall(t *testing.T) {
 		"<string>" + Label + "</string>",
 		"<array>\n\t\t<string>/bin/sh</string>\n\t\t<string>-c</string>\n\t\t<string>exec &quot;$0&quot; &quot;$@&quot;</string>\n\t\t<string>/home/u/.local/bin/codecairn</string>\n\t\t<string>schedule</string>\n\t\t<string>run</string>\n\t\t<string>--catch-up</string>\n\t\t<string>--distill</string>",
 		"<key>RunAtLoad</key>\n\t<true/>",
-		"<array>\n\t\t<dict>\n\t\t\t<key>Hour</key>\n\t\t\t<integer>8</integer>\n\t\t\t<key>Minute</key>\n\t\t\t<integer>30</integer>\n\t\t</dict>",
+		"<array>\n\t\t<dict>\n\t\t\t<key>Minute</key>\n\t\t\t<integer>30</integer>\n\t\t</dict>",             // 开了 --distill：每小时
 		"<key>Weekday</key>\n\t\t\t<integer>5</integer>\n\t\t\t<key>Hour</key>\n\t\t\t<integer>18</integer>", // 周摘要
 		"<key>PATH</key>\n\t\t<string>/usr/bin:/bin:/opt/homebrew/bin</string>",
 		"<key>XDG_CONFIG_HOME</key>\n\t\t<string>/cfg dir</string>", s.LogPath(),
@@ -137,8 +137,8 @@ func TestLaunchdInstallUninstall(t *testing.T) {
 	if _, err := s.Install(o); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(testkit.ReadFile(t, cfg.File), "--distill") {
-		t.Fatal("重新安装要覆盖旧参数")
+	if p := testkit.ReadFile(t, cfg.File); strings.Contains(p, "--distill") || !strings.Contains(p, "<key>Hour</key>\n\t\t\t<integer>8</integer>") {
+		t.Fatal("重新安装要覆盖旧参数，不调模型时每天一次")
 	}
 
 	done, err := s.Uninstall()
@@ -330,5 +330,25 @@ func TestDigestDue(t *testing.T) {
 	}
 	if _, _, _, _, err := ParseDigest("friday 6pm"); err == nil {
 		t.Error("bad spec should fail")
+	}
+}
+
+// 会调模型时每小时触发一次；周摘要落在同一分钟时不单独排，免得同时起两个进程。
+func TestHourlyWithDistill(t *testing.T) {
+	o := opts(Cron)
+	o.Distill = true
+	f := &fake{hasCron: true}
+	cfg, err := f.sys(t, "linux").Install(o)
+	if err != nil || !cfg.Hourly || !strings.Contains(f.cron, "\n30 * * * * PATH=") || !strings.Contains(f.cron, "\n0 18 * * 5 PATH=") {
+		t.Fatalf("%v %q", err, f.cron)
+	}
+	o.At = "09:00"
+	if cfg, err = f.sys(t, "linux").Install(o); err != nil || !strings.Contains(f.cron, "\n0 * * * * PATH=") || strings.Contains(f.cron, "* * 5 ") || cfg.Digest != DefaultDigest {
+		t.Fatalf("%v %q %+v", err, f.cron, cfg)
+	}
+	o.Scheduler = Systemd
+	f.systemd = true
+	if cfg, err = f.sys(t, "linux").Install(o); err != nil || !strings.Contains(testkit.ReadFile(t, cfg.File), "OnCalendar=*-*-* *:00:00\n") {
+		t.Fatal(err, testkit.ReadFile(t, cfg.File))
 	}
 }

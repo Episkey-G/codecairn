@@ -5,26 +5,30 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Episkey-G/codecairn/internal/core"
 )
 
 func TestTriageLimit(t *testing.T) {
 	root := kb(t)
-	p := filepath.Join(root, "codecairn.yml")
+	p := core.UserConfigPath()
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.WriteFile(p, []byte("lang: zh # 语言\n"), 0o644)
 	before, _ := os.ReadFile(p)
 	var o struct {
 		Triage struct {
-			USD   float64 `json:"max_usd_per_run"`
+			USD   float64 `json:"max_usd_per_day"`
 			Items int     `json:"max_items"`
 		} `json:"triage"`
 	}
-	if w := post((&Server{Current: root}).Handler(), "/api/act/triage-limit", "", "", `{"max_usd_per_run":3}`); w.Code == 200 {
+	if w := post((&Server{Current: root}).Handler(), "/api/act/triage-limit", "", "", `{"max_usd_per_day":3}`); w.Code == 200 {
 		t.Fatal("只读页面不该能改")
 	}
 	h := (&Server{Current: root, Token: "k"}).Handler()
-	if w := post(h, "/api/act/triage-limit", "k", "", `{"max_usd_per_run":-1}`); w.Code == 200 {
+	if w := post(h, "/api/act/triage-limit", "k", "", `{"max_usd_per_day":-1}`); w.Code == 200 {
 		t.Fatal("负数应被拒")
 	}
-	if w := post(h, "/api/act/triage-limit", "k", "", `{"max_usd_per_run":3}`); w.Code != 200 {
+	if w := post(h, "/api/act/triage-limit", "k", "", `{"max_usd_per_day":3}`); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
 	after, _ := os.ReadFile(p)

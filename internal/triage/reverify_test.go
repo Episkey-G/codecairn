@@ -214,10 +214,10 @@ func TestReverifySecondModel(t *testing.T) {
 	yes := func(n int) any { return map[string]any{"n": n, "answer": "new", "reason": "x"} }
 	run := func(t *testing.T, answers []any, budget, monthly float64) (triage.ReverifySummary, *rvFake, string) {
 		ws, st, _, root := rvSetup(t)
-		ws.Settings.Triage.MaxUSDPerRun, ws.Settings.Distill.MonthlyBudgetUSD = budget, monthly
+		ws.Settings.Distill.MonthlyBudgetUSD = monthly
 		first, second := &rvFake{verdict: unclear}, &rvFake{verdict: outdated, answers: answers}
 		tr := triage.New(ws, st, first.ask)
-		tr.Ask2 = second.ask
+		tr.Ask2, tr.MaxUSDPerDay = second.ask, budget
 		sum, err := tr.Reverify(nil, nil)
 		if err != nil || len(sum.Records) != 1 {
 			t.Fatalf("%v %+v", err, sum)
@@ -242,7 +242,7 @@ func TestReverifySecondModel(t *testing.T) {
 		}
 	})
 	t.Run("到花费上限就留到下次", func(t *testing.T) {
-		for _, limit := range [][2]float64{{0.001, 0}, {0, 0.001}} { // 每次运行的、每月的
+		for _, limit := range [][2]float64{{0.001, 0}, {0, 0.001}} { // 每天的、每月的
 			sum, second, _ := run(t, nil, limit[0], limit[1])
 			if sum.Records[0].Action != "defer" || len(second.calls) != 0 {
 				t.Fatalf("%v %v %+v", limit, second.calls, sum.Records)
@@ -264,7 +264,6 @@ func TestReverifySecondPassWaits(t *testing.T) {
 	if _, _, err := fresh.CheckAll(ws, st, true, false, "codecairn"); err != nil {
 		t.Fatal(err)
 	}
-	ws.Settings.Triage.MaxUSDPerRun = 1
 	var order []string
 	tr := triage.New(ws, st, func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
 		if strings.Contains(system, "依据的代码改了") {
@@ -276,6 +275,7 @@ func TestReverifySecondPassWaits(t *testing.T) {
 		}
 		return map[string]any{"verdict": "unclear", "reason": "改动太大", "quotes": []any{}}, 0.01
 	})
+	tr.MaxUSDPerDay = 1
 	tr.Ask2 = func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
 		order = append(order, "second")
 		return map[string]any{"verdict": "unclear", "reason": "还是不行", "quotes": []any{}}, 0.98
@@ -316,5 +316,22 @@ func TestAutoReverify(t *testing.T) {
 	ws.Settings.Reverify.Mode = "off"
 	if len(triage.AutoReverify(ws, st)) != 0 {
 		t.Fatal("关掉自动复核时都要人看")
+	}
+}
+
+// 模型调用失败、条目有没提交的改动：都留在排队里，不交给人，也不动条目。
+func TestReverifyLeavesInQueue(t *testing.T) {
+	ws, st, _, root := rvSetup(t)
+	sum, _ := triage.New(ws, st, func(string, string, map[string]any, []string) (map[string]any, float64) { return nil, 0 }).Reverify(nil, nil)
+	if sum.Count("defer") != 1 || !triage.AutoReverify(ws, st)["gw"] {
+		t.Fatalf("%+v", sum)
+	}
+	p := filepath.Join(root, "packs/demo/references/gw.md")
+	text := tk.ReadFile(t, p) + "\n正在改的一行\n"
+	tk.WriteFile(t, p, text)
+	f := &rvFake{}
+	sum, _ = triage.New(ws, st, f.ask).Reverify(nil, nil)
+	if sum.Count("defer") != 1 || len(f.calls) != 0 || tk.ReadFile(t, p) != text || !triage.AutoReverify(ws, st)["gw"] {
+		t.Fatalf("%v %+v", f.calls, sum)
 	}
 }

@@ -131,9 +131,8 @@ type Settings struct {
 		Mode  string `yaml:"mode"`
 		Model string `yaml:"model"`
 		// 单次调用上限（美元）；每次运行最多花多少（美元，0 不限）；每次运行最多核实几条（默认 0 不限，只按花费停）
-		BudgetPerCall string  `yaml:"budget_per_call"`
-		MaxItems      int     `yaml:"max_items"`
-		MaxUSDPerRun  float64 `yaml:"max_usd_per_run"`
+		BudgetPerCall string `yaml:"budget_per_call"`
+		MaxItems      int    `yaml:"max_items"`
 		// 低置信、只出现过一次的补充，这么多天没有别的会话再提到就过期归档。0 不过期
 		ExpireDays int `yaml:"expire_days"`
 		// 代码证明不了的运行时现状（证书到期日、索引保留、压测数字……）：merge 写成“截至某日”并入；
@@ -261,7 +260,7 @@ func DefaultSettings() Settings {
 	s.Reverify.Auto, s.Reverify.MaxItems, s.Reverify.SecondModel = true, 10, "sonnet"
 	s.LogFile = "log.md"
 	s.Triage.Auto, s.Triage.Model, s.Triage.BudgetPerCall = true, "haiku", "0.3"
-	s.Triage.MaxUSDPerRun, s.Triage.ExpireDays = 1.0, 14
+	s.Triage.ExpireDays = 14
 	s.Triage.Runtime, s.Triage.RuntimeDays = "merge", 30
 	s.Triage.Conflicts, s.Triage.NewEntries = "note", "create"
 	s.Feedback.Auto, s.Feedback.MaxItems = true, 10
@@ -338,6 +337,8 @@ type WorkspaceRef struct {
 //	    match: [~/side-projects/]   # 可选：手写的目录前缀优先
 //	    remotes: [github.com/me]    # 可选：这些组织下的仓库归它
 //	exclude: [~/Downloads]          # 可选：这些目录永远不用任何库
+//	triage:
+//	  max_usd_per_day: 2  # 可选：每天自动分诊和复核最多花多少美元，所有库合计（见 MaxUSDPerDay）
 //	fallback: none        # 哪个库都认不出时：none（不用任何库）或某个库的名字
 //
 // 一般只需列出库：会话所在仓库登记在哪个库的 repos.conf、或和哪个库的仓库同属一个组织，就用哪个库（见 Attribute）。

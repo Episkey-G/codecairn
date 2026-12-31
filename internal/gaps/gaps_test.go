@@ -362,3 +362,39 @@ func TestNeeds(t *testing.T) {
 		}
 	}
 }
+
+// 后台已经把原文补给 Agent 的不算缺口；AI 看过、不是在问知识的不再列出；会话里没答案的，有新会话再问才重看。
+func TestMissingUsesNeedsAndReview(t *testing.T) {
+	ws, _ := kb(t)
+	ask := func(h int, sid, q string) map[string]any {
+		return map[string]any{"time": at(time.Duration(h) * time.Hour), "event": "prompt", "session_id": sid, "ids": []string{}, "miss": true, "q": q}
+	}
+	recs := []map[string]any{
+		ask(9, "a", "VPN 已连上，继续去掉 Stark"), ask(8, "b", "VPN 已经连上了，继续去掉 Stark"),
+		ask(7, "c", "订单导出的定时任务怎么重跑"), ask(6, "d", "订单导出定时任务怎么重跑"),
+		ask(5, "e", "验签密钥放在哪里配置"), {"time": at(5*time.Hour - time.Minute), "event": "tool", "via": "locate", "session_id": "e", "ids": []string{"sig"}},
+		ask(4, "f", "验签密钥放在哪配置"), {"time": at(4*time.Hour - time.Minute), "event": "tool", "via": "locate", "session_id": "f", "ids": []string{"sig"}},
+	}
+	logLines(t, ws, "route-log.jsonl", recs...)
+	missing := gaps.Build(ws, time.Now(), gaps.Options{}).Missing
+	if len(missing) != 2 || !missing[0].Due() || !missing[1].Due() || len(missing[0].Asked) != 2 {
+		t.Fatalf("%+v", missing)
+	}
+	var reviews []map[string]any
+	for _, g := range missing {
+		v := gaps.ReviewNone
+		if strings.Contains(g.Questions[0], "VPN") {
+			v = gaps.ReviewChat
+		}
+		reviews = append(reviews, map[string]any{"keys": g.Keys(), "sessions": g.Sessions, "verdict": v})
+	}
+	logLines(t, ws, gaps.ReviewLog, reviews...)
+	missing = gaps.Build(ws, time.Now(), gaps.Options{}).Missing
+	if len(missing) != 1 || !strings.Contains(missing[0].Questions[0], "订单") || missing[0].Due() {
+		t.Fatalf("%+v", missing)
+	}
+	logLines(t, ws, "route-log.jsonl", append(recs, ask(1, "g", "订单导出的定时任务怎么重跑"))...)
+	if missing = gaps.Build(ws, time.Now(), gaps.Options{}).Missing; len(missing) != 1 || !missing[0].Due() {
+		t.Fatalf("%+v", missing)
+	}
+}

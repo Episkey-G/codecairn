@@ -463,7 +463,7 @@ func TestTriageRuntimeHumanExpires(t *testing.T) {
 
 func TestTriageCountsTowardMonthlyBudget(t *testing.T) {
 	ws, st := setup(t)
-	ws.Settings.Distill.MonthlyBudgetUSD = 0.015 // 一次核实 0.01，第二条前就到上限
+	ws.Settings.Distill.MonthlyBudgetUSD = 0.01 // 一次核实 0.01，第二条前就到上限
 	dir := inbox.CardsDir(ws)
 	now := time.Now().Format("2006-01-02T15:04:05")
 	tk.WriteFile(t, filepath.Join(dir, "a.md"), card(now, item("甲事实一二三", "gw", "补充", "high", ""), item("乙事实四五六", "gw", "补充", "high", "")))

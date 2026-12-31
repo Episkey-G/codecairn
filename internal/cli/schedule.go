@@ -74,7 +74,8 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 				"不装也能收到通知，只是点开没有反应（系统会把它显示成“脚本编辑器”发的）。")
 		}
 		if cfg.Distill {
-			env.out("另外做：distill，会调用 claude -p 抽候选事实（模型和每次上限见各库 codecairn.yml 的 distill 配置）。" +
+			env.out(fmt.Sprintf("另外每小时看一次有没有排队的候选和过期条目，有就接着处理；分诊和复核每天合计的花费到 $%g 就停（所有知识库一起算，用户配置的 triage.max_usd_per_day），没有排队的不调模型。", core.MaxUSDPerDay()))
+			env.out("每天还做：distill，会调用 claude -p 抽候选事实（模型和每次上限见各库 codecairn.yml 的 distill 配置）。" +
 				"订阅账号会占用量额度，API 账号按量计费。")
 		} else {
 			env.out("不调模型。要每天顺带抽候选事实，加 --distill 重新安装（会花 token）。")
@@ -101,6 +102,11 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 				what += " + distill"
 			}
 			env.out(fmt.Sprintf("定时巡检：每天 %s，%s（%s），做 %s", cfg.At, cfg.Scheduler, core.Display(cfg.File), what))
+			if cfg.Hourly {
+				env.out("排队的候选和过期条目：每小时处理一次")
+			} else if cfg.Distill {
+				env.out(fmt.Sprintf("排队的候选和过期条目：每天只处理一次。重新运行 %s schedule install --time %s --distill 改成每小时一次", env.Prog, cfg.At))
+			}
 			if cfg.Digest != "" && cfg.Digest != "off" {
 				env.out(fmt.Sprintf("周摘要：每周 %s", cfg.Digest))
 			}
@@ -186,6 +192,7 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 			}
 		}
 		failed := 0
+		var queued []schedule.Target
 		for _, t := range targets {
 			stamp := time.Now().Format("2006-01-02 15:04")
 			if cfg != nil {
@@ -196,7 +203,11 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 					}
 				}
 				if ok, why := schedule.Due(cfg.At, cfg.InstalledAt, lastAt, time.Now()); !ok {
-					env.out(fmt.Sprintf("%s %s：%s，跳过", stamp, t.Name, why))
+					if a.bools["distill"] { // 每小时触发的：不做巡检，只处理排队的
+						queued = append(queued, t)
+					} else {
+						env.out(fmt.Sprintf("%s %s：%s，跳过", stamp, t.Name, why))
+					}
 					digest(cfg, t, env)
 					continue
 				}
@@ -210,6 +221,13 @@ func scheduleCmd(rest []string, root string, env *Env) (int, error) {
 				failed++
 			}
 			digest(cfg, t, env)
+		}
+		for _, t := range schedule.ShortestFirst(queued) {
+			say := func(s string) { env.out(time.Now().Format("2006-01-02 15:04") + " " + t.Name + "：" + s) }
+			if err := schedule.Drain(t.Root, nil, say); err != nil {
+				say(err.Error())
+				failed++
+			}
 		}
 		if failed > 0 {
 			return 1, nil

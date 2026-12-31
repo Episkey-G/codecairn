@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -75,15 +76,77 @@ func LoadLast(ws *core.Workspace) *Last {
 	return &l
 }
 
-// RunOne 巡检一个知识库：check --all（会 fetch，0 token）→ lint → 开了 distill 才调模型。
-// 每一步失败都记下来接着做下一步；结果写进该库的 state/schedule-last.json，并追加一行到 state/schedule.log。
-func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last, error) {
+func openKB(root string) (*core.Workspace, error) {
 	ws, err := core.NewWorkspace(root, nil)
 	if err != nil {
 		return nil, err
 	}
 	if !core.IsFile(filepath.Join(root, core.ConfigName)) {
 		return nil, core.Errorf("%s 里没有 %s，不像一个知识库（用户配置里登记的路径还对吗？）", root, core.ConfigName)
+	}
+	return ws, nil
+}
+
+// ShortestFirst 把排队少的知识库排在前面：花费上限是合计的，积压多的先做会把当天的都用完，别的库轮不到。
+func ShortestFirst(ts []Target) []Target {
+	n := map[string]int{}
+	for _, t := range ts {
+		if ws, err := core.NewWorkspace(t.Root, nil); err == nil {
+			q := triage.LoadQueue(ws, &core.Store{WS: ws}, time.Now())
+			n[t.Root] = q.Pending + q.Stale
+		}
+	}
+	sort.SliceStable(ts, func(i, j int) bool { return n[ts[i].Root] < n[ts[j].Root] })
+	return ts
+}
+
+// Drain 在两次每日巡检之间处理排队的候选和过期条目，不做巡检的其他步骤。和巡检用同一把锁，不会同时跑两份。
+// 没有排队的、今天的花费到了上限时什么都不做，不调模型。结果记在各自的日志里，不算一次巡检。
+func Drain(root string, ask triage.Asker, out func(string)) error {
+	ws, err := openKB(root)
+	if err != nil {
+		return err
+	}
+	store := &core.Store{WS: ws}
+	q := triage.LoadQueue(ws, store, time.Now())
+	if q.Pending+q.Stale == 0 {
+		return nil
+	}
+	if max := core.MaxUSDPerDay(); max > 0 && q.Today >= max {
+		out(fmt.Sprintf("还有 %d 条候选、%d 条过期条目在排队，今天的花费到了上限 $%.2f，明天接着处理", q.Pending, q.Stale, max))
+		return nil
+	}
+	if ask == nil && distill.ClaudeBin() == "" {
+		return core.Errorf("有排队的要处理，但找不到 claude 命令")
+	}
+	release, held := lock(ws.State("schedule.lock"))
+	if held {
+		return core.Errorf("上一次还没跑完，这次跳过")
+	}
+	defer release()
+	if q.Pending > 0 {
+		sum, err := triage.New(ws, store, ask).Run(out)
+		if err != nil {
+			return err
+		}
+		out(triage.Format(sum, false))
+	}
+	if q.Stale > 0 {
+		sum, err := triage.New(ws, store, ask).Reverify(nil, out)
+		if err != nil {
+			return err
+		}
+		out(triage.FormatReverify(sum, false))
+	}
+	return nil
+}
+
+// RunOne 巡检一个知识库：check --all（会 fetch，0 token）→ lint → 开了 distill 才调模型。
+// 每一步失败都记下来接着做下一步；结果写进该库的 state/schedule-last.json，并追加一行到 state/schedule.log。
+func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last, error) {
+	ws, err := openKB(root)
+	if err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(ws.StateDir(), 0o755); err != nil {
 		return nil, err
@@ -143,6 +206,12 @@ func RunOne(root string, withDistill bool, prog string, out func(string)) (*Last
 				} else {
 					last.Feedback = sum.String()
 					out(last.Feedback)
+				}
+				// 反复被问、没有条目的提问：会话里有答案的写成候选卡，紧接着的分诊核实
+				if gs, err := feedback.ReviewGaps(ws, store, feedback.DistillAsker(ws, store), out); err != nil {
+					errs = append(errs, "gaps："+err.Error())
+				} else if gs != (feedback.GapSummary{}) {
+					out(gs.String())
 				}
 			}
 			// 漏写审查：条目写成时就漏掉、新鲜度检查看不到的事实；新线索写成候选卡，紧接着的分诊核实

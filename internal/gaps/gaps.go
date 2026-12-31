@@ -237,9 +237,19 @@ type Gap struct {
 	Terms     []string       `json:"terms"`     // 多数提问共有的词
 	Last      string         `json:"last"`      // 最近一次（本地时间）
 	Opened    map[string]int `json:"opened"`    // 问完之后 Agent 自己打开的条目 → 次数
-	bi        map[string]int
-	members   []map[string]bool
-	sessions  map[string]bool
+	// Asked 是每次提问的会话和时间（从旧到新），去会话记录里找答案用
+	Asked []Ask `json:"-"`
+	// Review 是 AI 看过这些会话后的判断；还没看过是 nil
+	Review   *Review `json:"review,omitempty"`
+	bi       map[string]int
+	members  []map[string]bool
+	sessions map[string]bool
+}
+
+// Ask 是一次提问。
+type Ask struct {
+	SessionID string
+	T         time.Time
 }
 
 // Kind 是缺口的类别：routing（知识有，路由漏了）或 missing（知识库里没有）。
@@ -279,12 +289,15 @@ func Similar(a, b string) float64 { return jaccard(match.Bigrams(a), match.Bigra
 
 // Clusters 把 since 之后没命中的提问按相似度（和类里任意一条的 Jaccard ≥ 0.4）归类，
 // 只返回来自至少 minSessions 个会话的类，问得多的在前。
-// 客户端自己发的提示和只在指挥 Agent 的话（“继续”“提交并推送”）不是在问知识，不算。
+// 只在指挥 Agent 的话（“继续”“提交并推送”）不是在问知识，不算；要不要知识库按 Needs 的口径：
+// 客户端自己发的、后台已经把原文补给 Agent 的也不算。Needs 的 NeedNone 不能用来过滤：
+// 后台模型返回空时，分不清是“不需要知识库”还是“库里没有”，后一种正是缺口，由 Review 再判断。
 func Clusters(recs []Rec, since time.Time, minSessions int) []*Gap {
 	opened := OpenedAfter(recs)
+	needs, _ := Needs(recs)
 	var gs []*Gap
 	for i, r := range recs {
-		if !r.Miss || r.Q == "" || r.T.Before(since) || match.FromApp(r.Q) || match.Directive(r.Q) {
+		if !r.Miss || r.Q == "" || r.T.Before(since) || needs[i] == NeedAuto || needs[i] == NeedGiven || match.Directive(r.Q) {
 			continue
 		}
 		bi := match.Bigrams(r.Q)
@@ -311,6 +324,7 @@ func Clusters(recs []Rec, since time.Time, minSessions int) []*Gap {
 			sid = r.Time
 		}
 		g.sessions[sid] = true
+		g.Asked = append(g.Asked, Ask{r.SessionID, r.T})
 		if !contains(g.Questions, r.Q) && len(g.Questions) < 5 {
 			g.Questions = append(g.Questions, r.Q)
 		}

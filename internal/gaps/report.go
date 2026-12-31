@@ -56,10 +56,18 @@ func Build(ws *core.Workspace, now time.Time, o Options) *Report {
 			break
 		}
 	}
+	seen := reviews(ws)
 	for _, g := range Clusters(recs, now.AddDate(0, 0, -o.Days), o.MinSessions) {
 		if g.Kind() == "routing" {
 			r.Routing = append(r.Routing, g)
-		} else {
+			continue
+		}
+		for _, k := range g.Keys() {
+			if g.Review == nil {
+				g.Review = seen[k]
+			}
+		}
+		if g.Review == nil || g.Review.Verdict != ReviewChat { // AI 看过、不是在问知识的不算缺口
 			r.Missing = append(r.Missing, g)
 		}
 	}

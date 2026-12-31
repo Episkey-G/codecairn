@@ -291,11 +291,10 @@ func Run(ws *core.Workspace, store *core.Store, ask Asker, max int, dryRun bool,
 		pend = pend[:max]
 	}
 	d := distill.New(ws, store, nil)
-	cfg := ws.Settings.Distill
 	for _, p := range pend {
-		if b := cfg.MonthlyBudgetUSD; b > 0 && cfg.OnBudgetExceeded != "warn" && distill.MonthSpent(ws, time.Now()) >= b {
+		if overMonth(ws) {
 			if out != nil {
-				out(fmt.Sprintf("本月沉淀花费到了上限 $%.2f，使用反馈先不看", b))
+				out(fmt.Sprintf("本月沉淀花费到了上限 $%.2f，使用反馈先不看", ws.Settings.Distill.MonthlyBudgetUSD))
 			}
 			break
 		}
