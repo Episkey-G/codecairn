@@ -392,3 +392,22 @@ func TestWriteCardDoesNotOverwrite(t *testing.T) {
 		t.Fatalf("%s %s", p1, p2)
 	}
 }
+
+// 按天算花费用系统时区：终端里的 TZ 不一样时，页面、手动运行和后台任务也要算出同一个数。
+func TestSpentIgnoresProcessZone(t *testing.T) {
+	ws, _ := core.NewWorkspace(t.TempDir(), nil)
+	n := time.Now().In(core.SystemZone())
+	noon := time.Date(n.Year(), n.Month(), 15, 12, 0, 0, 0, n.Location())
+	for h, usd := range map[int]float64{-13: 100, -11: 1, 11: 2, 13: 100} { // 昨天 23 点、今天 1 点和 23 点、明天 1 点
+		ledger.Append(ws, "x.jsonl", map[string]any{"time": noon.Add(time.Duration(h) * time.Hour).UTC().Format(time.RFC3339), "cost_usd": usd})
+	}
+	_, off := noon.Zone()
+	old := time.Local
+	defer func() { time.Local = old }()
+	for _, d := range []int{0, -12, 12} {
+		time.Local = time.FixedZone("shell", off+d*3600)
+		if got := Spent(ws, noon, "2006-01-02", "x.jsonl"); got != 3 {
+			t.Errorf("进程时区差 %d 小时：%v", d, got)
+		}
+	}
+}

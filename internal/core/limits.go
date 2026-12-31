@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -22,7 +23,7 @@ type dayLimit struct {
 	} `yaml:"triage"`
 }
 
-// MaxUSDPerDay 是这台机器一天（本地时间）里自动分诊和过期条目复核最多花多少美元，所有知识库合计，0 不限。
+// MaxUSDPerDay 是这台机器一天（按 SystemZone）里自动分诊和过期条目复核最多花多少美元，所有知识库合计，0 不限。
 // 写在用户配置的 triage.max_usd_per_day：花的是使用者自己的钱，不放进可能多人共用的知识库配置。
 func MaxUSDPerDay() float64 {
 	data, _ := os.ReadFile(UserConfigPath())
@@ -31,6 +32,20 @@ func MaxUSDPerDay() float64 {
 		return DefaultUSDPerDay
 	}
 	return *c.Triage.MaxUSDPerDay
+}
+
+// SystemZone 是电脑的系统时区，不看 TZ 环境变量：终端里的 TZ 可能和系统不一样，而 launchd、cron 起的后台任务用系统时区。
+// 按天、按月的花费都用它分天，页面、手动运行和后台任务才算得一致。没有 /etc/localtime 时用进程的时区。
+func SystemZone() *time.Location {
+	data, err := os.ReadFile("/etc/localtime")
+	if err != nil {
+		return time.Local
+	}
+	loc, err := time.LoadLocationFromTZData("Local", data)
+	if err != nil {
+		return time.Local
+	}
+	return loc
 }
 
 // SetMaxUSDPerDay 改用户配置里的 triage.max_usd_per_day（0 不限）。按文本改，注释和其他设置原样保留。
