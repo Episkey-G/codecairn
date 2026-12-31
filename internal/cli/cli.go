@@ -682,8 +682,8 @@ func dispatch(cmd string, rest []string, root string, env *Env) (int, error) {
 			return 0, err
 		}
 		if v := a.vals["limit"]; v != "" {
-			if _, err := fmt.Sscanf(v, "%d", &ws.Settings.Triage.MaxItems); err != nil {
-				return 0, core.Errorf("--limit 要是整数")
+			if _, err := fmt.Sscanf(v, "%d", &ws.Settings.Triage.MaxItems); err != nil || ws.Settings.Triage.MaxItems < 1 {
+				return 0, core.Errorf("--limit 要是大于 0 的整数")
 			}
 			ws.Settings.Triage.MaxUSDPerRun = 0 // 显式给了条数，就不再按每次花费截断
 		}

@@ -663,6 +663,22 @@ function obsRoute() {
   <div class="card" style="overflow-x:auto"><table class="log"><thead><tr><th>时间</th><th>事件</th><th>目录</th><th>提示的条目</th></tr></thead><tbody>${L.map((r, i) => `<tr data-ri="${i}"><td class="t">${esc(when(r.time))}</td><td><span class="chip">${esc(EV[r.event] || r.event)}</span></td><td class="qq"><code>${esc((r.cwd || "").replace(/^.*\/([^/]+\/[^/]+)$/, "…/$1"))}</code></td><td>${(r.ids || []).map(id => `<span class="sc">${esc(id)}${r.scores && r.scores[id] != null ? `<b>${r.scores[id]}</b>` : ""}</span>`).join("") || `<span style="color:var(--mute)">无</span>`}${r.skipped_seen ? `<div style="color:var(--mute);font-size:12px">本会话提示过 ${r.skipped_seen} 条，跳过</div>` : ""}${r.out_of_scope ? `<div style="color:var(--acc);font-size:12px">范围外被拦下：${Object.keys(r.out_of_scope).map(esc).join("、")}</div>` : ""}</td></tr>${S.ri === i ? `<tr class="ex"><td colspan="4"><div class="why">${Object.entries(r.scores || {}).map(([k, v]) => `<div><code>${esc(k)}</code>：${v} 分${(r.ids || []).includes(k) ? "，已提示" : "，没提示（去重或不在前几名）"}</div>`).join("") || "<div>没有分数记录</div>"}${Object.entries(r.out_of_scope || {}).map(([k, v]) => `<div><code>${esc(k)}</code>：${v} 分，锚定的仓库不含当前目录，没提示</div>`).join("")}<div class="m">会话 ${esc(r.session_id || "")}</div></div></td></tr>` : ""}`).join("") || `<tr><td colspan="4" style="color:var(--mute)">没有记录</td></tr>`}</tbody></table></div></div>`;
 }
 const kt = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n || 0);
+// 每次分诊的花费上限：可以在页面上改，按待处理条数和最近平均花费估算够不够
+function limitHint(usd) {
+  const t = S.data.obs.triage, n = t.pending, x = t.per_item;
+  if (!n) return "现在没有等着分诊的。";
+  if (!x) return `现在约有 ${n} 条等着分诊。最近 7 天没有花费记录，估不出要花多少。`;
+  const all = n * x, by = Math.min(n, usd === 0 ? n : Math.floor(usd / x), t.max_items || n), head = `现在约有 ${n} 条等着分诊，最近 7 天平均每条 $${x.toFixed(3)}，全部处理完约 $${all.toFixed(2)}。`;
+  return head + (by === n ? "这个上限够一次处理完。" : `这个上限一次约处理 ${by} 条，剩下的下次接着做。`);
+}
+function limitCard() {
+  const t = S.data.obs.triage, rw = S.rw, d = S.usd?.ws === S.ws ? S.usd.v : t.max_usd_per_run; // 没保存的输入先留着：后台一更新页面会重画
+  return `<div class="card" style="margin-top:20px"><h3>每次花费上限<span class="lg">${t.mode === "off" ? "自动分诊关着（triage.mode: off）" : "每日巡检分诊候选时，花到这个数就停"}</span></h3><div class="mform">
+    <label for="tUsd">分诊每次最多花（美元）<small>填 0 不限</small></label><div>${rw ? `<form class="mrow" id="tForm"><input id="tUsd" type="number" min="0" max="1000" step="any" required value="${esc(d)}" style="flex:0 1 140px"><button class="btn pri">保存</button></form>` : `<div class="mrow" style="padding-top:6px"><b>${t.max_usd_per_run ? "$" + t.max_usd_per_run : "不限"}</b><small style="color:var(--mute)">在终端里运行 <code>codecairn ui</code> 打开的页面才能改</small></div>`}
+      <p id="tHint" style="margin:0;color:var(--ink2);font-size:13px">${limitHint(+d)}</p>
+      <p style="margin:6px 0 0;color:var(--mute);font-size:12px">过期条目复核和 Agent 记忆核对也用这个数，各算各的。到上限时正在处理的那条会做完，实际可能略超。存在 <code>${esc(t.config)}</code>。</p></div>
+    </div>${t.max_items > 0 ? `<div class="note" style="margin:0 16px 16px">${ic("alert")}<span style="flex:1">配置里还写着 <code>triage.max_items: ${t.max_items}</code>，处理到 ${t.max_items} 条也会停，哪个先到算哪个。</span>${rw ? abtn("去掉条数上限", "", "triage-limit", {max_items: 0}) : ""}</div>` : ""}</div>`;
+}
 function obsDistill() {
   const o = S.data.obs, days = o.daily_cost, mx = Math.max(...days.map(d => d.cost_usd), 0.0001), tot = days.reduce((a, d) => a + d.cost_usd, 0);
   const B = o.monthly_budget, sp = o.month_spent, proj = o.day_of_month ? sp / o.day_of_month * o.days_in_month : sp;
@@ -672,12 +688,18 @@ function obsDistill() {
       <div class="meter"><i class="pj" style="width:${pct(proj)}%"></i><i style="width:${pct(sp)}%;${sp >= B ? "background:var(--bad)" : ""}"></i></div>
       <div class="leg" style="padding:6px 0 0"><div>已花<b>$${sp.toFixed(2)}</b></div><div>上限<b>$${B.toFixed(2)}</b></div><div>按现在的速度月底<b style="${proj > B ? "color:var(--bad)" : ""}">$${proj.toFixed(2)}</b></div></div>
       ${sp >= B ? `<div class="note" style="margin-top:12px">${ic("alert")}<span>${o.on_budget_exceeded === "warn" ? "已超过本月上限，沉淀照常进行" : "已到本月上限，沉淀暂停到下个月"}</span></div>` : proj > B ? `<div class="note" style="margin-top:12px">${ic("alert")}<span>照这个速度，月底前会到上限</span></div>` : ""}</div>`
-    : `<div class="card" style="margin-top:20px"><h3>本月额度<span class="lg">没设上限</span></h3><p class="ro" style="padding:0 16px 14px;margin:0">本月已花 $${sp.toFixed(2)}。要设上限，在 codecairn.yml 里加 <code>distill.monthly_budget_usd: 5</code>（到上限默认暂停沉淀，<code>on_budget_exceeded: warn</code> 改成只提醒）。</p></div>`;
+    : `<div class="card" style="margin-top:20px"><h3>本月额度<span class="lg">没设上限</span></h3><p style="padding:12px 16px 14px;margin:0;color:var(--mute);font-size:13px">本月已花 $${sp.toFixed(2)}。要设上限，在 codecairn.yml 里加 <code>distill.monthly_budget_usd: 5</code>（到上限默认暂停沉淀，<code>on_budget_exceeded: warn</code> 改成只提醒）。</p></div>`;
   const tk = o.has_tokens;
+  const typing = document.activeElement?.id === "tUsd";
   V.innerHTML = `<div class="ov"><div class="hello"><div><h1>14 天沉淀花费 $${tot.toFixed(2)}</h1><p>模型 ${esc(o.model)} · 单次调用上限 $${esc(o.budget_per_call)}${tk ? "" : " · 旧的沉淀记录没有 token 数，升级后的运行才有"}</p></div></div>
+  ${limitCard()}
   ${budget}
   <div class="cols" style="margin-top:20px"><div class="card"><h3>每次运行</h3><div style="overflow-x:auto"><table class="log wide"><thead><tr><th>时间</th><th class="num">来源</th><th class="num">候选</th>${tk ? `<th class="num">输入</th><th class="num">输出</th><th class="num">缓存读</th>` : ""}<th class="num">花费</th></tr></thead><tbody>${o.runs.slice(0, 30).map(r => `<tr><td class="t">${esc(when(r.time))}</td><td class="num">${r.sources}</td><td class="num">${r.items}</td>${tk ? `<td class="num mono">${kt(r.input_tokens)}</td><td class="num mono">${kt(r.output_tokens)}</td><td class="num mono">${kt(r.cache_read_input_tokens)}</td>` : ""}<td class="num mono">$${r.cost_usd.toFixed(4)}</td></tr>`).join("") || `<tr><td colspan="7" style="color:var(--mute)">还没有沉淀记录</td></tr>`}</tbody></table></div></div>
   <div class="card"><h3>每日花费 · USD</h3><div class="costs">${days.map((d, i) => `<div><em>${d.cost_usd ? d.cost_usd.toFixed(2) : ""}</em><span style="height:${d.cost_usd / mx * 70}%"></span><small>${(days.length - 1 - i) % 2 ? "&nbsp;" : d.day.slice(5).replace("-", "/")}</small></div>`).join("")}</div><div class="leg" style="padding-top:14px"><div>平均每条候选<b>${(() => { const it = o.runs.reduce((a, r) => a + r.items, 0), c = o.runs.reduce((a, r) => a + r.cost_usd, 0); return it ? "$" + (c / it).toFixed(4) : "—"; })()}</b></div></div></div></div></div>`;
+  const f = $("tForm"), i = $("tUsd"); if (!f) return;
+  if (typing) i.focus();
+  i.oninput = () => { if (i.value === "" || !i.validity.valid) return; S.usd = {ws: S.ws, v: i.value}; $("tHint").textContent = limitHint(+i.value); };
+  f.onsubmit = ev => { ev.preventDefault(); S.usd = null; act("triage-limit", {max_usd_per_run: +i.value}); };
 }
 // ---------- 模型 ----------
 // 按服务商配置（参考 Cherry Studio、LobeChat）：左边选服务商，右边填地址和密钥、从服务商拉模型列表挑模型。

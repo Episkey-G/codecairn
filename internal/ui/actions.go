@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/Episkey-G/codecairn/internal/core"
@@ -24,6 +25,7 @@ import (
 //   drop     驳回一条核实提议      （删提议文件，条目不动）
 //   stamp    人直接核实            = codecairn stamp <id>
 //   check    重新检查一条的新鲜度  = codecairn check <id>
+//   triage-limit  改每次分诊的花费上限，写进知识库的 codecairn.yml
 //   open     用系统默认程序打开条目或候选卡（编辑交给编辑器 / Obsidian）
 
 // NewToken 生成写操作的令牌。
@@ -63,6 +65,9 @@ type actReq struct {
 	BaseURL string `json:"base_url"`
 	ModelID string `json:"model_id"`
 	New     bool   `json:"new"`
+	// 分诊的上限：没带的不改
+	MaxUSDPerRun *float64 `json:"max_usd_per_run"`
+	MaxItems     *int     `json:"max_items"`
 }
 
 type actFn func(ws *core.Workspace, store *core.Store, q actReq) (string, error)
@@ -143,6 +148,23 @@ func (s *Server) actions() map[string]actFn {
 
 func (s *Server) baseActions() map[string]actFn {
 	return map[string]actFn{
+		// 改每次分诊的花费上限（max_usd_per_run）或条数上限（max_items，0 = 只按花费停），写进知识库的 codecairn.yml
+		"triage-limit": func(ws *core.Workspace, _ *core.Store, q actReq) (string, error) {
+			usd, n := ws.Settings.Triage.MaxUSDPerRun, ws.Settings.Triage.MaxItems
+			if q.MaxUSDPerRun != nil {
+				usd = *q.MaxUSDPerRun
+			}
+			if q.MaxItems != nil {
+				n = *q.MaxItems
+			}
+			if err := ws.SetTriageLimits(usd, n); err != nil {
+				return "", err
+			}
+			if usd == 0 {
+				return "已保存：每次不限花费，下次巡检生效", nil
+			}
+			return "已保存：每次最多花 $" + strconv.FormatFloat(usd, 'f', -1, 64) + "，下次巡检生效", nil
+		},
 		"archive": func(ws *core.Workspace, _ *core.Store, q actReq) (string, error) {
 			if _, err := pendingCard(ws, q.File); err != nil {
 				return "", err

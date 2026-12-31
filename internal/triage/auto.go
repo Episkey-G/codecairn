@@ -463,9 +463,8 @@ func DraftState(ws *core.Workspace, store *core.Store) map[string]string {
 	return out
 }
 
-// promoteDrafts 核实草稿条目里待核实的说法（和候选共用每次运行的条数和花费上限）。
-func (t *Triager) promoteDrafts(sum *Summary, verified *int, out func(string)) {
-	cfg := t.WS.Settings.Triage
+// promoteDrafts 核实草稿条目里待核实的说法（和候选共用每次运行的上限）。
+func (t *Triager) promoteDrafts(sum *Summary, out func(string)) {
 	seen := handled(t.WS)
 	es, _ := t.Store.Entries("", false)
 	for _, e := range es {
@@ -477,11 +476,10 @@ func (t *Triager) promoteDrafts(sum *Summary, verified *int, out func(string)) {
 			if seen[id] {
 				continue
 			}
-			if *verified >= cfg.MaxItems || (cfg.MaxUSDPerRun > 0 && sum.CostUSD >= cfg.MaxUSDPerRun) || t.overBudget(t.Now(), sum.CostUSD) {
+			if t.full(t.Now(), sum.CostUSD) {
 				sum.Skipped++
 				continue
 			}
-			*verified++
 			it := Item{ID: id, Target: e.ID, Claim: line, Confidence: "medium", Sightings: 1, Created: t.Now(), DraftLine: line}
 			a, c := t.verifyEntry(it, e)
 			if a.Action == "archive" {
@@ -490,6 +488,7 @@ func (t *Triager) promoteDrafts(sum *Summary, verified *int, out func(string)) {
 			a = t.settle(a)
 			a.Cost = c
 			sum.CostUSD += c
+			t.count(c)
 			t.record(sum, a)
 			if out != nil {
 				out(fmt.Sprintf("%s（草稿）%s → %s：%s", e.ID, core.Head(line, 40), label[a.Action], core.Head(a.Reason, 120)))

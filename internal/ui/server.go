@@ -295,7 +295,11 @@ func (s *Server) obs(w http.ResponseWriter, r *http.Request) {
 	}
 	stats := report.Stats(routeEvents(ws))
 	sort.Slice(stats, func(i, j int) bool { return stats[i].Hinted > stats[j].Hinted })
+	pending, perItem := triage.Backlog(ws, store, now.AddDate(0, 0, -7))
+	tc := ws.Settings.Triage
 	writeJSON(w, map[string]any{
+		"triage": map[string]any{"max_usd_per_run": tc.MaxUSDPerRun, "max_items": tc.MaxItems, "mode": decide.Mode(tc.Mode, tc.Auto),
+			"pending": pending, "per_item": perItem, "config": core.Display(ws.Path(core.ConfigName))},
 		"hourly": hourly(ws, now, loc), "route": tail(ws.State("route-log.jsonl"), 200),
 		"errors": tail(ws.State("hook-errors.jsonl"), 50), "runs": runs, "daily_cost": days,
 		"has_tokens": tokens, "efficacy": stats, "titles": titles,
