@@ -428,8 +428,6 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 		case "missed":
 			how := "Agent 之后自己翻到了这条"
 			switch r.How {
-			case "code":
-				how = "Agent 之后去读了这条覆盖的代码"
 			case "user":
 				how = "用户追问知识库之后才用上这条"
 			}

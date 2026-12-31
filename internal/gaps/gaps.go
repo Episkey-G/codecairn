@@ -489,9 +489,11 @@ func NewTopics(ws *core.Workspace, minCards int) []*Topic {
 // Case 是一次“知识库没用好”的情况（只看路由日志，不调模型）：
 //
 //	missed  该用没用：提问没命中任何条目，之后 Agent 自己翻到了条目（How=open），
-//	        或者去读了某条知识覆盖的代码（How=code，碰代码时 hook 才提示了它），
 //	        或者用户追问“知识库里没有吗”之后才用上条目（How=user）
 //	wrong   用错条目：提问命中了 Hinted 里的条目，Agent 一条都没打开，却自己打开了 Entry
+//
+// 去读了某条知识覆盖的代码不算：碰到代码时 hook 已经提示了那条，而且多数提问（“开始实现”）本来就和它无关。
+// 客户端自己发的提示（代码审查、猜下一句）也不算。
 type Case struct {
 	Type, SessionID, Q, Entry, How, Time string
 	Hinted                               []string
@@ -547,29 +549,21 @@ func Cases(recs []Rec, since time.Time) []Case {
 	}
 	for i, a := range after {
 		r := recs[i]
-		if r.T.Before(since) || r.SessionID == "" {
+		if r.T.Before(since) || r.SessionID == "" || match.FromApp(r.Q) {
 			continue
 		}
 		base := Case{SessionID: r.SessionID, Q: r.Q, Time: r.T.UTC().Format("2006-01-02T15:04:05Z")}
-		// 后台找原文补进来的条目（这条提问之后第一次调工具时）：原文已经给了 Agent，之后读它的代码、打开它都不算漏了
-		known := func(id string, viaCatalog bool) bool {
-			return hinted[i][id] || opened[i][id] || (viaCatalog && listed[i][id]) || contains(a.Located, id)
+		// 后台找原文补进来的条目（这条提问之后第一次调工具时）：原文已经给了 Agent，之后打开它不算漏了
+		known := func(id string) bool {
+			return hinted[i][id] || opened[i][id] || listed[i][id] || contains(a.Located, id)
 		}
 		if len(r.IDs) == 0 && r.Miss {
 			c := base
 			c.Type = "missed"
 			for _, id := range a.Opened {
-				if !known(id, true) {
+				if !known(id) {
 					c.Entry, c.How = id, "open"
 					break
-				}
-			}
-			if c.Entry == "" {
-				for _, id := range a.Tooled {
-					if !known(id, false) && !contains(a.Opened, id) {
-						c.Entry, c.How = id, "code"
-						break
-					}
 				}
 			}
 			if c.Entry != "" {
@@ -588,7 +582,7 @@ func Cases(recs []Rec, since time.Time) []Case {
 			continue
 		}
 		for _, id := range a.Opened {
-			if !contains(r.IDs, id) && !known(id, true) {
+			if !contains(r.IDs, id) && !known(id) {
 				c := base
 				c.Type, c.Entry, c.How, c.Hinted = "wrong", id, "open", r.IDs
 				out = append(out, c)
