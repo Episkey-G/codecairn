@@ -456,10 +456,10 @@ function lint() {
   top("体检", `${open.length} 项要处理`);
   const g = order.map(k => [k, L.filter(x => x.kind === k)]).filter(x => x[1].length);
   const sw = open.length < all.length ? seg("lf", [["open", `要处理 ${open.length}`], ["all", `全部 ${all.length}`]], S.lf) : "";
-  const rest = [nd && `${nd} 条 AI 已经处理完（写进条目、已修好、搁置或只记录）`, na && `${na} 条 AI 会在每日巡检里接着处理（补触发词、分诊、复核）`, nt && `${nt} 条是可选的整理建议（范围外命中、缺互链、命名、从没用过等）`].filter(Boolean);
+  const rest = [nd && `${nd} 条 AI 已经处理完（写进条目、已修好、搁置或只记录）`, na && `${na} 条 AI 会在每日巡检里接着处理（补触发词、分诊、复核）`, nt && `${nt} 条是可选的整理建议（知识缺口、反复出现、范围外命中、缺互链、命名等）`].filter(Boolean);
   const note = rest.length ? `另外 ${rest.join("，")}${S.lf === "all" ? "，现在一起列出，标着状态。" : "，默认不列出，右边切到“全部”能看到。"}` : "";
   const ch = x => x.state ? `<span class="chip ${LS[x.state][0]}" style="margin-right:6px">${LS[x.state][1]}</span>` : "";
-  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${open.length ? `${open.length} 个地方要你看一眼` : "没有要你处理的"}</h1><p>最近 30 天知识库没用好、AI 处理不了的地方，以及不调模型的检查里要人判断的：过期、冲突、知识缺口、反复出现的问题。${note}</p></div>${sw}</div>
+  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${open.length ? `${open.length} 个地方要你看一眼` : "没有要你处理的"}</h1><p>最近 30 天知识库没用好、AI 处理不了的地方，以及不调模型的检查里要人判断的：过期、冲突、结构错误。${note}</p></div>${sw}</div>
   ${g.map(([k, xs]) => `<div class="card" style="margin-top:18px"><h3><span><span class="chip ${LK[k][0]}">${LK[k][1]}</span></span><span class="cnt">${xs.length}</span></h3>${xs.map(x => `<div class="lint${x.state === "done" ? " done" : ""}" ${S.data.es.find(e => e.id === x.id) ? `data-goto="${esc(x.id)}"` : ""}><div style="flex:1"><b>${ch(x)}${esc(findingName(x))}</b><div class="m">${esc(x.detail)}</div></div>${x.decision ? (S.rw ? `${abtn("同意", "check", "decide-agree", {id: x.decision})}${abtn("不同意", "", "decide-disagree", {id: x.decision})}` : `<code class="ro">codecairn decisions agree ${esc(x.decision)}</code>`) : `<code class="ro">${esc(x.id)}</code>`}</div>`).join("")}</div>`).join("")}</div>`;
 }
 
