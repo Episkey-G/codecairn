@@ -1,6 +1,6 @@
 // Package feedback 记录并修正“知识库没用好”的情况，修正全部自动、可撤回：
 //
-//	missed      该用没用：提问没命中，Agent 之后自己翻到了条目，或去读了某条知识覆盖的代码
+//	missed      该用没用：提问没命中，Agent 之后自己翻到了条目
 //	wrong       用错条目：提问命中的条目一条都没打开，Agent 自己打开了另一条
 //	irrelevant  打开了用不上：模型看会话判断，条目和这次的任务无关
 //	incorrect   条目说错：会话里的代码、命令输出或用户纠正和条目矛盾
@@ -423,7 +423,7 @@ func Status(ws *core.Workspace, r Record, route *index.Route, triage map[string]
 		if gaps.Holdout(r.Q) {
 			return "这句留作评测题，不拿来补触发词", "logged"
 		}
-		return "等补触发词：至少 2 个会话这样问过，且 evals.md 回放不回退时自动补", "pending"
+		return "只记录：多个会话用同一个说法问过，才会自动补触发词", "logged"
 	case "incorrect", "incomplete":
 		if r.Card == "" {
 			return "没有能写进条目的说法", "logged"
