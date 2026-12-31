@@ -47,7 +47,8 @@ const usageEN = `codecairn: verified, code-anchored engineering knowledge for AI
   sync [status|on|off|now]           opt in to pushing commits after successful checks (off by default), show status or push now
   schedule install [--time HH:MM] [--distill] [--scheduler launchd|systemd|cron]
                                      daily run (claim unclaimed repos, check --all --notify, lint), 09:00 by default;
-                                     --distill also extracts candidates (calls a model)
+                                     --distill also extracts candidates (calls a model) and works through
+                                     queued candidates and changed entries every hour, up to triage.max_usd_per_day (user config)
   schedule status | uninstall | run [--distill] | digest
                                      timer and each knowledge base's last run; remove it; run once now (what the timer
                                      calls); send this week's digest now

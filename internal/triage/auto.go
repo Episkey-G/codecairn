@@ -247,11 +247,14 @@ func (t *Triager) create(it Item, why string) (Action, float64) {
 		e.Anchors = []core.Anchor{{Repo: repo}}
 	}
 	// 核实时不写：新条目还不存在，verifyEntry 里的 apply 只要给出结论
-	dry := t.DryRun
+	dry, before := t.DryRun, t.failed
 	t.DryRun = true
 	a, c := t.verifyEntry(it, e)
 	t.DryRun = dry
 	cost += c
+	if t.failed > before {
+		return a, cost // 模型调用失败：不建草稿，下次再处理（见 one）
+	}
 	switch a.Action {
 	case "archive":
 		return a, cost
@@ -437,7 +440,7 @@ func dropPending(text, line string) (string, bool) {
 }
 
 // DraftState 是草稿处理到哪了：done = 待核实的说法都核实过、没找到依据，留作待核实；
-// auto = 还有没核实过的，每日巡检会接着核实；空 = 自动分诊不会处理它，要人看。
+// auto = 还有没核实过的，排队等分诊核实；空 = 自动分诊不会处理它，要人看。
 func DraftState(ws *core.Workspace, store *core.Store) map[string]string {
 	es, _ := store.Entries("", false)
 	seen := handled(ws)
@@ -476,16 +479,26 @@ func (t *Triager) promoteDrafts(sum *Summary, out func(string)) {
 			if seen[id] {
 				continue
 			}
-			if t.full(t.Now(), sum.CostUSD) {
+			if t.full(sum.CostUSD) {
 				sum.Skipped++
 				continue
 			}
 			it := Item{ID: id, Target: e.ID, Claim: line, Confidence: "medium", Sightings: 1, Created: t.Now(), DraftLine: line}
+			if t.dirtyEntry(e.ID) {
+				t.record(sum, Action{Item: it, Action: "defer", Reason: dirtyReason})
+				continue
+			}
+			before := t.failed
 			a, c := t.verifyEntry(it, e)
 			if a.Action == "archive" {
 				a.Action, a.Reason = "hold", "草稿里这条和代码不符，留在待核实："+a.Reason
 			}
-			a = t.settle(a)
+			if t.failed > before && a.Action == "human" {
+				a = t.retryLater(it)
+			} else {
+				t.streak = 0
+				a = t.settle(a)
+			}
 			a.Cost = c
 			sum.CostUSD += c
 			t.count(c)

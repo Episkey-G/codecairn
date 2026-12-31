@@ -88,6 +88,7 @@ type Config struct {
 	Scheduler   string `json:"scheduler"`
 	At          string `json:"at"`
 	Distill     bool   `json:"distill"`
+	Hourly      bool   `json:"hourly,omitempty"` // 每小时触发一次：到点做完整巡检，其余时间只处理排队的
 	Command     string `json:"command"`
 	Root        string `json:"root,omitempty"`
 	Digest      string `json:"digest,omitempty"`
@@ -190,12 +191,17 @@ func (s *Sys) Install(o Options) (*Config, error) {
 		o.Digest = "off"
 	}
 	argv := Argv(o)
-	cfg := &Config{Digest: o.Digest, Scheduler: o.Scheduler, At: fmt.Sprintf("%02d:%02d", hh, mm), Distill: o.Distill, Command: o.Command,
+	// 会调模型时每小时触发一次，排队的不用等到第二天；周摘要和它同一分钟时，由每小时那次发
+	hourly := o.Distill
+	if hourly && dm == mm {
+		digestOn = false
+	}
+	cfg := &Config{Hourly: hourly, Digest: o.Digest, Scheduler: o.Scheduler, At: fmt.Sprintf("%02d:%02d", hh, mm), Distill: o.Distill, Command: o.Command,
 		Root: o.Root, InstalledAt: time.Now().Format(time.RFC3339)}
 	switch o.Scheduler {
 	case Launchd:
 		cfg.File = s.plistPath()
-		if err := writeFile(cfg.File, s.plist(argv, hh, mm, digestOn, wd, dh, dm)); err != nil {
+		if err := writeFile(cfg.File, s.plist(argv, hh, mm, hourly, digestOn, wd, dh, dm)); err != nil {
 			return nil, err
 		}
 		target := fmt.Sprintf("gui/%d", s.UID)
@@ -208,7 +214,7 @@ func (s *Sys) Install(o Options) (*Config, error) {
 		if err := writeFile(filepath.Join(s.unitDir(), Unit+".service"), s.service(argv)); err != nil {
 			return nil, err
 		}
-		if err := writeFile(cfg.File, timer(hh, mm, digestOn, wd, dh, dm)); err != nil {
+		if err := writeFile(cfg.File, timer(hh, mm, hourly, digestOn, wd, dh, dm)); err != nil {
 			return nil, err
 		}
 		if out, err := s.Run("", "systemctl", "--user", "daemon-reload"); err != nil {
@@ -227,7 +233,11 @@ func (s *Sys) Install(o Options) (*Config, error) {
 		for _, kv := range s.env() {
 			env = append(env, kv[0]+"="+shq(kv[1]))
 		}
-		line := fmt.Sprintf("%d %d * * * %s %s >> %s 2>&1", mm, hh, strings.Join(env, " "), shJoin(argv), shq(s.LogPath()))
+		hour := strconv.Itoa(hh)
+		if hourly {
+			hour = "*"
+		}
+		line := fmt.Sprintf("%d %s * * * %s %s >> %s 2>&1", mm, hour, strings.Join(env, " "), shJoin(argv), shq(s.LogPath()))
 		// @reboot：设定时间电脑关着，开机后补跑（--catch-up 判断今天跑过没有）
 		boot := fmt.Sprintf("@reboot %s %s >> %s 2>&1", strings.Join(env, " "), shJoin(argv), shq(s.LogPath()))
 		if digestOn { // 周摘要：同一条命令在那个时间再跑一次，--catch-up 会只发摘要
@@ -363,7 +373,7 @@ func stripRegion(text string) string {
 	return out
 }
 
-func (s *Sys) plist(argv []string, hh, mm int, digest bool, wd time.Weekday, dh, dm int) string {
+func (s *Sys) plist(argv []string, hh, mm int, hourly, digest bool, wd time.Weekday, dh, dm int) string {
 	dict := func(ind string, kv ...[2]int) string { // kv：键（0 Weekday，1 Hour，2 Minute）和值
 		names := []string{"Weekday", "Hour", "Minute"}
 		b := ind + "<dict>\n"
@@ -372,9 +382,13 @@ func (s *Sys) plist(argv []string, hh, mm int, digest bool, wd time.Weekday, dh,
 		}
 		return b + ind + "</dict>\n"
 	}
-	cal := dict("\t", [2]int{1, hh}, [2]int{2, mm})
+	at := [][2]int{{1, hh}, {2, mm}}
+	if hourly { // 不写 Hour：每小时的这一分钟
+		at = at[1:]
+	}
+	cal := dict("\t", at...)
 	if digest { // 周摘要的时间点：launchd 的日历可以是一组
-		cal = "\t<array>\n" + dict("\t\t", [2]int{1, hh}, [2]int{2, mm}) + dict("\t\t", [2]int{0, int(wd)}, [2]int{1, dh}, [2]int{2, dm}) + "\t</array>\n"
+		cal = "\t<array>\n" + dict("\t\t", at...) + dict("\t\t", [2]int{0, int(wd)}, [2]int{1, dh}, [2]int{2, dm}) + "\t</array>\n"
 	}
 	var args strings.Builder
 	// 登录时加载的任务，launchd 会按当时的程序签名记下启动约束；codecairn 是 ad-hoc 签名，升级后对不上，
@@ -433,7 +447,11 @@ StandardError=append:` + s.LogPath() + `
 
 // timer 用 Persistent=true：电脑在设定时间关着或睡着，开机后补跑一次。launchd 的日历任务只补睡眠错过的，
 // 关机错过的靠 RunAtLoad（登录时）；cron 靠 @reboot。后两种都带 --catch-up，今天跑过就不再跑。
-func timer(hh, mm int, digest bool, wd time.Weekday, dh, dm int) string {
+func timer(hh, mm int, hourly, digest bool, wd time.Weekday, dh, dm int) string {
+	hour := fmt.Sprintf("%02d", hh)
+	if hourly {
+		hour = "*"
+	}
 	extra := ""
 	if digest {
 		extra = fmt.Sprintf("OnCalendar=%s *-*-* %02d:%02d:00\n", wd.String()[:3], dh, dm)
@@ -443,12 +461,12 @@ func timer(hh, mm int, digest bool, wd time.Weekday, dh, dm int) string {
 Description=codecairn 每日巡检
 
 [Timer]
-OnCalendar=*-*-* %02d:%02d:00
+OnCalendar=*-*-* %s:%02d:00
 %sPersistent=true
 
 [Install]
 WantedBy=timers.target
-`, hh, mm, extra)
+`, hour, mm, extra)
 }
 
 func writeFile(path, text string) error {

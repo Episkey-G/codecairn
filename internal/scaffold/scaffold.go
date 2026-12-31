@@ -42,7 +42,7 @@ const configTmpl = `# codecairn 知识库配置。只写要改的项，其余用
 #   dormant_days: 90             # 过期又这么多天没被用到的条目休眠：不提醒、不花 token 复核，一被用到就醒；0 不休眠
 # reverify:
 #   auto: true                   # 定时任务开了 --distill 时，过期条目自动对照代码复核（还对就刷新，不对就改正，可撤回）
-#   max_items: 10                # 每次最多复核几条，常用的先；模型和花费上限沿用 triage 的配置
+#   max_items: 10                # 每次最多复核几条，常用的先；模型沿用 triage 的配置，花费上限见用户配置的 triage.max_usd_per_day
 #   second_model: sonnet         # 第一遍判断不了的换这个模型再看一遍，可一次改多处，一条约 0.5–0.9 美元；写 "" 就直接留给人
 # log_file: log.md               # 知识库日志（进 git，只追加）：新建条目、核实结论各记一行；写 - 关闭
 # distill:

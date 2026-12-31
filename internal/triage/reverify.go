@@ -9,7 +9,6 @@ import (
 
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/decide"
-	"github.com/Episkey-G/codecairn/internal/distill"
 	"github.com/Episkey-G/codecairn/internal/fresh"
 	"github.com/Episkey-G/codecairn/internal/gitx"
 	"github.com/Episkey-G/codecairn/internal/ledger"
@@ -174,11 +173,20 @@ func (t *Triager) Reverify(ids []string, out func(string)) (ReverifySummary, err
 		return a.id < b.id
 	})
 	max := t.WS.Settings.Reverify.MaxItems
-	// 花费上限：每次运行的（triage.max_usd_per_run）和每月的。本月已花的先读出来，之后只加这次运行的，不重复计
-	month := distill.MonthSpent(t.WS, now)
+	// 花费上限：每天的（triage.max_usd_per_day，和分诊合计）和每月的；点名要复核的不看每天的
+	t.base, t.streak = t.spentBefore(now), 0
 	over := func(spent float64) bool {
-		run := t.WS.Settings.Triage.MaxUSDPerRun
-		return (run > 0 && spent >= run) || t.overMonth(month+spent)
+		return t.streak >= maxFailed || (len(ids) == 0 && t.overDay(spent)) || t.overMonth(t.base.month+spent)
+	}
+	// failed 在模型调用失败时把结论改成下次再看：记成“交给人”的话，代码再变之前都不会再复核
+	failed := func(r *ReverifyRecord, before int) bool {
+		if t.failed == before || r.Action != "human" {
+			t.streak = 0
+			return false
+		}
+		t.streak++
+		r.Action, r.Reason = "defer", failedReason
+		return true
 	}
 	done := 0
 	var observed map[string]bool
@@ -223,13 +231,22 @@ func (t *Triager) Reverify(ids []string, out func(string)) (ReverifySummary, err
 		if observed[c.id+"@"+key] {
 			continue // 观察档：这条在这个核实点上已经判断过
 		}
+		if t.dirtyEntry(e.ID) {
+			finish(ReverifyRecord{Time: ledger.UTC(), ID: e.ID, Status: c.status, Key: key, Action: "defer", Reason: dirtyReason})
+			continue
+		}
 		if (max > 0 && done >= max) || over(sum.CostUSD) {
 			sum.Skipped++
 			continue
 		}
 		done++
+		before := t.failed
 		r, in := t.reverifyFirst(e, c.status, key)
 		sum.CostUSD += r.CostUSD
+		if failed(&r, before) {
+			finish(r)
+			continue
+		}
 		if r.Action == "human" && t.Ask2 != nil && len(in.repos) > 0 {
 			second = append(second, pending{e, r, in})
 			continue
@@ -238,13 +255,17 @@ func (t *Triager) Reverify(ids []string, out func(string)) (ReverifySummary, err
 	}
 	for _, p := range second {
 		if over(sum.CostUSD) {
-			p.rec.Action, p.rec.Reason = "defer", "到了花费上限，第二遍下次再看："+p.rec.Reason
+			p.rec.Action, p.rec.Reason = "defer", "到了上限，第二遍下次再看："+p.rec.Reason
 			finish(p.rec)
 			continue
 		}
-		before := p.rec.CostUSD
+		cost, before := p.rec.CostUSD, t.failed
 		r := t.reverifySecond(p.rec, p.in)
-		sum.CostUSD += r.CostUSD - before
+		sum.CostUSD += r.CostUSD - cost
+		if failed(&r, before) {
+			finish(r)
+			continue
+		}
 		finish(t.settleReverify(p.e, r, p.in))
 	}
 	return sum, nil
@@ -548,7 +569,7 @@ func stampKey(ws *core.Workspace, e *core.Entry) string {
 	return strings.Join(parts, ",")
 }
 
-// AutoReverify 是巡检会自动复核的过期条目：没休眠，而且不是“上次判断不了、代码之后没再变”。
+// AutoReverify 是排队等自动复核的过期条目：没休眠，而且不是“上次判断不了、代码之后没再变”。
 // 页面用它区分 AI 接着处理的和要人看的。
 func AutoReverify(ws *core.Workspace, store *core.Store) map[string]bool {
 	out := map[string]bool{}
@@ -624,7 +645,7 @@ func FormatReverify(s ReverifySummary, dryRun bool) string {
 	}
 	line := fmt.Sprintf("%s：%s，花费 $%.4f", head, strings.Join(parts, "、"), s.CostUSD)
 	if s.Skipped > 0 {
-		line += fmt.Sprintf("；%d 条到了本次上限，下次再做", s.Skipped)
+		line += fmt.Sprintf("；%d 条没轮到（到了上限，或者模型连续调用失败），下次再做", s.Skipped)
 	}
 	if len(s.Same) > 0 {
 		line += fmt.Sprintf("；%d 条上次判断不了、代码没再变，没重复问", len(s.Same))

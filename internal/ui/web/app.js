@@ -448,18 +448,18 @@ function candDetail(c) {
 
 // ---------- 体检 ----------
 const LK = {observe:["c-acc","等你判断"], "fb-incorrect":["c-bad","条目说错"], "fb-incomplete":["c-warn","条目不全"], "fb-wrong":["c-warn","用错条目"], "fb-missed":["c-warn","该用没用"], "fb-irrelevant":["","打开了用不上"], stale:["c-bad","需复核"], conflict:["c-bad","冲突"], contradiction:["c-bad","条目矛盾"], "structure-error":["c-bad","结构错误"], gap:["c-warn","知识缺口"], recur:["c-warn","反复出现"], topic:["c-acc","新主题"], missed:["c-warn","路由漏了"], blocked:["c-acc","范围外命中"], overlap:["","可能重复或冲突"], unlinked:["","缺互链"], draft:["c-warn","草稿"], "no-triggers":["","缺触发词"], naming:["","命名"], structure:["","结构提醒"], unused:["","没用过"]};
-const LS = {done:["c-ok","AI 已处理"], auto:["c-acc","AI 处理中"], tip:["","可选建议"]};
+const LS = {done:["c-ok","AI 已处理"], auto:["c-acc","排队中"], wait:["","等再次出现"], tip:["","可选建议"]};
 function lint() {
   const all = S.data.lint, open = all.filter(x => !x.state), order = Object.keys(LK);
-  const n = st => all.filter(x => x.state === st).length, nd = n("done"), na = n("auto"), nt = n("tip");
+  const n = st => all.filter(x => x.state === st).length, nd = n("done"), na = n("auto"), nw = n("wait"), nt = n("tip");
   const L = S.lf === "all" ? all : open;
   top("体检", `${open.length} 项要处理`);
   const g = order.map(k => [k, L.filter(x => x.kind === k)]).filter(x => x[1].length);
   const sw = open.length < all.length ? seg("lf", [["open", `要处理 ${open.length}`], ["all", `全部 ${all.length}`]], S.lf) : "";
-  const rest = [nd && `${nd} 条 AI 已经处理完（写进条目、已修好、搁置或只记录）`, na && `${na} 条 AI 会在每日巡检里接着处理（补触发词、分诊、复核）`, nt && `${nt} 条是可选的整理建议（知识缺口、反复出现、范围外命中、缺互链、命名等）`].filter(Boolean);
+  const rest = [nd && `${nd} 条 AI 已经处理完（写进条目、已修好、搁置或只记录）`, na && `${na} 条在排队等 AI 处理`, nw && `${nw} 条只是记下来，再有会话同样问才自动补触发词`, nt && `${nt} 条是可选的整理建议（反复出现、范围外命中、缺互链、命名等）`].filter(Boolean);
   const note = rest.length ? `另外 ${rest.join("，")}${S.lf === "all" ? "，现在一起列出，标着状态。" : "，默认不列出，右边切到“全部”能看到。"}` : "";
   const ch = x => x.state ? `<span class="chip ${LS[x.state][0]}" style="margin-right:6px">${LS[x.state][1]}</span>` : "";
-  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${open.length ? `${open.length} 个地方要你看一眼` : "没有要你处理的"}</h1><p>最近 30 天知识库没用好、AI 处理不了的地方，以及不调模型的检查里要人判断的：过期、冲突、结构错误。${note}</p></div>${sw}</div>
+  V.innerHTML = `<div class="ov"><div class="hello"><div><h1>${open.length ? `${open.length} 个地方要你看一眼` : "没有要你处理的"}</h1><p>最近 30 天知识库没用好、AI 处理不了的地方，以及不调模型的检查里要人判断的：过期、冲突、结构错误。${note}</p><p>${esc(queueText(S.data.obs.triage.max_usd_per_day))}</p></div>${sw}</div>
   ${g.map(([k, xs]) => `<div class="card" style="margin-top:18px"><h3><span><span class="chip ${LK[k][0]}">${LK[k][1]}</span></span><span class="cnt">${xs.length}</span></h3>${xs.map(x => `<div class="lint${x.state === "done" ? " done" : ""}" ${S.data.es.find(e => e.id === x.id) ? `data-goto="${esc(x.id)}"` : ""}><div style="flex:1"><b>${ch(x)}${esc(findingName(x))}</b><div class="m">${esc(x.detail)}</div></div>${x.decision ? (S.rw ? `${abtn("同意", "check", "decide-agree", {id: x.decision})}${abtn("不同意", "", "decide-disagree", {id: x.decision})}` : `<code class="ro">codecairn decisions agree ${esc(x.decision)}</code>`) : `<code class="ro">${esc(x.id)}</code>`}</div>`).join("")}</div>`).join("")}</div>`;
 }
 
@@ -480,7 +480,7 @@ function useData() {
 }
 const pc = (a, b) => b ? Math.round(a / b * 100) : 0;
 const FB = {missed:["c-warn","该用没用"], wrong:["c-warn","用错条目"], incorrect:["c-bad","条目说错"], incomplete:["c-warn","条目不全"], irrelevant:["","打开了用不上"]};
-const FST = {fixed:["c-ok","已处理"], pending:["c-acc","处理中"], logged:["","只记录"]};
+const FST = {fixed:["c-ok","已处理"], pending:["c-acc","排队中"], logged:["","只记录"]};
 const elink = (id, label) => `<a class="ul" data-goto="${esc(id)}">${esc(label || id)}</a>`;
 const hlink = id => `<a class="ul h" data-hist="${esc(id)}" title="看这条的修改记录">${ic("git")}修改记录</a>`;
 // 按天堆叠的柱状图：series = [[字段, 颜色, 名字], …]，line 是叠在上面的折线字段
@@ -663,21 +663,31 @@ function obsRoute() {
   <div class="card" style="overflow-x:auto"><table class="log"><thead><tr><th>时间</th><th>事件</th><th>目录</th><th>提示的条目</th></tr></thead><tbody>${L.map((r, i) => `<tr data-ri="${i}"><td class="t">${esc(when(r.time))}</td><td><span class="chip">${esc(EV[r.event] || r.event)}</span></td><td class="qq"><code>${esc((r.cwd || "").replace(/^.*\/([^/]+\/[^/]+)$/, "…/$1"))}</code></td><td>${(r.ids || []).map(id => `<span class="sc">${esc(id)}${r.scores && r.scores[id] != null ? `<b>${r.scores[id]}</b>` : ""}</span>`).join("") || `<span style="color:var(--mute)">无</span>`}${r.skipped_seen ? `<div style="color:var(--mute);font-size:12px">本会话提示过 ${r.skipped_seen} 条，跳过</div>` : ""}${r.out_of_scope ? `<div style="color:var(--acc);font-size:12px">范围外被拦下：${Object.keys(r.out_of_scope).map(esc).join("、")}</div>` : ""}</td></tr>${S.ri === i ? `<tr class="ex"><td colspan="4"><div class="why">${Object.entries(r.scores || {}).map(([k, v]) => `<div><code>${esc(k)}</code>：${v} 分${(r.ids || []).includes(k) ? "，已提示" : "，没提示（去重或不在前几名）"}</div>`).join("") || "<div>没有分数记录</div>"}${Object.entries(r.out_of_scope || {}).map(([k, v]) => `<div><code>${esc(k)}</code>：${v} 分，锚定的仓库不含当前目录，没提示</div>`).join("")}<div class="m">会话 ${esc(r.session_id || "")}</div></div></td></tr>` : ""}`).join("") || `<tr><td colspan="4" style="color:var(--mute)">没有记录</td></tr>`}</tbody></table></div></div>`;
 }
 const kt = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n || 0);
-// 每次分诊的花费上限：可以在页面上改，按待处理条数和最近平均花费估算够不够
-function limitHint(usd) {
-  const t = S.data.obs.triage, n = t.pending, x = t.per_item;
-  if (!n) return "现在没有等着分诊的。";
-  if (!x) return `现在约有 ${n} 条等着分诊。最近 7 天没有花费记录，估不出要花多少。`;
-  const all = n * x, by = Math.min(n, usd === 0 ? n : Math.floor(usd / x), t.max_items || n), head = `现在约有 ${n} 条等着分诊，最近 7 天平均每条 $${x.toFixed(3)}，全部处理完约 $${all.toFixed(2)}。`;
-  return head + (by === n ? "这个上限够一次处理完。" : `这个上限一次约处理 ${by} 条，剩下的下次接着做。`);
+// 排队等 AI 处理的有多少、什么时候处理、按每天 usd 的上限几天能清完（usd 为 0 是不限）
+function queueText(usd) {
+  const t = S.data.obs.triage, n = t.pending, m = t.stale, tm = t.timer;
+  if (!n && !m) return "现在没有排队的候选和过期条目。";
+  const head = `现在排队的有 ${[n && `${n} 条候选`, m && `${m} 条过期条目`].filter(Boolean).join("、")}。`;
+  if (!tm) return head + "没有装会调模型的定时任务，不会自动处理：运行 codecairn schedule install --distill。";
+  const when = usd > 0 && t.today >= usd ? `今天已经花了 $${t.today.toFixed(2)}，到了每天 $${usd} 的上限，明天接着处理` : tm.hourly ? `每小时处理一批，下一批在 ${nextRun(tm.at)}` : `每天 ${tm.at} 处理一次（重新运行 codecairn schedule install --time ${tm.at} --distill 改成每小时一次）`;
+  if ((n && !t.per_item) || (m && !t.per_stale)) return `${head}${when}。最近 7 天的花费记录不够，估不出几天能处理完。`;
+  const all = n * t.per_item + m * t.per_stale, days = usd > 0 ? Math.ceil(all / usd) : 1;
+  return `${head}${when}。按最近 7 天的平均花费，处理完现在这些约 $${all.toFixed(2)}，${days > 1 ? `每天最多 $${usd} 至少要 ${days} 天` : "一天内能处理完"}；每天新增的另算。`;
+}
+// 每小时一次的定时任务下一次触发的时间：at 的分钟数
+function nextRun(at) {
+  const d = new Date(), now = +d;
+  d.setMinutes(+at.split(":")[1], 0, 0);
+  if (+d <= now) d.setHours(d.getHours() + 1);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 function limitCard() {
-  const t = S.data.obs.triage, rw = S.rw, d = S.usd?.ws === S.ws ? S.usd.v : t.max_usd_per_run; // 没保存的输入先留着：后台一更新页面会重画
-  return `<div class="card" style="margin-top:20px"><h3>每次花费上限<span class="lg">${t.mode === "off" ? "自动分诊关着（triage.mode: off）" : "每日巡检分诊候选时，花到这个数就停"}</span></h3><div class="mform">
-    <label for="tUsd">分诊每次最多花（美元）<small>填 0 不限</small></label><div>${rw ? `<form class="mrow" id="tForm"><input id="tUsd" type="number" min="0" max="1000" step="any" required value="${esc(d)}" style="flex:0 1 140px"><button class="btn pri">保存</button></form>` : `<div class="mrow" style="padding-top:6px"><b>${t.max_usd_per_run ? "$" + t.max_usd_per_run : "不限"}</b><small style="color:var(--mute)">在终端里运行 <code>codecairn ui</code> 打开的页面才能改</small></div>`}
-      <p id="tHint" style="margin:0;color:var(--ink2);font-size:13px">${limitHint(+d)}</p>
-      <p style="margin:6px 0 0;color:var(--mute);font-size:12px">过期条目复核和 Agent 记忆核对也用这个数，各算各的。到上限时正在处理的那条会做完，实际可能略超。存在 <code>${esc(t.config)}</code>。</p></div>
-    </div>${t.max_items > 0 ? `<div class="note" style="margin:0 16px 16px">${ic("alert")}<span style="flex:1">配置里还写着 <code>triage.max_items: ${t.max_items}</code>，处理到 ${t.max_items} 条也会停，哪个先到算哪个。</span>${rw ? abtn("去掉条数上限", "", "triage-limit", {max_items: 0}) : ""}</div>` : ""}</div>`;
+  const t = S.data.obs.triage, rw = S.rw, d = S.usd?.ws === S.ws ? S.usd.v : t.max_usd_per_day; // 没保存的输入先留着：后台一更新页面会重画
+  return `<div class="card" style="margin-top:20px"><h3>每天花费上限<span class="lg">${t.mode === "off" ? "自动分诊关着（triage.mode: off）" : `分诊和过期条目复核、所有知识库合计，今天已花 $${t.today.toFixed(2)}`}</span></h3><div class="mform">
+    <label for="tUsd">每天最多花（美元）<small>填 0 不限</small></label><div>${rw ? `<form class="mrow" id="tForm"><input id="tUsd" type="number" min="0" max="1000" step="any" required value="${esc(d)}" style="flex:0 1 140px"><button class="btn pri">保存</button></form>` : `<div class="mrow" style="padding-top:6px"><b>${t.max_usd_per_day ? "$" + t.max_usd_per_day : "不限"}</b><small style="color:var(--mute)">在终端里运行 <code>codecairn ui</code> 打开的页面才能改</small></div>`}
+      <p id="tHint" style="margin:0;color:var(--ink2);font-size:13px">${queueText(+d)}</p>
+      <p style="margin:6px 0 0;color:var(--mute);font-size:12px">到上限时正在处理的那条会做完，所以可能超一点；复核一条最多约 $1。两样都在排队时，分诊最多用一半。Agent 记忆核对也用这个数，单独算。沉淀等其他步骤不算在内。存在 <code>${esc(t.config)}</code>。</p></div>
+    </div>${t.max_items > 0 ? `<div class="note" style="margin:0 16px 16px">${ic("alert")}<span style="flex:1">配置里还写着 <code>triage.max_items: ${t.max_items}</code>，每次处理到 ${t.max_items} 条也会停，哪个先到算哪个。</span>${rw ? abtn("去掉条数上限", "", "triage-limit", {max_items: 0}) : ""}</div>` : ""}</div>`;
 }
 function obsDistill() {
   const o = S.data.obs, days = o.daily_cost, mx = Math.max(...days.map(d => d.cost_usd), 0.0001), tot = days.reduce((a, d) => a + d.cost_usd, 0);
@@ -698,8 +708,8 @@ function obsDistill() {
   <div class="card"><h3>每日花费 · USD</h3><div class="costs">${days.map((d, i) => `<div><em>${d.cost_usd ? d.cost_usd.toFixed(2) : ""}</em><span style="height:${d.cost_usd / mx * 70}%"></span><small>${(days.length - 1 - i) % 2 ? "&nbsp;" : d.day.slice(5).replace("-", "/")}</small></div>`).join("")}</div><div class="leg" style="padding-top:14px"><div>平均每条候选<b>${(() => { const it = o.runs.reduce((a, r) => a + r.items, 0), c = o.runs.reduce((a, r) => a + r.cost_usd, 0); return it ? "$" + (c / it).toFixed(4) : "—"; })()}</b></div></div></div></div></div>`;
   const f = $("tForm"), i = $("tUsd"); if (!f) return;
   if (typing) i.focus();
-  i.oninput = () => { if (i.value === "" || !i.validity.valid) return; S.usd = {ws: S.ws, v: i.value}; $("tHint").textContent = limitHint(+i.value); };
-  f.onsubmit = ev => { ev.preventDefault(); S.usd = null; act("triage-limit", {max_usd_per_run: +i.value}); };
+  i.oninput = () => { if (i.value === "" || !i.validity.valid) return; S.usd = {ws: S.ws, v: i.value}; $("tHint").textContent = queueText(+i.value); };
+  f.onsubmit = ev => { ev.preventDefault(); S.usd = null; act("triage-limit", {max_usd_per_day: +i.value}); };
 }
 // ---------- 模型 ----------
 // 按服务商配置（参考 Cherry Studio、LobeChat）：左边选服务商，右边填地址和密钥、从服务商拉模型列表挑模型。

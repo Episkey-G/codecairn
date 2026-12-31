@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -202,20 +203,42 @@ type Triager struct {
 	tmp      string              // 远端主分支快照的临时目录
 	snaps    map[string]string   // 仓库名 → 快照目录
 	mentions map[string][]string // 记忆文件 → 提到过它的会话记录
-	verified int                 // 这次运行核实了几条，其中几条没有花费
-	free     int
+	// MaxUSDPerDay 是这台机器今天分诊和复核合计的花费上限，0 不限（见 core.MaxUSDPerDay）
+	MaxUSDPerDay float64
+	verified     int // 这次运行核实了几条，其中几条没有花费
+	free         int
+	failed       int        // 模型调用失败的次数（没有结果也没有花费）
+	streak       int        // 连续几条因为调用失败没处理成
+	base         spentSoFar // 这次运行开始前已经花掉的
+	share        bool       // 还有过期条目等复核：分诊只用当天上限的一半，另一半留给复核
 }
+
+// spentSoFar 是这次运行开始前，今天分诊、今天分诊加复核、本月已经花掉的钱。
+type spentSoFar struct{ triage, day, month float64 }
 
 // New 构造 Triager；ask 为 nil 时用 claude -p。
 func New(ws *core.Workspace, store *core.Store, ask Asker) *Triager {
-	t := &Triager{WS: ws, Store: store, Ask: ask, Now: time.Now, snaps: map[string]string{}, mentions: map[string][]string{}}
-	if t.Ask == nil {
-		t.Ask = t.askClaude(ws.Settings.Triage.Model, ws.Settings.Triage.BudgetPerCall)
+	t := &Triager{WS: ws, Store: store, Now: time.Now, MaxUSDPerDay: core.MaxUSDPerDay(), snaps: map[string]string{}, mentions: map[string][]string{}}
+	if ask == nil {
+		ask = t.askClaude(ws.Settings.Triage.Model, ws.Settings.Triage.BudgetPerCall)
 		if m := ws.Settings.Reverify.SecondModel; m != "" {
-			t.Ask2 = t.askClaude(m, secondBudget)
+			t.Ask2 = t.countFailed(t.askClaude(m, secondBudget))
 		}
 	}
+	t.Ask = t.countFailed(ask)
 	return t
+}
+
+// countFailed 数调用失败：断网、没登录、订阅额度用完时，claude 不给结果也不收费。
+// 这种结论不能当成“核实不了”记下来，否则一次断网就会把排队的都处理掉。
+func (t *Triager) countFailed(ask Asker) Asker {
+	return func(system, prompt string, schema map[string]any, repos []string) (map[string]any, float64) {
+		raw, cost := ask(system, prompt, schema, repos)
+		if raw == nil && cost == 0 {
+			t.failed++
+		}
+		return raw, cost
+	}
 }
 
 // askClaude 返回用指定模型调 claude -p 的 Asker，budget 是单次调用上限（美元）。
@@ -248,6 +271,10 @@ func runClaude(root, model, budget, system, prompt string, schema map[string]any
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if cmd.Run() != nil && out.Len() == 0 {
+		if ctx.Err() != nil { // 超时被停掉：花了多少拿不到，按单次上限算
+			max, _ := strconv.ParseFloat(budget, 64)
+			return nil, max
+		}
 		return nil, 0
 	}
 	var res struct {
@@ -347,7 +374,9 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 		items = kept
 	}
 	now := t.Now()
-	t.verified, t.free = 0, 0
+	t.verified, t.free, t.streak = 0, 0, 0
+	t.base = t.spentBefore(now)
+	t.share = len(AutoReverify(t.WS, t.Store)) > 0
 	t.promoteDrafts(&sum, out) // 先核实草稿：候选积压时会用完额度，放后面就一直轮不到
 	for _, it := range items {
 		switch {
@@ -357,32 +386,16 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 			}
 			continue // 再等等：别的会话也提到时会升级
 		}
-		if t.full(now, sum.CostUSD) {
+		if t.full(sum.CostUSD) {
 			sum.Skipped++
 			continue
 		}
-		var a Action
-		cost := 0.0
-		if it.Target == "new" {
-			// 建议新建的：先找有没有合适的已有条目，有就按补充核实；没有就搁置，不替人新建空壳条目
-			id, why, c := t.route(it)
-			cost += c
-			if id == "" && cfg.NewEntries != "hold" {
-				var c float64
-				a, c = t.create(it, why)
-				cost += c
-			} else if id == "" {
-				a = Action{Item: it, Action: "hold", Reason: "没有合适的已有条目可以放（" + why + "），先搁置，没有写入"}
-			} else {
-				it.Target = id
-			}
+		if t.dirtyEntry(it.Target) {
+			t.record(&sum, Action{Item: it, Action: "defer", Reason: dirtyReason})
+			continue
 		}
-		if a.Action == "" {
-			var c float64
-			a, c = t.verify(it)
-			cost += c
-			a = t.settle(a)
-		}
+		a, cost := t.one(it)
+		it = a.Item
 		a.Cost = cost
 		sum.CostUSD += cost
 		t.count(cost)
@@ -399,12 +412,64 @@ func (t *Triager) Run(out func(string)) (Summary, error) {
 	return sum, nil
 }
 
-// maxFree 是一次运行里最多处理几条没有花费的：模型没有价格、或者 claude 调用失败时花费记成 0，
-// 花费上限拦不住，不兜底的话会一口气跑完全部积压（失败时还会把候选都记成处理过）。写了 max_items 时以它为准。
+// one 处理一条结论，返回处理方式和花费。模型调用失败的推迟到下次，不记成处理过。
+func (t *Triager) one(it Item) (Action, float64) {
+	before, cost := t.failed, 0.0
+	if it.Target == "new" {
+		// 建议新建的：先找有没有合适的已有条目，有就按补充核实；没有就新建或搁置
+		id, why, c := t.route(it)
+		cost += c
+		switch {
+		case t.failed > before:
+			return t.retryLater(it), cost
+		case id != "":
+			it.Target = id
+			if t.dirtyEntry(id) {
+				return Action{Item: it, Action: "defer", Reason: dirtyReason}, cost
+			}
+		case t.WS.Settings.Triage.NewEntries == "hold":
+			return Action{Item: it, Action: "hold", Reason: "没有合适的已有条目可以放（" + why + "），先搁置，没有写入"}, cost
+		default:
+			a, c := t.create(it, why)
+			if t.failed > before {
+				return t.retryLater(it), cost + c // 调用失败时 create 什么都没写
+			}
+			t.streak = 0
+			return a, cost + c
+		}
+	}
+	a, c := t.verify(it)
+	cost += c
+	if t.failed > before && a.Action == "human" {
+		return t.retryLater(it), cost
+	}
+	t.streak = 0
+	return t.settle(a), cost
+}
+
+func (t *Triager) retryLater(it Item) Action {
+	t.streak++
+	return Action{Item: it, Action: "defer", Reason: failedReason}
+}
+
+// dirtyEntry 表示条目有还没提交的改动：结论写不进去，也就不花钱核实。只看不写时照常核实。
+func (t *Triager) dirtyEntry(id string) bool {
+	if t.DryRun || id == "new" {
+		return false
+	}
+	e, err := t.Store.Find(id)
+	return err == nil && t.dirty(e.Path)
+}
+
+// maxFailed 是连续几条调用失败就停下这次运行：多半是断网、没登录或额度用完，剩下的下次再处理。
+const maxFailed = 3
+
+// maxFree 是一次运行里最多处理几条没有花费的：模型没有价格时花费记成 0，
+// 花费上限拦不住，不兜底的话会一口气跑完全部积压。写了 max_items 时以它为准。
 const maxFree = 60
 
-// full 是这次运行到上限了没有：花费（每次、每月），写了 max_items 时还有条数。
-func (t *Triager) full(now time.Time, spent float64) bool {
+// full 是这次运行该停了没有：花费到上限（每天、每月）、连续调用失败，写了 max_items 时还有条数。
+func (t *Triager) full(spent float64) bool {
 	cfg := t.WS.Settings.Triage
 	if cfg.MaxItems > 0 {
 		if t.verified >= cfg.MaxItems {
@@ -413,7 +478,33 @@ func (t *Triager) full(now time.Time, spent float64) bool {
 	} else if t.free >= maxFree {
 		return true
 	}
-	return (cfg.MaxUSDPerRun > 0 && spent >= cfg.MaxUSDPerRun) || t.overBudget(now, spent)
+	return t.streak >= maxFailed || t.overDay(spent) || t.overMonth(t.base.month+spent) ||
+		(t.share && t.MaxUSDPerDay > 0 && t.base.triage+spent >= t.MaxUSDPerDay/2)
+}
+
+// overDay 是今天分诊和复核合计花到上限了没有（triage.max_usd_per_day，0 不限）。spent 是这次运行花的。
+func (t *Triager) overDay(spent float64) bool {
+	return t.MaxUSDPerDay > 0 && t.base.day+spent >= t.MaxUSDPerDay
+}
+
+// spentBefore 按天的是这台机器上所有登记的知识库合计，按月的只算这个库（distill.monthly_budget_usd 是每个库自己的）。
+func (t *Triager) spentBefore(now time.Time) spentSoFar {
+	b := spentSoFar{month: distill.MonthSpent(t.WS, now)}
+	all := []*core.Workspace{t.WS}
+	for _, w := range core.LoadWorkspaces() {
+		if w.Root == core.RealPath(t.WS.Root) {
+			continue
+		}
+		if ws, err := core.NewWorkspace(w.Root, nil); err == nil {
+			all = append(all, ws)
+		}
+	}
+	for _, ws := range all {
+		b.triage += distill.Spent(ws, now, "2006-01-02", inbox.TriageLog, distill.DeferLog)
+		b.day += distill.Spent(ws, now, "2006-01-02", ReverifyLog)
+	}
+	b.day += b.triage
+	return b
 }
 
 func (t *Triager) count(cost float64) {
@@ -468,10 +559,11 @@ func (t *Triager) overMonth(spent float64) bool {
 }
 
 var label = map[string]string{"create": "新建条目", "draft": "新建草稿条目", "dispute": "标注有出入", "promote": "草稿转正", "merge": "并入条目", "supersede": "改掉旧说法", "archive": "归档", "expire": "过期归档",
-	"dedupe": "重复合并", "hold": "搁置（没核实，不写入）", "defer": "条目有未提交改动，下次再处理", "human": "交给人"}
+	"dedupe": "重复合并", "hold": "搁置（没核实，不写入）", "defer": "下次再处理", "human": "交给人"}
 
 const (
 	dirtyReason  = "条目有未提交的改动"
+	failedReason = "模型调用失败，没有结果"
 	oldNewReason = "建议新建条目，需要人决定" // 旧版本交给人的说法
 )
 
@@ -606,7 +698,13 @@ func (t *Triager) record(sum *Summary, a Action) {
 		decide.Record(t.WS, decide.Decision{Action: "triage", Key: a.Item.ID, Target: a.Item.Target, Would: a.Action,
 			What: core.Head(what, 300), Reason: core.Head(a.Reason, 300), Rule: Rule(t.WS), Cost: a.Cost})
 	}
-	if t.DryRun || a.Action == "defer" {
+	if t.DryRun {
+		return
+	}
+	if a.Action == "defer" {
+		if a.Cost > 0 {
+			ledger.Append(t.WS, distill.DeferLog, map[string]any{"time": ledger.UTC(), "id": a.Item.ID, "cost_usd": a.Cost})
+		}
 		return
 	}
 	r := Record{Time: ledger.UTC(), ID: a.Item.ID, Card: a.Item.File, Target: a.Item.Target, Claim: a.Item.Claim,
@@ -1167,7 +1265,7 @@ func Format(sum Summary, dryRun bool) string {
 	}
 	line := fmt.Sprintf("%s：%s，花费 $%.4f", head, strings.Join(parts, "、"), sum.CostUSD)
 	if sum.Skipped > 0 {
-		line += fmt.Sprintf("；%d 条到了本次上限，下次再处理", sum.Skipped)
+		line += fmt.Sprintf("；%d 条没轮到（到了上限，或者模型连续调用失败），下次再处理", sum.Skipped)
 	}
 	var human []string
 	for _, a := range sum.Actions {

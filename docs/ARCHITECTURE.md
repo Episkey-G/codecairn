@@ -162,8 +162,10 @@ internal/
 4. **复核**：`reverify` 按使用频率复核代码变了的条目，能确认的重新盖章，能改正的只改那一句；引用对不上时重取一次；第一遍定不下来的换更强的模型（`reverify.second_model`）再看一遍，可以一次改多处，还拿不准的留给人。
    同一步还核对 Agent 自带的记忆（`memory check`）：Claude Code 自动记忆和 Codex 记忆里讲代码、对应到本库仓库的笔记，对照远端主分支判断还对、已过时还是核对不了。判过时要引用逐字核对、引用的文件本地没有未合并改动、独立复核确认矛盾。`memory.mode: observe`（默认）只记结果，`auto` 在过时笔记后面加一段带日期和依据的说明（原文不动，`memory undo` 删掉）。不另造记忆，只给已有的记忆加一层核实。
 5. **整理**（`organize`，借鉴 Knowledge Wiki 的 organizer）：给条目多的包写按业务领域分组的首页 `packs/<包>/OVERVIEW.md`（网页分类页顶部的“从哪看起”）；正文超过 8000 字的条目在速览后写一节“当前结论”（只留正文里原样出现的具体值，人写了就不动）；`lint` 里锚定同一处代码的条目对让模型判断，重复或一篇包含另一篇的自动合并（旧 id 进 aliases、引用跟着改，被并的那篇锚定了更多代码时不合并），说法矛盾的列进体检和周摘要。每样先比对输入摘要（`.state/organize.json`），没变不调模型。`organize.mode: auto`（默认）/ `observe` / `off`。
-6. **调优**：`tune` 按真实提问补触发词（回放不回退才写）；`feedback` 记录用得不好的情况并变成候选卡；`gaps` 找反复被问却没有条目的主题。
+6. **调优**：`tune` 按真实提问补触发词（回放不回退才写）；`feedback` 记录用得不好的情况并变成候选卡；`gaps` 找反复被问却没有条目的主题，模型连同提问之后的会话看一遍：不是在问知识的不再列出，会话里有答案的写成候选卡交给分诊（`state/gap-reviews.jsonl`）。
 7. **远程同步**默认关闭。在知识库目录运行 `codecairn sync on`，将当前分支、上游和推送地址摘要保存在本地 Git 配置 `codecairn.syncTarget`。巡检成功且体检无错误时，向该上游推送分支上所有待推送提交。同步不暂存文件、不自动合并、不强推。使用 `codecairn sync status` 查看目标，`codecairn sync now` 立即推送，`codecairn sync off` 关闭。
+
+开了 `--distill` 时定时器每小时触发一次：到设定时间做上面的完整巡检，其余时间只处理排队的候选和过期条目（`schedule.Drain`），和巡检用同一把锁，没有排队的不调模型。分诊和复核每天合计的花费上限是用户配置里的 `triage.max_usd_per_day`（默认 $2，本机所有知识库一起算）；条目有未提交改动、模型调用失败时不记成处理过，留在队列里。
 
 每次修改知识条目都会在知识库里生成单独的提交加一行 `log.md`，`triage undo` / `reverify undo` / `tune undo` 撤回。每种自动动作都有档位：`observe` 时只把“本来会怎么做”和规则版本记进 `.state/decisions.jsonl`，人在 `codecairn decisions` 或 UI 里标同意率，够了再改成 `auto`。每周一条摘要通知说做了什么。
 

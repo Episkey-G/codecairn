@@ -7,7 +7,7 @@ import (
 )
 
 func TestDirective(t *testing.T) {
-	for _, q := range []string{"已登录，继续", "提交并开 MR", "先不提交", "可以，不要过度设计。", "有没有提交到目前的mr里？", "ok, go ahead", "commit and push"} {
+	for _, q := range []string{"已登录，继续", "提交并开 MR", "先不提交", "可以，不要过度设计。", "有没有提交到目前的mr里？", "ok, go ahead", "commit and push", "构建好了就继续部署"} {
 		if !match.Directive(q) {
 			t.Errorf("只是在指挥 Agent：%s", q)
 		}
