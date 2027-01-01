@@ -11,22 +11,18 @@
 </head>
 <body>
 <div class="app" id="app">
-<nav class="rib" aria-label="页面">
-  <button class="ib" id="lToggle" aria-label="显示或隐藏文件树" data-tip="文件树"><svg class="i"><use href="#i-side"/></svg></button>
-  <button class="ib" id="openPal" aria-label="搜索或跳转" data-tip="搜索或跳转 ⌘K"><svg class="i"><use href="#i-search"/></svg></button>
-  <div class="nav" id="nav"></div>
-  <button class="ib" id="thBtn"></button>
-</nav>
 <aside>
-  <div class="ts"><svg class="i"><use href="#i-search"/></svg><input id="tq" type="search" placeholder="搜名字、触发词、正文" autocomplete="off" aria-label="搜索条目"></div>
-  <div class="tt-b"><button class="ib" id="tMode" aria-label="按代码目录分组" title="按代码目录分组"><svg class="i"><use href="#i-code"/></svg></button><button class="ib" id="tNeed" aria-label="只看要处理的" title="只看要处理的"><svg class="i"><use href="#i-alert"/></svg></button><button class="ib" id="tFold" aria-label="全部收起" title="全部收起"><svg class="i"><use href="#i-fold"/></svg></button></div>
-  <div class="tree" id="tree"></div>
+  <div class="sh"><button class="ws" id="wsBtn"><img class="logo" src="logo.svg" alt=""><b id="wsName">codecairn</b><svg class="i"><use href="#i-updown"/></svg></button><button class="ib" id="lToggle" aria-label="收起或展开侧栏" data-tip="展开侧栏" title="收起或展开侧栏"><svg class="i"><use href="#i-side"/></svg></button></div>
   <div id="wsMenu" class="wsmenu" hidden></div>
-  <button class="ws" id="wsBtn"><img class="logo" src="logo.svg" alt=""><b id="wsName">codecairn</b><svg class="i"><use href="#i-updown"/></svg></button>
+  <nav class="nav" id="nav" aria-label="页面"></nav>
+  <div class="shl"><b>知识</b><button class="ib" id="tMode" aria-label="按代码目录分组" title="按代码目录分组"><svg class="i"><use href="#i-code"/></svg></button><button class="ib" id="tNeed" aria-label="只看要处理的" title="只看要处理的"><svg class="i"><use href="#i-alert"/></svg></button><button class="ib" id="tFold" aria-label="全部收起" title="全部收起"><svg class="i"><use href="#i-fold"/></svg></button></div>
+  <div class="ts"><svg class="i"><use href="#i-search"/></svg><input id="tq" type="search" placeholder="搜名字、触发词、正文" autocomplete="off" aria-label="搜索条目"><kbd>/</kbd></div>
+  <div class="tree" id="tree"></div>
+  <button class="thb" id="thBtn"></button>
 </aside>
 <div class="grip" id="gripL"></div>
 <div class="main">
-  <div class="strip"><button class="ib" id="mMenu" aria-label="打开文件树"><svg class="i"><use href="#i-menu"/></svg></button><div class="tabs" id="tabs" role="tablist"></div><button class="ib" id="newTab" aria-label="新标签页" title="新标签页"><svg class="i"><use href="#i-plus"/></svg></button><span class="sp"></span><button class="ib" id="rToggle" aria-label="显示或隐藏右栏" title="右栏"><svg class="i"><use href="#i-rside"/></svg></button></div>
+  <div class="strip"><button class="ib" id="mMenu" aria-label="打开文件树"><svg class="i"><use href="#i-menu"/></svg></button><div class="tabs" id="tabs" role="tablist"></div><button class="ib" id="newTab" aria-label="新标签页" title="新标签页"><svg class="i"><use href="#i-plus"/></svg></button><span class="sp"></span><button class="find" id="openPal" aria-label="搜索或跳转"><svg class="i"><use href="#i-search"/></svg><span>搜索或跳转</span><kbd>⌘K</kbd></button><button class="ib" id="rToggle" aria-label="显示或隐藏右栏" title="右栏"><svg class="i"><use href="#i-rside"/></svg></button></div>
   <div class="cols2">
     <div class="ctr">
       <div class="top" id="top"></div>
