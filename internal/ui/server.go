@@ -353,6 +353,12 @@ func (s *Server) lint(w http.ResponseWriter, r *http.Request) {
 	auto := triage.AutoReverify(ws, store)
 	drafts := triage.DraftState(ws, store)
 	for _, e := range es {
+		// 文件有改动、锚定的那几行没变的也排队复核，要列出来，数目才和说明里的“过期条目”对得上
+		if auto[e.ID] && e.Fresh == "TOUCHED" {
+			f := mkFinding("stale", e.ID, e.Title, "锚定的文件有改动，排队等 AI 对照代码复核")
+			f.State = "auto"
+			out = append(out, f)
+		}
 		switch {
 		case auto[e.ID] && e.Fresh == "CHANGED":
 			f := mkFinding("stale", e.ID, e.Title, "锚定的代码变了，排队等 AI 对照代码复核")
