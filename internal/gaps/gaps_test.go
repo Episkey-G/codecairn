@@ -305,8 +305,9 @@ func TestClustersSkipDirectives(t *testing.T) {
 // 每条提问需不需要知识库、给到了没有
 func TestNeeds(t *testing.T) {
 	ws, _ := kb(t)
+	now := time.Now().UTC() // 只取一次：每次现取的话，写日志和比较跨过整秒就对不上
 	at := func(m int) string {
-		return time.Now().UTC().Add(time.Duration(m-600) * time.Minute).Format("2006-01-02T15:04:05Z")
+		return now.Add(time.Duration(m-600) * time.Minute).Format("2006-01-02T15:04:05Z")
 	}
 	ask := func(m int, sid, q string, extra map[string]any) map[string]any {
 		r := map[string]any{"time": at(m), "event": "prompt", "session_id": sid, "ids": []string{}, "miss": true, "q": q}
