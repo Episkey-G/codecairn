@@ -12,7 +12,6 @@ import (
 	"github.com/Episkey-G/codecairn/internal/agent"
 	"github.com/Episkey-G/codecairn/internal/core"
 	"github.com/Episkey-G/codecairn/internal/fresh"
-	"github.com/Episkey-G/codecairn/internal/index"
 	"github.com/Episkey-G/codecairn/internal/llm"
 	"github.com/Episkey-G/codecairn/internal/match"
 )
@@ -87,7 +86,8 @@ const recallSystem = `你是知识库检索器。下面是一个内部知识库�
 
 // Recall 找出回答这个问题要看的条目。
 func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
-	entries := index.LoadRoute(ws).Entries
+	snap := newSnapshot(ws)
+	entries := snap.routes().Entries
 	byID := map[string]*match.Entry{}
 	for _, e := range entries {
 		byID[e.ID] = e
@@ -96,13 +96,13 @@ func Recall(ctx context.Context, ws *core.Workspace, ask Ask) Recalled {
 	cfg := ws.Settings.Route
 	hits, out := match.FindText(entries, text, cfg.TopK, cfg.MinScore, cfg.RelToTop), Recalled{Via: "trigger"}
 	if len(hits) == 0 {
-		hits, _ = fallback(ws, &agent.Event{Text: text}, entries, nil)
+		hits, _ = fallback(snap, &agent.Event{Text: text}, entries, nil)
 		out.Via = "keyword"
 	}
 	single := out.Via == "trigger" && len(hits) == 1 && len(ask.History) == 0
 	sure := single
 	if cfg.RecallModel != "" && single {
-		sure = standsOut(index.LoadBM25(ws).Search(text, nil, 0, 1, 2), hits[0].Entry.ID)
+		sure = standsOut(snap.keywords().Search(text, nil, 0, 1, 2), hits[0].Entry.ID)
 	}
 	if cfg.RecallModel != "" && !sure && text != "" {
 		picks, model, err := pickByModel(ctx, ws, cfg.RecallModel, time.Duration(cfg.RecallTimeout)*time.Second, outlineParts(ws, entries), text, ask.History)
